@@ -1,14 +1,26 @@
 //! SDR hardware abstraction, deterministic `SimDevice`, `SigMF` v1.0.0 streaming,
-//! `rtl_tcp` client, cross-platform host diagnostics, feature-gated C/dlopen backends,
+//! `rtl_tcp` client, pure-Rust `PlutoSDR` `iiod` client, `SpyServerSource` client,
+//! cross-platform host diagnostics, feature-gated C/dlopen backends,
 //! and mandatory ITU `TxSafetyInterlock`.
 
 pub mod doctor;
+pub mod pluto_iiod;
 pub mod rtl_tcp;
 pub mod sigmf;
 pub mod sim;
+pub mod spyserver;
 
 #[cfg(feature = "hw-rtlsdr-c")]
 pub mod rtlsdr_c;
+
+#[cfg(feature = "hw-hackrf")]
+pub mod hackrf_c;
+
+#[cfg(feature = "hw-airspy")]
+pub mod airspy_c;
+
+#[cfg(feature = "hw-airspyhf")]
+pub mod airspyhf_c;
 
 #[cfg(feature = "hw-soapy-dlopen")]
 pub mod soapy_dlopen;
@@ -22,6 +34,12 @@ pub use doctor::{
     check_usb_sdr_devices, check_windows_host, classify_usb_sdr, detect_known_usb_devices,
     parse_proc_modules_dvb, parse_sysfs_usb_entry, run_host_diagnostics, UsbSdrDevice, UsbSdrKind,
 };
+pub use pluto_iiod::{
+    ad9361_ci16_le_to_complex, Ad9361FirProfile, IioDirection, PlutoGainMode, PlutoIiodClient,
+    AD9361_ADC_FULL_SCALE, AD9361_TAPS_DECIM2_64, AD9361_TAPS_DECIM4_64, DEFAULT_IIOD_PORT,
+    DEFAULT_IIOD_TIMEOUT, PLUTO_DEFAULT_BUFFER_SAMPLES, PLUTO_FIR_DECIM2, PLUTO_FIR_DECIM4,
+    PLUTO_PHY_DEVICE, PLUTO_RX_DEVICE, PLUTO_RX_IQ_MASK, PLUTO_TX_DEVICE,
+};
 pub use rtl_tcp::{
     RtlTcpCommand, RtlTcpDongleInfo, RtlTcpSource, RtlTcpTunerType, DEFAULT_RTL_TCP_TIMEOUT,
     RTL_TCP_HEADER_LEN, RTL_TCP_MAGIC,
@@ -32,6 +50,21 @@ pub use sigmf::{
     SIGMF_VERSION,
 };
 pub use sim::{SimCarrier, SimDevice, DEFAULT_SIM_SEED};
+pub use spyserver::{
+    decode_int16_iq, decode_uint8_iq, encode_get_setting, encode_hello, encode_set_setting,
+    SpyServerClientSync, SpyServerDeviceInfo, SpyServerDeviceType, SpyServerIqFormat,
+    SpyServerMessageHeader, SpyServerSource, CMD_GET_SETTING, CMD_HELLO, CMD_PING, CMD_SET_SETTING,
+    DEFAULT_SPYSERVER_PORT, DEFAULT_SPYSERVER_TIMEOUT, MSG_TYPE_CLIENT_SYNC, MSG_TYPE_DEVICE_INFO,
+    MSG_TYPE_FLOAT_IQ, MSG_TYPE_INT16_IQ, MSG_TYPE_INT24_IQ, MSG_TYPE_PONG, MSG_TYPE_UINT8_FFT,
+    MSG_TYPE_UINT8_IQ, SETTING_FFT_DB_OFFSET, SETTING_FFT_DB_RANGE, SETTING_FFT_DECIMATION,
+    SETTING_FFT_DISPLAY_PIXELS, SETTING_FFT_FORMAT, SETTING_FFT_FREQUENCY, SETTING_GAIN,
+    SETTING_IQ_DECIMATION, SETTING_IQ_DIGITAL_GAIN, SETTING_IQ_FORMAT, SETTING_IQ_FREQUENCY,
+    SETTING_STREAMING_ENABLED, SETTING_STREAMING_MODE, SPYSERVER_CLIENT_SYNC_LEN,
+    SPYSERVER_CMD_HEADER_LEN, SPYSERVER_DEVICE_INFO_LEN, SPYSERVER_MSG_HEADER_LEN,
+    SPYSERVER_PROTOCOL_VERSION, STREAM_FORMAT_FLOAT, STREAM_FORMAT_INT16, STREAM_FORMAT_INT24,
+    STREAM_FORMAT_INVALID, STREAM_FORMAT_UINT8, STREAM_MODE_AF_ONLY, STREAM_MODE_FFT_ONLY,
+    STREAM_MODE_IQ_FFT, STREAM_MODE_IQ_ONLY,
+};
 
 /// Hardware layer errors.
 #[derive(Debug, Error, PartialEq, Eq)]
