@@ -127,6 +127,15 @@ impl JobManager {
     }
 }
 
+fn jsonrpc_error(id: &Value, code: i64, message: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message }
+    })
+    .to_string()
+}
+
 /// Stateful in-process MCP handler backed by `SimDevice`, `DeviceArbiter`, and `JobManager`.
 pub struct McpServer {
     safety_mode: McpSafetyMode,
@@ -183,19 +192,30 @@ impl McpServer {
         let req: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
             Err(err) => {
-                return Some(
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": Value::Null,
-                        "error": { "code": -32700, "message": format!("Parse error: {err}") }
-                    })
-                    .to_string(),
-                );
+                return Some(jsonrpc_error(
+                    &Value::Null,
+                    -32700,
+                    &format!("Parse error: {err}"),
+                ));
             }
         };
 
+        if !req.is_object() {
+            return Some(jsonrpc_error(
+                &Value::Null,
+                -32600,
+                "Invalid Request: expected JSON object",
+            ));
+        }
+
         let id = req.get("id").cloned();
-        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        let Some(method) = req.get("method").and_then(Value::as_str) else {
+            return Some(jsonrpc_error(
+                &id.unwrap_or(Value::Null),
+                -32600,
+                "Invalid Request: missing or non-string method",
+            ));
+        };
         let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
         // Notifications have no id and require no response.
@@ -395,12 +415,22 @@ impl McpServer {
                                     thread::sleep(Duration::from_millis(step_ms.min(200)));
                                     if let Ok(mut guard) = map.lock() {
                                         if let Some(entry) = guard.get_mut(&jid) {
+                                            if cancel.load(Ordering::SeqCst)
+                                                || entry.status.state == JobState::Cancelled
+                                            {
+                                                return;
+                                            }
                                             entry.status.progress = Some(i as f32 / steps as f32);
                                         }
                                     }
                                 }
                                 if let Ok(mut guard) = map.lock() {
                                     if let Some(entry) = guard.get_mut(&jid) {
+                                        if cancel.load(Ordering::SeqCst)
+                                            || entry.status.state == JobState::Cancelled
+                                        {
+                                            return;
+                                        }
                                         entry.status.state = JobState::Completed;
                                         entry.status.progress = Some(1.0);
                                         entry.status.summary =
@@ -472,12 +502,22 @@ impl McpServer {
                                 thread::sleep(Duration::from_millis(50));
                                 if let Ok(mut guard) = map.lock() {
                                     if let Some(entry) = guard.get_mut(&jid) {
+                                        if cancel.load(Ordering::SeqCst)
+                                            || entry.status.state == JobState::Cancelled
+                                        {
+                                            return;
+                                        }
                                         entry.status.progress = Some(i as f32 / 5.0);
                                     }
                                 }
                             }
                             if let Ok(mut guard) = map.lock() {
                                 if let Some(entry) = guard.get_mut(&jid) {
+                                    if cancel.load(Ordering::SeqCst)
+                                        || entry.status.state == JobState::Cancelled
+                                    {
+                                        return;
+                                    }
                                     entry.status.state = JobState::Completed;
                                     entry.status.progress = Some(1.0);
                                     entry.status.summary =
@@ -690,4 +730,338 @@ pub fn run_mcp_stdio(allow_loopback_tx: bool, session_path: Option<PathBuf>) -> 
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call_line(server: &mut McpServer, raw: &str) -> Value {
+        let reply = server.handle_line(raw).expect("expected JSON-RPC reply");
+        serde_json::from_str(&reply).expect("valid JSON-RPC response")
+    }
+
+    fn call_tool(
+        server: &mut McpServer,
+        id: u64,
+        name: &str,
+        args: &Value,
+    ) -> (Value, Value, bool) {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        });
+        let resp = call_line(server, &req.to_string());
+        let is_err = resp["result"]["isError"].as_bool().expect("isError bool");
+        let text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text content");
+        assert!(
+            text.len() <= MCP_RESPONSE_BUDGET_BYTES,
+            "tool {name} exceeded budget: {} > {MCP_RESPONSE_BUDGET_BYTES}",
+            text.len()
+        );
+        let payload: Value = serde_json::from_str(text).expect("valid tool JSON payload");
+        (resp, payload, is_err)
+    }
+
+    #[test]
+    fn handle_line_handles_malformed_invalid_unknown_and_notifications() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+
+        // Blank lines and notifications produce no output.
+        assert!(server.handle_line("").is_none());
+        assert!(server.handle_line("   \t  ").is_none());
+        assert!(server
+            .handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .is_none());
+
+        // Malformed JSON -> -32700 Parse error.
+        let parse_err = call_line(&mut server, "{not valid json");
+        assert_eq!(parse_err["id"], Value::Null);
+        assert_eq!(parse_err["error"]["code"], -32700);
+
+        // Valid JSON but not an object -> -32600 Invalid Request.
+        for non_obj in ["[]", "42", "\"hello\"", "null"] {
+            let err = call_line(&mut server, non_obj);
+            assert_eq!(err["id"], Value::Null);
+            assert_eq!(err["error"]["code"], -32600, "for input {non_obj}");
+        }
+
+        // Missing or non-string method -> -32600 Invalid Request preserving id.
+        let missing_method = call_line(&mut server, r#"{"jsonrpc":"2.0","id":7}"#);
+        assert_eq!(missing_method["id"], 7);
+        assert_eq!(missing_method["error"]["code"], -32600);
+
+        let non_str_method = call_line(&mut server, r#"{"jsonrpc":"2.0","id":8,"method":123}"#);
+        assert_eq!(non_str_method["id"], 8);
+        assert_eq!(non_str_method["error"]["code"], -32600);
+
+        // Unknown string method -> -32601 Method not found.
+        let unknown_method = call_line(
+            &mut server,
+            r#"{"jsonrpc":"2.0","id":9,"method":"no/suchMethod"}"#,
+        );
+        assert_eq!(unknown_method["id"], 9);
+        assert_eq!(unknown_method["error"]["code"], -32601);
+
+        // Unknown resource -> -32002.
+        let missing_res = call_line(
+            &mut server,
+            r#"{"jsonrpc":"2.0","id":10,"method":"resources/read","params":{"uri":"ui://missing"}}"#,
+        );
+        assert_eq!(missing_res["id"], 10);
+        assert_eq!(missing_res["error"]["code"], -32002);
+
+        // Valid UI panel resource.
+        let ok_res = call_line(
+            &mut server,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "resources/read",
+                "params": { "uri": UI_PANEL_URI }
+            })
+            .to_string(),
+        );
+        assert_eq!(ok_res["result"]["contents"][0]["uri"], UI_PANEL_URI);
+        assert_eq!(ok_res["result"]["contents"][0]["mimeType"], UI_PANEL_MIME);
+    }
+
+    #[test]
+    fn handle_tool_call_rejects_unknown_tools_and_invalid_or_missing_arguments() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+
+        // Completely missing params on tools/call.
+        let no_params = call_line(
+            &mut server,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call"}"#,
+        );
+        assert_eq!(no_params["result"]["isError"], true);
+        let no_params_text = no_params["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(no_params_text.contains("unknown tool"));
+
+        // Unknown tool name.
+        let (_, unknown_payload, is_err) = call_tool(&mut server, 2, "rf_nonexistent", &json!({}));
+        assert!(is_err);
+        assert!(unknown_payload["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unknown tool"));
+
+        // Missing and unknown protocol on rf_decode.
+        let (_, missing_proto, is_err) = call_tool(&mut server, 3, "rf_decode", &json!({}));
+        assert!(is_err);
+        assert!(missing_proto["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unknown protocol"));
+
+        let (_, bad_proto, is_err) =
+            call_tool(&mut server, 4, "rf_decode", &json!({ "protocol": "bogus" }));
+        assert!(is_err);
+        assert!(bad_proto["error"].as_str().unwrap_or("").contains("bogus"));
+
+        // Missing and unknown jobId on rf_job_status / rf_job_cancel.
+        let (_, st_missing, is_err) = call_tool(&mut server, 5, "rf_job_status", &json!({}));
+        assert!(is_err);
+        assert!(st_missing["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unknown jobId"));
+
+        let (_, cancel_unknown, is_err) = call_tool(
+            &mut server,
+            6,
+            "rf_job_cancel",
+            &json!({ "jobId": "job-999" }),
+        );
+        assert!(is_err);
+        assert!(cancel_unknown["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("job-999"));
+
+        // Non-object arguments must not panic and fall back cleanly.
+        let non_obj_args = call_line(
+            &mut server,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"rf_tx_loopback","arguments":"invalid"}}"#,
+        );
+        assert_eq!(non_obj_args["result"]["isError"], false);
+        let text = non_obj_args["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        let parsed: Value = serde_json::from_str(text).expect("valid json");
+        assert_eq!(parsed["realRfTxAllowed"], false);
+    }
+
+    #[test]
+    fn mcp_enforces_4kb_response_budget_on_oversized_payloads() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        let huge = "x".repeat(8_192);
+
+        let (resp, payload, is_err) =
+            call_tool(&mut server, 1, "rf_decode", &json!({ "protocol": huge }));
+        assert!(is_err);
+        assert_eq!(resp["result"]["_meta"]["truncated"], true);
+        assert_eq!(
+            resp["result"]["_meta"]["budgetBytes"],
+            MCP_RESPONSE_BUDGET_BYTES
+        );
+        assert_eq!(payload["truncated"], true);
+
+        let (resp_job, _, is_err) =
+            call_tool(&mut server, 2, "rf_job_status", &json!({ "jobId": huge }));
+        assert!(is_err);
+        assert_eq!(resp_job["result"]["_meta"]["truncated"], true);
+
+        // Normal satellite prediction also stays strictly within the 4 KB cap.
+        let (_sat_resp, sat_payload, is_err) = call_tool(
+            &mut server,
+            3,
+            "rf_satellite",
+            &json!({ "action": "predict", "minElevationDeg": 10.0 }),
+        );
+        assert!(!is_err);
+        assert_eq!(sat_payload["action"], "predict");
+    }
+
+    #[test]
+    fn async_job_lifecycle_spawn_status_cancel_stays_cancelled() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+
+        // Spawn satellite capture job.
+        let (_, cap, is_err) = call_tool(
+            &mut server,
+            1,
+            "rf_satellite",
+            &json!({ "action": "capture", "satellite": "NOAA 19" }),
+        );
+        assert!(!is_err);
+        assert_eq!(cap["async"], true);
+        let sat_job_id = cap["jobId"].as_str().expect("jobId").to_string();
+
+        // Status immediately shows active/running job.
+        let (_, status_before, is_err) = call_tool(
+            &mut server,
+            2,
+            "rf_job_status",
+            &json!({ "jobId": sat_job_id }),
+        );
+        assert!(!is_err);
+        assert_eq!(status_before["jobId"], sat_job_id);
+        assert!(matches!(
+            status_before["state"].as_str(),
+            Some("running" | "queued")
+        ));
+
+        // Cancel job and wait longer than the worker's 5*50ms duration to ensure
+        // the worker never overwrites Cancelled back to Completed.
+        let (_, cancelled, is_err) = call_tool(
+            &mut server,
+            3,
+            "rf_job_cancel",
+            &json!({ "jobId": sat_job_id }),
+        );
+        assert!(!is_err);
+        assert_eq!(cancelled["state"], "cancelled");
+
+        thread::sleep(Duration::from_millis(320));
+        let (_, status_after, is_err) = call_tool(
+            &mut server,
+            4,
+            "rf_job_status",
+            &json!({ "jobId": sat_job_id }),
+        );
+        assert!(!is_err);
+        assert_eq!(status_after["state"], "cancelled");
+
+        // Async rf_decode (> 5 s) also spawns a cancellable job.
+        let (_, dec_job, is_err) = call_tool(
+            &mut server,
+            5,
+            "rf_decode",
+            &json!({ "protocol": "aprs", "durationMs": 6_000 }),
+        );
+        assert!(!is_err);
+        assert_eq!(dec_job["async"], true);
+        let dec_job_id = dec_job["jobId"].as_str().expect("dec jobId").to_string();
+
+        let (_, dec_cancelled, is_err) = call_tool(
+            &mut server,
+            6,
+            "rf_job_cancel",
+            &json!({ "jobId": dec_job_id }),
+        );
+        assert!(!is_err);
+        assert_eq!(dec_cancelled["state"], "cancelled");
+    }
+
+    #[test]
+    fn tx_safety_blocks_real_rf_in_both_rx_only_and_loopback_modes() {
+        let mut rx_only = McpServer::new(McpSafetyMode::RxOnly, None);
+
+        // Status reports no TX allowed and every device has canTx == false.
+        let (_, hw_status, is_err) =
+            call_tool(&mut rx_only, 1, "rf_status_and_hardware", &json!({}));
+        assert!(!is_err);
+        assert_eq!(hw_status["realRfTxAllowed"], false);
+        assert_eq!(hw_status["safetyMode"], "rx_only");
+        for dev in hw_status["devices"].as_array().expect("devices") {
+            assert_eq!(dev["canTx"], false);
+        }
+
+        // RX-only blocks every non-status action regardless of spoofed backend arguments.
+        for action in ["arm", "disarm", "send_cw", "bogus"] {
+            let (_, payload, is_err) = call_tool(
+                &mut rx_only,
+                2,
+                "rf_tx_loopback",
+                &json!({ "action": action, "backend": "pluto", "realRf": true }),
+            );
+            assert!(is_err, "action {action} must be blocked in RxOnly");
+            assert_eq!(payload["realRfTxAllowed"], false);
+            assert_eq!(payload["safetyMode"], "rx_only");
+        }
+
+        // LoopbackTx mode allows only loopback actions and never permits real RF TX.
+        let mut loopback = McpServer::new(McpSafetyMode::LoopbackTx, None);
+        let (_, lb_status, is_err) = call_tool(
+            &mut loopback,
+            3,
+            "rf_tx_loopback",
+            &json!({ "action": "status" }),
+        );
+        assert!(!is_err);
+        assert_eq!(lb_status["realRfTxAllowed"], false);
+        assert_eq!(lb_status["loopbackTxAllowed"], true);
+
+        for action in ["arm", "send_cw", "disarm"] {
+            let (_, payload, is_err) = call_tool(
+                &mut loopback,
+                4,
+                "rf_tx_loopback",
+                &json!({ "action": action, "backend": "hackrf", "realRf": true }),
+            );
+            assert!(!is_err, "loopback action {action} should succeed");
+            assert_eq!(payload["backend"], "loopback");
+            assert_eq!(payload["realRfTxAllowed"], false);
+        }
+
+        let (_, bad_action, is_err) = call_tool(
+            &mut loopback,
+            5,
+            "rf_tx_loopback",
+            &json!({ "action": "real_tx" }),
+        );
+        assert!(is_err);
+        assert!(bad_action["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unknown rf_tx_loopback action"));
+    }
 }
