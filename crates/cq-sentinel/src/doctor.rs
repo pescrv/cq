@@ -176,3 +176,52 @@ pub fn print_doctor_human(report: &DoctorReport) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_fix_plan_is_dry_run_only_for_warnings_and_failures() {
+        let checks = vec![
+            DoctorCheck {
+                id: "udev_rules".to_string(),
+                status: CheckStatus::Warn,
+                summary: "Missing RTL-SDR udev rule".to_string(),
+                remediation: Some("sudo cp 20-rtlsdr.rules /etc/udev/rules.d/".to_string()),
+            },
+            DoctorCheck {
+                id: "dvb_blacklist".to_string(),
+                status: CheckStatus::Pass,
+                summary: "Kernel module blacklisted".to_string(),
+                remediation: Some("unused".to_string()),
+            },
+        ];
+
+        let plan = build_fix_plan(&checks);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].id, "fix_plan_udev_rules");
+        assert_eq!(plan[0].status, CheckStatus::Info);
+        assert!(plan[0].summary.contains("[dry-run]"));
+        assert!(plan[0].summary.contains("no system files modified"));
+        assert_eq!(plan[1].id, "doctor_fix_plan");
+        assert_eq!(plan[1].status, CheckStatus::Info);
+        assert!(plan[1].summary.contains("[dry-run]"));
+    }
+
+    #[test]
+    fn build_fix_plan_clean_state_reports_no_actions_required() {
+        let checks = vec![DoctorCheck {
+            id: "engine_selftest".to_string(),
+            status: CheckStatus::Pass,
+            summary: "OK".to_string(),
+            remediation: None,
+        }];
+
+        let plan = build_fix_plan(&checks);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].id, "doctor_fix_plan");
+        assert_eq!(plan[0].status, CheckStatus::Pass);
+        assert!(plan[0].summary.contains("[dry-run]"));
+    }
+}
