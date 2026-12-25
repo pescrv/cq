@@ -3,6 +3,7 @@
 //! `SigMF` v1.0.0 pre-trigger Instant Replay, autonomous `watch`, WAV/Opus recording,
 //! and supervised `TxPipeline`.
 
+pub mod bandplan;
 pub mod channelizer;
 pub mod recorder;
 pub mod replay;
@@ -15,6 +16,11 @@ use std::collections::HashMap;
 use cq_protocol::{DeviceInfo, LeasePriority};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use bandplan::{
+    BandAllocation, BandLookup, BandSegment, Bandplan, BandplanError, BandplanMeta, RepeaterEntry,
+    RepeaterMatch, UtilityService, DEFAULT_REPEATER_TOLERANCE_HZ,
+};
 
 pub use channelizer::{
     within_usable_passband, ChannelizerError, MultiVfoChannelizer, VfoChannelConfig, VfoDemodKind,
