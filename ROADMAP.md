@@ -4,9 +4,9 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Wave 4 Status (Current — `117` Workspace Tests Passing)
-- **Local CI (`B-06`)**: `117` workspace tests passing without hardware (`SimDevice` + synthetic RF verification).
-- **Decoders**: Wave 1 synthetic oracle suite (ADS-B, APRS, AIS, ACARS, CW, POCSAG, FT8/FT4, NOAA APT) plus Wave 2 **Meteor-M2 LRPT** pipeline landed on `main`.
+### Wave 5 Status (Current — `132` Workspace Tests Passing)
+- **Local CI (`B-06`)**: `132` workspace tests passing without hardware (`cq-decoders` 27, `cq-dsp` 20, `cq-engine` 20, `cq-hw` 21, `cq-protocol` 25, `cq-sentinel` 19; `SimDevice` + synthetic RF verification).
+- **Decoders**: Wave 1 synthetic oracle suite (ADS-B, APRS, AIS, ACARS, CW, POCSAG, FT8/FT4, NOAA APT) plus Wave 2 **Meteor-M2 LRPT** pipeline landed on `main`. Wave 5 clean-room decoders (**`dmr`**, **`lora`**, **`vor`**) are merged as **Experimental** (synthetic RF tests only; pending real RF capture / HIL validation under `B-03`).
 - **Engine & CLI**: Multi-SDR integration tests and `cq-sentinel bench` CLI wiring landed on `main`.
 - **Benchmarks harness**: Static validator (`benchmarks/validate_harness.py`) confirms `golden_manifest.json`, `results_schema.json`, executable shell scripts, `--help`, and `--dry-run` invariants without external RF binaries. Real comparisons against `jt9`, `direwolf`, `readsb`, and `satdump` remain gated on `B-03` pinned fixtures.
 
