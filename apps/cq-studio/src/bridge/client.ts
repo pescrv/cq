@@ -1,0 +1,477 @@
+/**
+ * CqBridgeClient — WebSocket client for `cq-sentinel serve` (`ws://127.0.0.1:5259`).
+ *
+ * Implements exact little-endian binary frame decoders matching
+ * `docs/studio/BRIDGE_PROTOCOL_VECTORS.md`, typed JSON-RPC calls,
+ * unsolicited event dispatch, and exponential reconnect backoff.
+ * Zero fake/simulated RF data is ever generated client-side.
+ */
+
+import type {
+  BinaryFrameMagic,
+  BridgeBinaryFrame,
+  BridgePingResult,
+  BridgeRemoteState,
+  BridgeRpcEvent,
+  BridgeRpcRequest,
+  BridgeRpcResponse,
+  ConnectionState,
+  ConstellationPoint,
+  SAUD,
+  SCON,
+  SFFT,
+  SIMG,
+  SMTR,
+  ThinStreamPacket,
+} from "./types";
+
+const THIN_STREAM_HEADER_LEN = 16;
+const THIN_STREAM_VERSION = 1;
+const SIMG_FLAG_FINAL_TILE = 0x0001;
+const VALID_MAGICS = new Set<BinaryFrameMagic>(["SFFT", "SAUD", "SMTR", "SCON", "SIMG"]);
+
+function readMagic(view: DataView, offset: number): BinaryFrameMagic | null {
+  if (offset + 4 > view.byteLength) return null;
+  const tag = String.fromCharCode(
+    view.getUint8(offset),
+    view.getUint8(offset + 1),
+    view.getUint8(offset + 2),
+    view.getUint8(offset + 3),
+  ) as BinaryFrameMagic;
+  return VALID_MAGICS.has(tag) ? tag : null;
+}
+
+/**
+ * Decode a 16-byte `BinaryFrameHeader` Thin-Stream envelope when present.
+ * Enforces exact `payloadLen === bytes.byteLength - 16`.
+ */
+export function decodeThinStreamPacket(buffer: ArrayBuffer | Uint8Array): ThinStreamPacket {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (bytes.byteLength < THIN_STREAM_HEADER_LEN) {
+    throw new Error(`Thin-Stream packet too short: ${bytes.byteLength} B`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = readMagic(view, 0);
+  if (!tag) {
+    throw new Error("Invalid Thin-Stream frame magic");
+  }
+  const version = view.getUint16(4, true);
+  if (version !== THIN_STREAM_VERSION) {
+    throw new Error(`Unsupported Thin-Stream header version: ${version}`);
+  }
+  const flags = view.getUint16(6, true);
+  const sequence = view.getUint32(8, true);
+  const payloadLen = view.getUint32(12, true);
+  const remaining = bytes.byteLength - THIN_STREAM_HEADER_LEN;
+  if (remaining !== payloadLen) {
+    throw new Error(`Thin-Stream payload length mismatch: expected ${payloadLen} B, got ${remaining} B`);
+  }
+  const payload = bytes.slice(THIN_STREAM_HEADER_LEN, THIN_STREAM_HEADER_LEN + payloadLen);
+  return { tag, version, flags, sequence, payloadLen, payload };
+}
+
+/** Decode an `SFFT` frame (32 B header + `binCount * f32` LE). */
+export function decodeSfft(bytes: Uint8Array): SFFT {
+  if (bytes.byteLength < 32) {
+    throw new Error(`SFFT header truncated: ${bytes.byteLength} B`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (readMagic(view, 0) !== "SFFT") {
+    throw new Error("Expected SFFT magic");
+  }
+  const binCount = view.getUint32(4, true);
+  if (binCount === 0) {
+    throw new Error("SFFT binCount must be > 0");
+  }
+  const needed = 32 + binCount * 4;
+  if (bytes.byteLength < needed) {
+    throw new Error(`SFFT payload truncated: need ${needed} B, got ${bytes.byteLength} B`);
+  }
+  const centerFreqHz = view.getFloat64(8, true);
+  const sampleRateHz = view.getFloat64(16, true);
+  const minDb = view.getFloat32(24, true);
+  const maxDb = view.getFloat32(28, true);
+  const bins = new Float32Array(binCount);
+  for (let i = 0; i < binCount; i += 1) {
+    bins[i] = view.getFloat32(32 + i * 4, true);
+  }
+  return { magic: "SFFT", binCount, centerFreqHz, sampleRateHz, minDb, maxDb, bins };
+}
+
+/** Decode an `SAUD` frame (16 B header + `frames * channels * i16` LE). */
+export function decodeSaud(bytes: Uint8Array): SAUD {
+  if (bytes.byteLength < 16) {
+    throw new Error(`SAUD header truncated: ${bytes.byteLength} B`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (readMagic(view, 0) !== "SAUD") {
+    throw new Error("Expected SAUD magic");
+  }
+  const sampleRateHz = view.getUint32(4, true);
+  const channels = view.getUint16(8, true);
+  const frames = view.getUint16(10, true);
+  const seq = view.getUint32(12, true);
+  const sampleCount = frames * channels;
+  if (sampleCount === 0) {
+    throw new Error("SAUD frames * channels must be > 0");
+  }
+  const needed = 16 + sampleCount * 2;
+  if (bytes.byteLength < needed) {
+    throw new Error(`SAUD payload truncated: need ${needed} B, got ${bytes.byteLength} B`);
+  }
+  const pcm = new Int16Array(sampleCount);
+  for (let i = 0; i < sampleCount; i += 1) {
+    pcm[i] = view.getInt16(16 + i * 2, true);
+  }
+  return { magic: "SAUD", sampleRateHz, channels, frames, seq, pcm };
+}
+
+/** Decode an `SMTR` frame (fixed 20 B LE). */
+export function decodeSmtr(bytes: Uint8Array): SMTR {
+  if (bytes.byteLength < 20) {
+    throw new Error(`SMTR frame truncated: ${bytes.byteLength} B`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (readMagic(view, 0) !== "SMTR") {
+    throw new Error("Expected SMTR magic");
+  }
+  return {
+    magic: "SMTR",
+    peakMag: view.getFloat32(4, true),
+    rmsDbfs: view.getFloat32(8, true),
+    clipRatio: view.getFloat32(12, true),
+    vfoSnrDb: view.getFloat32(16, true),
+  };
+}
+
+/** Decode an `SCON` frame (16 B header + `count * 8` B of `(i, q)` f32 LE pairs). */
+export function decodeScon(bytes: Uint8Array): SCON {
+  if (bytes.byteLength < 16) {
+    throw new Error(`SCON header truncated: ${bytes.byteLength} B`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (readMagic(view, 0) !== "SCON") {
+    throw new Error("Expected SCON magic");
+  }
+  const count = view.getUint32(4, true);
+  if (count === 0) {
+    throw new Error("SCON count must be > 0");
+  }
+  const needed = 16 + count * 8;
+  if (bytes.byteLength < needed) {
+    throw new Error(`SCON payload truncated: need ${needed} B, got ${bytes.byteLength} B`);
+  }
+  const snrDb = view.getFloat32(8, true);
+  const flags = view.getUint32(12, true);
+  const points: ConstellationPoint[] = new Array(count);
+  for (let idx = 0; idx < count; idx += 1) {
+    const base = 16 + idx * 8;
+    points[idx] = {
+      i: view.getFloat32(base, true),
+      q: view.getFloat32(base + 4, true),
+    };
+  }
+  return { magic: "SCON", count, snrDb, flags, points };
+}
+
+/** Decode an `SIMG` frame (32 B header + exact `width * rowCount * channels` u8 pixels). */
+export function decodeSimg(bytes: Uint8Array): SIMG {
+  if (bytes.byteLength < 32) {
+    throw new Error(`SIMG header truncated: ${bytes.byteLength} B`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (readMagic(view, 0) !== "SIMG") {
+    throw new Error("Expected SIMG magic");
+  }
+  const width = view.getUint32(4, true);
+  const rowIndex = view.getUint32(8, true);
+  const rowCount = view.getUint32(12, true);
+  const channels = view.getUint16(16, true);
+  const flags = view.getUint16(18, true);
+  const seq = view.getUint32(20, true);
+  const timestampMs = Number(view.getBigUint64(24, true));
+  const expectedPixels = width * rowCount * channels;
+  const actualPixels = bytes.byteLength - 32;
+  if (actualPixels !== expectedPixels) {
+    throw new Error(`SIMG pixel length mismatch: expected ${expectedPixels} B, got ${actualPixels} B`);
+  }
+  return {
+    magic: "SIMG",
+    width,
+    rowIndex,
+    rowCount,
+    channels,
+    flags,
+    isFinalTile: (flags & SIMG_FLAG_FINAL_TILE) !== 0,
+    seq,
+    timestampMs,
+    pixels: bytes.slice(32),
+  };
+}
+
+/**
+ * Decode either a raw `SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` binary frame or a
+ * `--thin-stream` frame wrapped in the 16-byte `BinaryFrameHeader`.
+ */
+export function decodeBridgeBinaryFrame(buffer: ArrayBuffer | Uint8Array): BridgeBinaryFrame {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (bytes.byteLength < 4) {
+    throw new Error(`Binary frame too short: ${bytes.byteLength} B`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const outerTag = readMagic(view, 0);
+  if (!outerTag) {
+    throw new Error("Unknown binary frame magic");
+  }
+
+  let inner = bytes;
+  if (
+    bytes.byteLength >= THIN_STREAM_HEADER_LEN + 4 &&
+    view.getUint16(4, true) === THIN_STREAM_VERSION &&
+    readMagic(view, THIN_STREAM_HEADER_LEN) === outerTag &&
+    view.getUint32(12, true) === bytes.byteLength - THIN_STREAM_HEADER_LEN
+  ) {
+    inner = decodeThinStreamPacket(bytes).payload;
+  }
+
+  switch (outerTag) {
+    case "SFFT":
+      return decodeSfft(inner);
+    case "SAUD":
+      return decodeSaud(inner);
+    case "SMTR":
+      return decodeSmtr(inner);
+    case "SCON":
+      return decodeScon(inner);
+    case "SIMG":
+      return decodeSimg(inner);
+  }
+}
+
+export interface CqBridgeClientCallbacks {
+  onConnectionState?: (state: ConnectionState, detail?: string) => void;
+  onFrame?: (frame: BridgeBinaryFrame) => void;
+  onEvent?: (event: BridgeRpcEvent) => void;
+  onError?: (error: Error) => void;
+}
+
+export interface CqBridgeClientOptions {
+  url?: string;
+  reconnect?: boolean;
+  initialBackoffMs?: number;
+  maxBackoffMs?: number;
+  rpcTimeoutMs?: number;
+}
+
+interface PendingRpc {
+  resolve: (value: unknown) => void;
+  reject: (reason: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const DEFAULT_WS_URL = "ws://127.0.0.1:5259";
+const SYNC_MAGIC = new Uint8Array([0x53, 0x59, 0x4e, 0x43]); // ASCII "SYNC"
+
+export class CqBridgeClient {
+  private ws: WebSocket | null = null;
+  private readonly url: string;
+  private readonly shouldReconnect: boolean;
+  private readonly initialBackoffMs: number;
+  private readonly maxBackoffMs: number;
+  private readonly rpcTimeoutMs: number;
+  private readonly callbacks: CqBridgeClientCallbacks;
+
+  private nextRpcId = 1;
+  private readonly pending = new Map<number, PendingRpc>();
+  private reconnectAttempt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private manuallyClosed = false;
+
+  constructor(callbacks: CqBridgeClientCallbacks = {}, options: CqBridgeClientOptions = {}) {
+    this.callbacks = callbacks;
+    this.url = options.url ?? DEFAULT_WS_URL;
+    this.shouldReconnect = options.reconnect ?? true;
+    this.initialBackoffMs = options.initialBackoffMs ?? 250;
+    this.maxBackoffMs = options.maxBackoffMs ?? 8000;
+    this.rpcTimeoutMs = options.rpcTimeoutMs ?? 5000;
+  }
+
+  connect(): void {
+    this.clearReconnectTimer();
+    this.manuallyClosed = false;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    this.callbacks.onConnectionState?.(
+      this.reconnectAttempt > 0 ? "reconnecting" : "connecting",
+      this.url,
+    );
+
+    const ws = new WebSocket(this.url);
+    ws.binaryType = "arraybuffer";
+    this.ws = ws;
+
+    ws.onopen = () => {
+      this.reconnectAttempt = 0;
+      this.callbacks.onConnectionState?.("connected", this.url);
+    };
+
+    ws.onmessage = (event: MessageEvent) => {
+      if (event.data instanceof ArrayBuffer) {
+        try {
+          const frame = decodeBridgeBinaryFrame(event.data);
+          this.callbacks.onFrame?.(frame);
+        } catch (err) {
+          this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
+        }
+        return;
+      }
+
+      if (typeof event.data === "string") {
+        this.handleTextMessage(event.data);
+      }
+    };
+
+    ws.onerror = () => {
+      this.callbacks.onError?.(new Error(`WebSocket error on ${this.url}`));
+    };
+
+    ws.onclose = (event: CloseEvent) => {
+      this.ws = null;
+      this.rejectAllPending(new Error(`WebSocket closed (code ${event.code})`));
+      if (this.manuallyClosed) {
+        this.callbacks.onConnectionState?.("disconnected");
+        return;
+      }
+      if (this.shouldReconnect) {
+        this.scheduleReconnect();
+      } else {
+        this.callbacks.onConnectionState?.("disconnected", `closed (${event.code})`);
+      }
+    };
+  }
+
+  disconnect(): void {
+    this.manuallyClosed = true;
+    this.clearReconnectTimer();
+    this.rejectAllPending(new Error("Client disconnected"));
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.callbacks.onConnectionState?.("disconnected");
+  }
+
+  /** Request an immediate `SFFT` + `SMTR` snapshot pair from `cq-sentinel serve`. */
+  requestSync(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    this.ws.send(SYNC_MAGIC);
+  }
+
+  /** Send a typed JSON-RPC request over the active WebSocket. */
+  call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`Cannot send ${method}: WebSocket is not open`));
+    }
+
+    const id = this.nextRpcId;
+    this.nextRpcId += 1;
+
+    const payload: BridgeRpcRequest = params ? { id, method, params } : { id, method };
+
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`RPC timeout after ${this.rpcTimeoutMs}ms: ${method}`));
+      }, this.rpcTimeoutMs);
+
+      this.pending.set(id, {
+        resolve: (value) => resolve(value as T),
+        reject,
+        timer,
+      });
+
+      this.ws?.send(JSON.stringify(payload));
+    });
+  }
+
+  ping(): Promise<BridgePingResult> {
+    return this.call<BridgePingResult>("bridge.ping");
+  }
+
+  getState(): Promise<BridgeRemoteState> {
+    return this.call<BridgeRemoteState>("engine.getState");
+  }
+
+  startSource(): Promise<{ running: boolean }> {
+    return this.call<{ running: boolean }>("source.start");
+  }
+
+  private handleTextMessage(raw: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      this.callbacks.onError?.(
+        new Error(`Malformed JSON frame: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      return;
+    }
+
+    if (typeof parsed !== "object" || parsed === null) {
+      return;
+    }
+
+    if ("event" in parsed && typeof (parsed as BridgeRpcEvent).event === "string") {
+      this.callbacks.onEvent?.(parsed as BridgeRpcEvent);
+      return;
+    }
+
+    const response = parsed as BridgeRpcResponse;
+    if (response.id !== null && this.pending.has(response.id)) {
+      const entry = this.pending.get(response.id);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      this.pending.delete(response.id);
+      if (response.ok) {
+        entry.resolve(response.result);
+      } else {
+        entry.reject(new Error(response.error ?? "Unknown bridge RPC error"));
+      }
+    } else if (!response.ok && response.error) {
+      this.callbacks.onError?.(new Error(response.error));
+    }
+  }
+
+  private scheduleReconnect(): void {
+    this.clearReconnectTimer();
+    const delayMs = Math.min(
+      this.initialBackoffMs * 2 ** this.reconnectAttempt,
+      this.maxBackoffMs,
+    );
+    this.reconnectAttempt += 1;
+    this.callbacks.onConnectionState?.("reconnecting", `retry in ${delayMs} ms`);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delayMs);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private rejectAllPending(error: Error): void {
+    for (const [id, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+      this.pending.delete(id);
+    }
+  }
+}
