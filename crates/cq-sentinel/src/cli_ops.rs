@@ -7,7 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cq_decoders::{DecodedEvent, DecoderKind, DecoderRegistry, DecoderSpec, DecoderStatus};
 use cq_dsp::{
-    bin_to_freq_hz, mean_power_dbfs, peak_power_dbfs, SpectrumConfig, SpectrumEngine, WindowType,
+    bin_to_freq_hz, identify_with_spectrum, mean_power_dbfs, peak_power_dbfs, AutoIdReport,
+    SpectrumConfig, SpectrumEngine, WindowType,
 };
 use cq_engine::{
     generate_doppler_schedule, predict_passes, AudioFormat, DeviceArbiter, InstantReplayBuffer,
@@ -91,6 +92,51 @@ pub fn find_top_peaks(
         .collect()
 }
 
+fn round_to(v: f32, scale: f64) -> f64 {
+    if v.is_finite() {
+        (f64::from(v) * scale).round() / scale
+    } else {
+        0.0
+    }
+}
+
+/// Serialize a deterministic [`AutoIdReport`] into compact, finite-safe JSON metadata.
+pub fn auto_id_to_json(report: &AutoIdReport) -> Value {
+    let f = &report.features;
+    let top = report.top_candidate();
+    let ranked: Vec<Value> = report
+        .candidates
+        .iter()
+        .map(|c| {
+            json!({
+                "mode": c.mode.as_str(),
+                "confidence": round_to(c.confidence, 10_000.0),
+                "decoders": c.decoders,
+            })
+        })
+        .collect();
+
+    json!({
+        "mode": top.mode.as_str(),
+        "confidence": round_to(top.confidence, 10_000.0),
+        "decoderHints": top.decoders,
+        "obw99Hz": round_to(f.obw_99_hz, 100.0),
+        "paprDb": round_to(f.papr_db, 100.0),
+        "spectralFlatness": round_to(f.spectral_flatness, 10_000.0),
+        "envelopeVariation": round_to(f.envelope_variation, 10_000.0),
+        "constantEnvelopeScore": round_to(f.constant_envelope_score, 10_000.0),
+        "carrierPresent": f.carrier_present,
+        "carrierScore": round_to(f.carrier_score, 10_000.0),
+        "snrDb": round_to(f.snr_db, 100.0),
+        "centerOffsetHz": round_to(f.center_offset_hz, 100.0),
+        "peakOffsetHz": round_to(f.peak_offset_hz, 100.0),
+        "spectralSymmetry": round_to(f.spectral_symmetry, 10_000.0),
+        "freqDevRmsHz": round_to(f.freq_dev_rms_hz, 100.0),
+        "fskBimodalityScore": round_to(f.fsk_bimodality_score, 10_000.0),
+        "candidates": ranked,
+    })
+}
+
 pub fn now_unix_s() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -136,7 +182,7 @@ pub fn cmd_spectrum(
         avg_alpha: 0.0,
         offset_db: 0.0,
     });
-    let _ = engine.process_block(&block.samples);
+    let report = identify_with_spectrum(&block.samples, sample_rate_hz as f32, &mut engine);
     let noise_floor = engine.noise_floor_dbfs();
     let peaks = find_top_peaks(
         engine.last_dbfs(),
@@ -145,6 +191,7 @@ pub fn cmd_spectrum(
         f64::from(sample_rate_hz),
         top_k,
     );
+    let auto_id = auto_id_to_json(&report);
 
     if json_out {
         let payload = json!({
@@ -155,15 +202,26 @@ pub fn cmd_spectrum(
             "fftSize": fft_size,
             "noiseFloorDbfs": (noise_floor * 100.0).round() / 100.0,
             "peaks": peaks,
+            "autoId": auto_id,
         });
         println!("{payload}");
     } else {
+        let top = report.top_candidate();
         println!(
             "spectrum: device={} center={} Hz sr={} Hz floor={noise_floor:.1} dBFS peaks={}",
             source.info().id,
             freq_hz,
             sample_rate_hz,
             peaks.len()
+        );
+        println!(
+            "  auto-id: {} ({:.0}%) obw99={:.0} Hz papr={:.1} dB flatness={:.2} carrier={}",
+            top.mode.as_str(),
+            top.confidence * 100.0,
+            report.features.obw_99_hz,
+            report.features.papr_db,
+            report.features.spectral_flatness,
+            report.features.carrier_present,
         );
         for p in &peaks {
             println!(
@@ -332,7 +390,7 @@ pub fn cmd_scan(
         let Ok(block) = source.read_block(fft_size) else {
             break;
         };
-        let _ = engine.process_block(&block.samples);
+        let report = identify_with_spectrum(&block.samples, sample_rate_hz as f32, &mut engine);
         let floor = engine.noise_floor_dbfs();
         let (peak_bin, peak_db) = engine.peak_bin();
         if peak_db >= floor + threshold_db {
@@ -344,14 +402,16 @@ pub fn cmd_scan(
                 "powerDbfs": (peak_db * 100.0).round() / 100.0,
                 "noiseFloorDbfs": (floor * 100.0).round() / 100.0,
                 "snrDb": ((peak_db - floor) * 100.0).round() / 100.0,
+                "autoId": auto_id_to_json(&report),
             });
             if json_out {
                 println!("{hit}");
             } else {
                 println!(
-                    "  hit {:.0} Hz  power={peak_db:.1} dBFS  snr={:.1} dB",
+                    "  hit {:.0} Hz  power={peak_db:.1} dBFS  snr={:.1} dB  mode={}",
                     peak_freq,
-                    peak_db - floor
+                    peak_db - floor,
+                    report.top_mode().as_str(),
                 );
             }
             hits.push(hit);
