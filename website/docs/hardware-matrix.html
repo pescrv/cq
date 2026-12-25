@@ -67,25 +67,32 @@
               <td>Calibrated IQ for CI &amp; <code>doctor</code>.</td>
             </tr>
             <tr>
+              <td><code>rtl_tcp</code> &amp; <code>SigMF</code> v1.0.0</td>
+              <td><span class="badge badge-ok">Tested (CI / Loopback)</span></td>
+              <td>Pure Rust (<code>cq-hw</code>)</td>
+              <td>Built-in</td>
+              <td>Synthetic loopback &amp; round-trip CI tests; live hardware soak pending (<code>B-03</code>).</td>
+            </tr>
+            <tr>
               <td>RTL-SDR Blog V4 (R828D + HF)</td>
               <td><span class="badge badge-warn">Scaffolding Ready</span></td>
               <td>Static <code>rtl-sdr-blog</code> + <code>libusb-1.0</code></td>
               <td>Tier 1</td>
-              <td>60-min 2.048 MSPS soak gate in v0.1.</td>
-            </tr>
-            <tr>
-              <td><code>rtl_tcp</code> / <code>SigMF</code> v1.0.0</td>
-              <td><span class="badge badge-warn">In Progress</span></td>
-              <td>Pure Rust (<code>cq-hw</code>)</td>
-              <td>Built-in</td>
-              <td>Planned for Phase 1.</td>
+              <td>60-min 2.048 MSPS soak gate pending physical HIL (<code>B-03</code>).</td>
             </tr>
             <tr>
               <td>ADALM-Pluto (PlutoSDR)</td>
-              <td><span class="badge badge-muted">Planned</span></td>
+              <td><span class="badge badge-warn">In Progress</span></td>
               <td>Pure Rust TCP <code>iiod</code> + AD9361 FIR</td>
               <td>Tier 1</td>
-              <td>Zero <code>libiio</code> / <code>libxml2</code>.</td>
+              <td>In progress (<code>W3-1</code>); zero <code>libiio</code> / <code>libxml2</code>. Physical HIL pending (<code>B-03</code>).</td>
+            </tr>
+            <tr>
+              <td>SpyServer (network source)</td>
+              <td><span class="badge badge-warn">In Progress</span></td>
+              <td>Pure Rust TCP (<code>cq-hw</code>)</td>
+              <td>Built-in</td>
+              <td>In progress (<code>W3-1</code>); physical HIL pending (<code>B-03</code>).</td>
             </tr>
             <tr>
               <td>Airspy R2 / Mini / HF+</td>
@@ -121,11 +128,11 @@
 
       <h2>What Does NOT Work Yet</h2>
       <ul>
-        <li>Live RF capture from physical SDRs (Phase 1).</li>
-        <li>Automated <code>cq-sentinel doctor --fix</code> remediation (Phase 1).</li>
-        <li><code>spectrum</code>, <code>tune</code>, <code>scan</code>, and <code>watch</code> CLI subcommands (Phase 1).</li>
-        <li><code>decode</code>, <code>record</code>, <code>mcp</code>, and <code>serve</code> subcommands (Phase 2).</li>
-        <li>Native NOAA APT and Meteor-M2 LRPT decoding (Phase 4).</li>
+        <li>Physical RTL-SDR Blog V4 soak &amp; live USB capture (<code>B-03</code>): synthetic <code>SimDevice</code>, <code>rtl_tcp</code>, and <code>SigMF v1.0.0</code> loopback tests pass in CI, while live 60-minute <code>2.048 MSPS</code> hardware soak remains pending HIL.</li>
+        <li>Physical <code>PlutoSDR iiod</code> and <code>SpyServer</code> verification (implementation in progress in <code>W3-1</code>; pending <code>B-03</code>).</li>
+        <li>Automated <code>cq-sentinel doctor --fix</code> remediation.</li>
+        <li>Native Meteor-M2 LRPT decoding (RFC in <a href="https://github.com/pescrv/cq/blob/main/docs/rfcs/0001-meteor-m2-lrpt.md"><code>0001-meteor-m2-lrpt.md</code></a>; Phase 4).</li>
+        <li>Hardware-in-the-loop (HIL) nightly CI runner with physical Blog V4 (<code>B-03</code>).</li>
       </ul>
 
       <h2>Contribute Hardware Reports</h2>

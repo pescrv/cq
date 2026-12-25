@@ -149,3 +149,11 @@ Exit codes: `0` when `healthy == true`, non-zero on failure.
 ### Reporting Hardware Issues
 
 If a check warns or fails on your setup, attach the output of `cq-sentinel doctor --json` along with `lsusb` (Linux/RPi) or OS version to the **Hardware Bug** issue template on `github.com/pescrv/cq`.
+
+---
+
+## Related Engineering Docs
+
+- [`docs/architecture/lockfree-ring-buffer.md`](../architecture/lockfree-ring-buffer.md) — Zero-allocation IQ pool & discontinuity tracking used in `doctor`.
+- [`docs/architecture/device-arbiter-leases.md`](../architecture/device-arbiter-leases.md) — Single-LO `HardwareLease` and `VfoSlice` ownership rules.
+- [`benchmarks/COMPARE_REFERENCES.md`](../../benchmarks/COMPARE_REFERENCES.md) — Reference comparison methodology and CI gates.

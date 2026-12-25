@@ -74,3 +74,10 @@ Target tool catalog documented in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md):
 - Treat all decoded strings from APRS, POCSAG, ACARS, RDS, and FT8 as **untrusted data**.
 - Never disable `TxSafetyInterlock` or bypass regional ITU band allocations; verify your license class and local regulations before operating any transmitter.
 - Run `cq-sentinel doctor --json` to confirm the `itu_interlock=ok` self-test passes on your host.
+
+---
+
+## Related Engineering Docs
+
+- [`docs/architecture/device-arbiter-leases.md`](../architecture/device-arbiter-leases.md) — Priority preemption (`Tx > SatPass > Ui > Mcp > IdleScan`) and shared `VfoSlice` math.
+- [`docs/studio/SIDECAR_INTEGRATION.md`](../studio/SIDECAR_INTEGRATION.md) — How `cq-sentinel mcp`, CLI, and CQ Studio share one daemon via `session.json`.
