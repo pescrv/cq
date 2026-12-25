@@ -9,9 +9,9 @@ The CQ Autopilot handles all coding, review, merges, linting, testing, thread se
 - **Action**: Run `agy login` once on `oracle-server`.
 - **Impact**: Unlocks exact automated stop at `<= 7%` remaining Gemini quota (and auto-resume above `15%`). Until then, the Autopilot runs safely in conservative mode (≤2 Tech + 1 Non-Tech workers, immediate pause on any rate-limit error).
 
-### `B-02` — Register domain (`cqradio.dev`, optional `cqradio.app`)
-- **Status**: In progress by user (both confirmed available on 2026-12-25).
-- **Action**: Register **`cqradio.dev`** as primary OSS/docs/APT/updater domain (and optionally **`cqradio.app`** as defensive redirect / future CQ Studio companion). DNS/Cloudflare Pages setup can wait until pre-launch.
+### `B-02` — Register domain (`cqradio.dev`; `cqradio.app` already registered ✅)
+- **Status**: **`cqradio.app` registered on 2026-12-25 ✅**. `cqradio.dev` still pending (optional primary OSS/docs/APT/updater domain).
+- **Action**: Point `cqradio.app` DNS to Cloudflare and deploy the hidden landing page (see dedicated `[Web · Brand] Landing cqradio.app` thread). Register **`cqradio.dev`** when ready for docs/APT/updater endpoints.
 
 ## Future Gated Milestones (NOT Blocking Current Coding)
 
