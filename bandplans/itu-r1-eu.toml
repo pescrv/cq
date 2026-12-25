@@ -1,0 +1,175 @@
+# CQ Bandplan: Europe — IARU Region 1 Reference
+# Regulatory basis: IARU Region 1 HF / VHF / UHF Bandplans
+# Note: National administrations (Ofcom, BNetzA, ANFR, CNAF, etc.) may impose stricter
+# local limits, power caps, or secondary-service exclusions.
+
+[meta]
+id = "itu-r1-eu"
+name = "Europe (IARU Region 1)"
+region = 1
+country = "EU"
+regulatory_authority = "IARU Region 1 / National CEPT Administrations"
+updated = "2026-12-25"
+sources = [
+  "IARU Region 1 HF/VHF/UHF Bandplans",
+]
+
+[[bands]]
+name = "160m"
+service = "amateur"
+start_hz = 1_810_000
+end_hz = 2_000_000
+segments = [
+  { start_hz = 1_810_000, end_hz = 1_838_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 1_838_000, end_hz = 1_843_000, mode = "DIGI", label = "FT8 1840 kHz", max_bw_hz = 2700 },
+  { start_hz = 1_843_000, end_hz = 2_000_000, mode = "LSB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "80m"
+service = "amateur"
+start_hz = 3_500_000
+end_hz = 3_800_000
+segments = [
+  { start_hz = 3_500_000, end_hz = 3_570_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 3_570_000, end_hz = 3_600_000, mode = "DIGI", label = "FT8 3573 kHz", max_bw_hz = 2700 },
+  { start_hz = 3_600_000, end_hz = 3_800_000, mode = "LSB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "40m"
+service = "amateur"
+start_hz = 7_000_000
+end_hz = 7_200_000
+notes = "Strict IARU Region 1 upper edge is 7.200 MHz."
+segments = [
+  { start_hz = 7_000_000, end_hz = 7_040_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 7_040_000, end_hz = 7_060_000, mode = "DIGI", max_bw_hz = 2700 },
+  { start_hz = 7_060_000, end_hz = 7_200_000, mode = "LSB", label = "Voice (FT8 7074 kHz)", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "30m"
+service = "amateur"
+start_hz = 10_100_000
+end_hz = 10_150_000
+segments = [
+  { start_hz = 10_100_000, end_hz = 10_130_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 10_130_000, end_hz = 10_150_000, mode = "DIGI", label = "FT8 10136 kHz", max_bw_hz = 500 },
+]
+
+[[bands]]
+name = "20m"
+service = "amateur"
+start_hz = 14_000_000
+end_hz = 14_350_000
+segments = [
+  { start_hz = 14_000_000, end_hz = 14_070_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 14_070_000, end_hz = 14_099_000, mode = "DIGI", label = "FT8 14074 kHz", max_bw_hz = 500 },
+  { start_hz = 14_101_000, end_hz = 14_350_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "17m"
+service = "amateur"
+start_hz = 18_068_000
+end_hz = 18_168_000
+segments = [
+  { start_hz = 18_068_000, end_hz = 18_095_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 18_095_000, end_hz = 18_111_000, mode = "DIGI", label = "FT8 18100 kHz", max_bw_hz = 2700 },
+  { start_hz = 18_111_000, end_hz = 18_168_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "15m"
+service = "amateur"
+start_hz = 21_000_000
+end_hz = 21_450_000
+segments = [
+  { start_hz = 21_000_000, end_hz = 21_070_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 21_070_000, end_hz = 21_149_000, mode = "DIGI", label = "FT8 21074 kHz", max_bw_hz = 2700 },
+  { start_hz = 21_151_000, end_hz = 21_450_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "12m"
+service = "amateur"
+start_hz = 24_890_000
+end_hz = 24_990_000
+segments = [
+  { start_hz = 24_890_000, end_hz = 24_915_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 24_915_000, end_hz = 24_929_000, mode = "DIGI", label = "FT8 24915 kHz", max_bw_hz = 2700 },
+  { start_hz = 24_931_000, end_hz = 24_990_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "10m"
+service = "amateur"
+start_hz = 28_000_000
+end_hz = 29_700_000
+segments = [
+  { start_hz = 28_000_000, end_hz = 28_070_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 28_070_000, end_hz = 28_190_000, mode = "DIGI", label = "FT8 28074 kHz", max_bw_hz = 2700 },
+  { start_hz = 28_300_000, end_hz = 29_100_000, mode = "USB", max_bw_hz = 2700 },
+  { start_hz = 29_510_000, end_hz = 29_700_000, mode = "FM", max_bw_hz = 12_500 },
+]
+
+[[bands]]
+name = "2m"
+service = "amateur"
+start_hz = 144_000_000
+end_hz = 146_000_000
+notes = "Strict IARU Region 1 upper edge is 146.000 MHz."
+segments = [
+  { start_hz = 144_000_000, end_hz = 144_150_000, mode = "CW", max_bw_hz = 500 },
+  { start_hz = 144_150_000, end_hz = 144_400_000, mode = "USB", label = "FT8 144174 kHz / SSB 144300 kHz", max_bw_hz = 2700 },
+  { start_hz = 144_800_000, end_hz = 144_825_000, mode = "FM", label = "APRS Europe 144.800 MHz", max_bw_hz = 12_500 },
+  { start_hz = 145_000_000, end_hz = 145_193_500, mode = "FM", label = "Repeater inputs (-600 kHz)", max_bw_hz = 12_500 },
+  { start_hz = 145_200_000, end_hz = 145_587_500, mode = "FM", label = "Simplex FM (calling 145.500 MHz)", max_bw_hz = 12_500 },
+  { start_hz = 145_600_000, end_hz = 145_793_500, mode = "FM", label = "Repeater outputs", max_bw_hz = 12_500 },
+  { start_hz = 145_800_000, end_hz = 146_000_000, mode = "FM", label = "Satellite", max_bw_hz = 12_500 },
+]
+
+[[bands]]
+name = "70cm"
+service = "amateur"
+start_hz = 430_000_000
+end_hz = 440_000_000
+segments = [
+  { start_hz = 430_000_000, end_hz = 432_000_000, mode = "FM", max_bw_hz = 12_500 },
+  { start_hz = 432_000_000, end_hz = 432_400_000, mode = "USB", max_bw_hz = 2700 },
+  { start_hz = 433_000_000, end_hz = 433_575_000, mode = "FM", label = "Simplex FM (calling 433.500 MHz)", max_bw_hz = 12_500 },
+  { start_hz = 435_000_000, end_hz = 438_000_000, mode = "FM", label = "Satellite", max_bw_hz = 25_000 },
+  { start_hz = 438_025_000, end_hz = 439_425_000, mode = "FM", label = "Repeater outputs", max_bw_hz = 12_500 },
+]
+
+[[utility]]
+name = "VHF Airband (AM)"
+start_hz = 118_000_000
+end_hz = 137_000_000
+mode = "AM"
+channel_step_hz = 8_330
+
+[[utility]]
+name = "Weather Satellites (APT / LRPT)"
+start_hz = 137_000_000
+end_hz = 138_000_000
+mode = "FM"
+
+[[utility]]
+name = "Marine VHF"
+start_hz = 156_000_000
+end_hz = 162_025_000
+mode = "NFM"
+
+[[utility]]
+name = "EU868 ISM / LoRa"
+start_hz = 863_000_000
+end_hz = 870_000_000
+mode = "LORA"
+
+[[utility]]
+name = "ADS-B 1090ES"
+start_hz = 1_090_000_000
+end_hz = 1_090_000_000
+mode = "ADSB"
