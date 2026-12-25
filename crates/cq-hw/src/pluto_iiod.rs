@@ -44,6 +44,9 @@ const MAX_IIOD_ATTR_BYTES: usize = 256 * 1024;
 /// Maximum `iiod` `READBUF` payload size accepted in a single call.
 const MAX_IIOD_READBUF_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum length of a single `iiod` line-protocol response header.
+const MAX_IIOD_LINE_BYTES: usize = 4096;
+
 /// Channel direction qualifier in `iiod` line-protocol commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IioDirection {
@@ -546,13 +549,24 @@ impl PlutoIiodClient {
             "hardwaregain",
         )?;
         let numeric = raw.trim().trim_end_matches("dB").trim();
-        numeric
-            .parse::<f32>()
-            .map_err(|err| HwError::Protocol(format!("invalid AD9361 hardwaregain '{raw}': {err}")))
+        let val = numeric.parse::<f32>().map_err(|err| {
+            HwError::Protocol(format!("invalid AD9361 hardwaregain '{raw}': {err}"))
+        })?;
+        if !val.is_finite() {
+            return Err(HwError::Protocol(format!(
+                "non-finite AD9361 hardwaregain '{raw}'"
+            )));
+        }
+        Ok(val)
     }
 
     /// Set the RX hardware gain in dB (caller should select [`PlutoGainMode::Manual`] first).
     pub fn set_hardware_gain_db(&mut self, gain_db: f32) -> Result<(), HwError> {
+        if !gain_db.is_finite() {
+            return Err(HwError::Protocol(format!(
+                "AD9361 hardwaregain must be finite, got {gain_db}"
+            )));
+        }
         let formatted = format!("{gain_db:.1}");
         let _ = self.write_channel_attr(
             PLUTO_PHY_DEVICE,
@@ -598,18 +612,53 @@ impl PlutoIiodClient {
     }
 
     fn read_line_trimmed(&mut self) -> Result<String, HwError> {
-        let mut line = String::new();
-        let n = self.reader.read_line(&mut line).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::UnexpectedEof {
-                HwError::EndOfStream
-            } else {
-                HwError::Io(format!("iiod read error: {err}"))
+        let mut buf = Vec::new();
+        let mut too_long = false;
+        loop {
+            let available = self.reader.fill_buf().map_err(|err| {
+                if err.kind() == std::io::ErrorKind::UnexpectedEof {
+                    HwError::EndOfStream
+                } else {
+                    HwError::Io(format!("iiod read error: {err}"))
+                }
+            })?;
+            if available.is_empty() {
+                if too_long {
+                    return Err(HwError::Protocol(format!(
+                        "iiod response line exceeds limit {MAX_IIOD_LINE_BYTES}"
+                    )));
+                }
+                if buf.is_empty() {
+                    return Err(HwError::EndOfStream);
+                }
+                break;
             }
-        })?;
-        if n == 0 {
-            return Err(HwError::EndOfStream);
+            if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+                if !too_long && buf.len().saturating_add(pos + 1) <= MAX_IIOD_LINE_BYTES {
+                    buf.extend_from_slice(&available[..=pos]);
+                } else {
+                    too_long = true;
+                }
+                self.reader.consume(pos + 1);
+                break;
+            }
+            let chunk_len = available.len();
+            if !too_long && buf.len().saturating_add(chunk_len) <= MAX_IIOD_LINE_BYTES {
+                buf.extend_from_slice(available);
+            } else {
+                too_long = true;
+                buf.clear();
+            }
+            self.reader.consume(chunk_len);
         }
-        Ok(line.trim_end_matches(['\r', '\n']).to_string())
+        if too_long {
+            return Err(HwError::Protocol(format!(
+                "iiod response line exceeds limit {MAX_IIOD_LINE_BYTES}"
+            )));
+        }
+        let text = String::from_utf8(buf)
+            .map_err(|err| HwError::Protocol(format!("non-UTF-8 iiod response line: {err}")))?;
+        Ok(text.trim_end_matches(['\r', '\n']).to_string())
     }
 
     fn read_status_i64(&mut self, op: &str) -> Result<i64, HwError> {
@@ -727,10 +776,17 @@ impl SdrBackend for PlutoIiodClient {
     }
 
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
+        let requested_bytes = num_samples.checked_mul(4).ok_or_else(|| {
+            HwError::Protocol(format!("iiod read_block size {num_samples} overflows"))
+        })?;
+        if requested_bytes > MAX_IIOD_READBUF_BYTES {
+            return Err(HwError::Protocol(format!(
+                "iiod read_block bytes {requested_bytes} exceeds limit {MAX_IIOD_READBUF_BYTES}"
+            )));
+        }
         if !self.buffer_open {
             self.open_rx_buffer(num_samples.max(self.buffer_samples))?;
         }
-        let requested_bytes = num_samples.saturating_mul(4);
         let (_mask, byte_count) = self.read_buf_raw(requested_bytes)?;
         let aligned = (byte_count / 4) * 4;
         let mut samples = Vec::with_capacity(aligned / 4);
@@ -1111,6 +1167,122 @@ mod tests {
             client.read_device_attr(PLUTO_PHY_DEVICE, "trunc").err(),
             Some(HwError::EndOfStream)
         );
+        drop(client);
+        server.join().expect("server join");
+    }
+
+    #[test]
+    fn rejects_non_utf8_oversized_lines_nonfinite_gain_and_invalid_fir() {
+        // FIR validation edge cases.
+        let bad_interp = Ad9361FirProfile {
+            tx_interpolation: 8,
+            ..PLUTO_FIR_DECIM2
+        };
+        assert!(matches!(bad_interp.validate(), Err(HwError::Protocol(_))));
+        let empty_taps = Ad9361FirProfile {
+            tx_taps: &[],
+            ..PLUTO_FIR_DECIM2
+        };
+        assert!(matches!(empty_taps.validate(), Err(HwError::Protocol(_))));
+        let too_many_taps = Ad9361FirProfile {
+            rx_taps: &[0i16; 144],
+            ..PLUTO_FIR_DECIM2
+        };
+        assert!(matches!(
+            too_many_taps.validate(),
+            Err(HwError::Protocol(_))
+        ));
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+
+            // 1. Non-UTF-8 status line
+            reader.read_line(&mut line).expect("r1");
+            reader
+                .get_mut()
+                .write_all(&[0xFF, 0xFE, 0x80, b'\n'])
+                .expect("non-utf8");
+
+            // 2. Oversized line > MAX_IIOD_LINE_BYTES
+            line.clear();
+            reader.read_line(&mut line).expect("r2");
+            let big_line = vec![b'9'; MAX_IIOD_LINE_BYTES + 64];
+            reader.get_mut().write_all(&big_line).expect("big line");
+            reader.get_mut().write_all(b"\n").expect("big nl");
+
+            // 3. Non-finite hardwaregain reply ("NaN dB")
+            line.clear();
+            reader.read_line(&mut line).expect("r3");
+            let payload = b"NaN dB\n";
+            reader
+                .get_mut()
+                .write_all(format!("{}\n", payload.len()).as_bytes())
+                .expect("len");
+            reader.get_mut().write_all(payload).expect("nan");
+
+            // 4. Non-finite hardwaregain reply ("inf dB")
+            line.clear();
+            reader.read_line(&mut line).expect("r4");
+            let payload = b"inf dB\n";
+            reader
+                .get_mut()
+                .write_all(format!("{}\n", payload.len()).as_bytes())
+                .expect("len");
+            reader.get_mut().write_all(payload).expect("inf");
+
+            // 5. sampling_frequency overflowing u32
+            line.clear();
+            reader.read_line(&mut line).expect("r5");
+            let payload = b"9999999999999\n";
+            reader
+                .get_mut()
+                .write_all(format!("{}\n", payload.len()).as_bytes())
+                .expect("len");
+            reader.get_mut().write_all(payload).expect("overflow sr");
+
+            // 6. Truncated EOF on HELP
+            line.clear();
+            reader.read_line(&mut line).expect("r6");
+        });
+
+        let mut client = PlutoIiodClient::connect(addr).expect("connect");
+        assert!(matches!(
+            client.read_device_attr(PLUTO_PHY_DEVICE, "bad_utf8"),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.read_device_attr(PLUTO_PHY_DEVICE, "huge_line"),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.get_hardware_gain_db(),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.get_hardware_gain_db(),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.get_sample_rate(),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.set_hardware_gain_db(f32::NAN),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.read_block(MAX_IIOD_READBUF_BYTES / 4 + 1),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.read_block(usize::MAX),
+            Err(HwError::Protocol(_))
+        ));
+        assert_eq!(client.help().err(), Some(HwError::EndOfStream));
         drop(client);
         server.join().expect("server join");
     }
