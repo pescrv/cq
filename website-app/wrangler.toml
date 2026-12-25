@@ -1,0 +1,25 @@
+# Cloudflare Pages configuration for cqradio.app
+# Deploy root directory: website-app (zero build step, zero node_modules).
+
+name = "cqradio-app"
+compatibility_date = "2025-12-01"
+pages_build_output_dir = "."
+
+[vars]
+GITHUB_REPO = "pescrv/cq"
+# Set to a release tag (e.g. "v0.1.0") once public binaries are signed and published.
+# Leave empty or "private-alpha" to keep /dl/* returning an honest 503 status.
+RELEASE_VERSION = "private-alpha"
+# Optional custom base URL (e.g. R2 public bucket). Defaults to GitHub Releases when empty.
+RELEASES_BASE_URL = ""
+
+# Optional privacy-safe aggregate download counter (zero IP / zero PII).
+# Create with: npx wrangler kv namespace create CQ_STATS
+# Then uncomment and replace the id below (or bind in Cloudflare Dashboard -> Settings -> Functions -> KV):
+# [[kv_namespaces]]
+# binding = "CQ_STATS"
+# id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Optional fallback Basic Auth password gate (if not using Cloudflare Access Zero Trust).
+# NEVER commit a real password here — set it via Dashboard or:
+#   npx wrangler pages secret put SITE_GATE_PASSWORD
