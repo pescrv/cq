@@ -2,9 +2,13 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Wave 6)
+## Current Verification Status (Wave 7)
 
-- **Local CI (`B-06`)**: **`145` workspace tests passing** (`cq-decoders` 37, `cq-dsp` 20, `cq-engine` 20, `cq-hw` 21, `cq-protocol` 26, `cq-sentinel` 21) via `SimDevice` and synthetic RF vectors only. No physical SDR / HIL soak claims are made yet (`B-03`).
+- **Local CI (`B-06`)**: **`172` workspace tests passing** (`cq-decoders` 37, `cq-dsp` 27, `cq-engine` 34, `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 21; including `hot_path_dsp_performs_zero_heap_allocations` and all 16 `rf_verification` tests) via `SimDevice` and synthetic RF vectors only. No physical SDR / HIL soak claims are made yet (`B-03`).
+- **Wave 7 Engine E2E & DSP/HW Hardening**:
+  - **W7-1 (`d217e3b`)**: Added `cq-engine` SigMF replay, watch preemption, and TX interlock edge-case tests (`crates/cq-engine/tests/sigmf_watch_tx_e2e.rs`, 34 `cq-engine` tests).
+  - **W7-2 (`5651186`)**: Hardened `cq-dsp` and `cq-hw` edge cases and arbiter/framing invariants (27 `cq-dsp` tests, 27 `cq-hw` tests).
+  - **W7-3 (`be79419`)**: Wave 6 doc sync (superseded by Wave 7).
 - **Experimental Decoders (`dmr`, `lora`, `vor`)**: Wave 6 hardened edge-case handling — wrong-sync and corrupted-burst rejection, bounded finite 4FSK SNR estimation (`dmr`), corrupted header/CRC/preamble rejection (`lora`), invalid subcarrier deviation and short-input rejection (`vor`), plus noise/silence/non-finite input stability and fixed-seed repeatability tests. All three remain **Experimental (synthetic RF only)** pending real RF captures under `B-03`.
 - **Protocol & Thin-Stream Cleanup**: Wave 6 aligned `cq-protocol` RPC documentation (`41` typed methods) and `ThinStreamConfig::is_within_budget` upper-bound documentation (`<= 300 KB/s`), and wired unit-tested per-second wire budget accounting (`encode_frame_with_budget`) into `cq-sentinel serve`.
 
