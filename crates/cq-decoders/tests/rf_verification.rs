@@ -12,12 +12,20 @@ use cq_decoders::adsb::{self, AdsbDecoder};
 use cq_decoders::ais::{self, AisDecoder};
 use cq_decoders::aprs::{self, AprsDecoder};
 use cq_decoders::cw::CwDecoder;
+use cq_decoders::dmr::{self, DmrDecoder, DmrSyncKind};
 use cq_decoders::ft4::{self, Ft4Decoder};
 use cq_decoders::ft8::{self, Ft8Decoder};
 use cq_decoders::ft8_common::{attach_crc14, encode_ldpc_174_91, pack_std_message_77, LDPC_N};
+use cq_decoders::lora;
+use cq_decoders::meteor_lrpt::{
+    self, CaduFrame, MeteorLrptDecoder, MsuMrPacket, OqpskDemodConfig, OqpskDemodulator,
+    PhaseAmbiguity, RsError, RsFrameStats, SimgTileAssembler, SymbolRate,
+};
 use cq_decoders::noaa_apt::{self, NoaaAptDecoder};
 use cq_decoders::pocsag::{self, PocsagDecoder, PocsagMsgType};
-use cq_decoders::{DecoderRegistry, StreamingDecoder, UtcWindowedDecoder};
+use cq_decoders::vor;
+use cq_decoders::{DecoderRegistry, DecoderStatus, StreamingDecoder, UtcWindowedDecoder};
+use cq_protocol::SimgFrame;
 
 /// Deterministic xorshift64* PRNG + Box-Muller Gaussian sampler (zero external test deps).
 struct Rng {
@@ -1200,4 +1208,296 @@ fn noaa_apt_sync_a_and_b_scanline_assembly() {
     let events = dec.push_audio_or_iq(&iq, 48_000);
     assert!(events.len() >= 3);
     assert_eq!(events[0].payload["width"], noaa_apt::LINE_WIDTH);
+}
+
+// -------------------------------------------------------------------------
+// 10. Meteor-M2 LRPT (OQPSK + Viterbi K=7 + PN + RS(255,223) + CADU + SIMG)
+// -------------------------------------------------------------------------
+
+#[test]
+fn meteor_lrpt_pn_and_dual_basis_ccsds_vectors() {
+    let expected_prefix: [u8; 16] = [
+        0xFF, 0x48, 0x0E, 0xC0, 0x9A, 0x0D, 0x70, 0xBC, 0x8E, 0x2C, 0x93, 0xAD, 0xA7, 0xB7, 0x46,
+        0xCE,
+    ];
+    let pn = meteor_lrpt::ccsds_pn_sequence();
+    assert_eq!(&pn[..16], &expected_prefix);
+
+    for sym in 0u8..=255 {
+        let dual = meteor_lrpt::conv_to_dual_basis(sym);
+        assert_eq!(meteor_lrpt::dual_to_conv_basis(dual), sym);
+    }
+}
+
+#[test]
+fn meteor_lrpt_rs255_223_correction_and_interleaving() {
+    let mut msg = [0u8; meteor_lrpt::RS_K];
+    for (i, slot) in msg.iter_mut().enumerate() {
+        *slot = ((i * 37 + 13) & 0xFF) as u8;
+    }
+
+    for dual_basis in [true, false] {
+        let clean = meteor_lrpt::rs_encode_block(&msg, dual_basis);
+
+        // 0 errors
+        let mut blk = clean;
+        assert_eq!(meteor_lrpt::rs_decode_block(&mut blk, dual_basis), Ok(0));
+        assert_eq!(blk, clean);
+
+        // Exactly t = 16 symbol errors (spanning message and parity bytes)
+        let mut blk16 = clean;
+        for k in 0..meteor_lrpt::RS_T {
+            let pos = (k * 15) % meteor_lrpt::RS_N;
+            blk16[pos] ^= (k as u8).wrapping_mul(19).wrapping_add(1);
+        }
+        assert_eq!(
+            meteor_lrpt::rs_decode_block(&mut blk16, dual_basis),
+            Ok(meteor_lrpt::RS_T)
+        );
+        assert_eq!(blk16, clean);
+
+        // 17 symbol errors -> uncorrectable
+        let mut blk17 = clean;
+        for k in 0..=meteor_lrpt::RS_T {
+            let pos = k * 14;
+            blk17[pos] ^= 0xA5;
+        }
+        assert_eq!(
+            meteor_lrpt::rs_decode_block(&mut blk17, dual_basis),
+            Err(RsError::Uncorrectable)
+        );
+    }
+
+    // Interleaved I=4 payload with 16 errors in each block (64 total)
+    let mut vcdu = [0u8; meteor_lrpt::VCDU_LEN];
+    for (i, b) in vcdu.iter_mut().enumerate() {
+        *b = ((i * 29 + 7) & 0xFF) as u8;
+    }
+    let clean_payload = meteor_lrpt::rs_encode_interleaved(&vcdu, true);
+    let mut noisy_payload = clean_payload;
+    for interleave in 0..meteor_lrpt::RS_INTERLEAVE {
+        for k in 0..meteor_lrpt::RS_T {
+            let idx = (k * 15) * meteor_lrpt::RS_INTERLEAVE + interleave;
+            noisy_payload[idx] ^= 0x5A ^ (interleave as u8);
+        }
+    }
+    let (decoded_vcdu, stats) = meteor_lrpt::rs_decode_interleaved(&mut noisy_payload, true);
+    assert!(stats.is_valid());
+    assert_eq!(stats.total_errors_corrected, 64);
+    assert_eq!(stats.block_errors, [Some(16); 4]);
+    assert_eq!(decoded_vcdu, vcdu);
+}
+
+#[test]
+fn meteor_lrpt_end_to_end_awgn_loopback_and_ambiguity_resolution() {
+    // Build 2 MSU-MR packets (imagery APID 64 spanning across VCDU boundary + APID 70 telemetry)
+    let pkt1 = MsuMrPacket {
+        apid: 64,
+        seq_flags: 0b11,
+        seq_count: 101,
+        payload: (0..950).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect(),
+    };
+    let pkt2 = MsuMrPacket {
+        apid: 70,
+        seq_flags: 0b11,
+        seq_count: 102,
+        payload: vec![0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04],
+    };
+    let mut stream = pkt1.encode();
+    stream.extend_from_slice(&pkt2.encode());
+
+    let mut mpdu0 = [0xAAu8; meteor_lrpt::MPDU_DATA_LEN];
+    mpdu0.copy_from_slice(&stream[..meteor_lrpt::MPDU_DATA_LEN]);
+    let mut mpdu1 = [0x00u8; meteor_lrpt::MPDU_DATA_LEN];
+    let rem = stream.len() - meteor_lrpt::MPDU_DATA_LEN;
+    mpdu1[..rem].copy_from_slice(&stream[meteor_lrpt::MPDU_DATA_LEN..]);
+    // Pad remainder with a CCSDS idle Space Packet (APID = 2047)
+    let idle_len = meteor_lrpt::MPDU_DATA_LEN - rem - 6;
+    let idle_pkt = MsuMrPacket {
+        apid: 2047,
+        seq_flags: 0b11,
+        seq_count: 0,
+        payload: vec![0xAA; idle_len],
+    }
+    .encode();
+    mpdu1[rem..rem + idle_pkt.len()].copy_from_slice(&idle_pkt);
+
+    let frames_tx = [
+        CaduFrame {
+            vcdu_version: 1,
+            scid: 0x1A,
+            vcid: 5,
+            counter: 42,
+            signaling: 0,
+            mpdu_header_ptr: 0,
+            mpdu_data: mpdu0,
+            rs_stats: RsFrameStats::default(),
+        },
+        CaduFrame {
+            vcdu_version: 1,
+            scid: 0x1A,
+            vcid: 5,
+            counter: 43,
+            signaling: 0,
+            mpdu_header_ptr: 0x7FF,
+            mpdu_data: mpdu1,
+            rs_stats: RsFrameStats::default(),
+        },
+    ];
+
+    let mut tx_wire = Vec::with_capacity(meteor_lrpt::CADU_LEN * frames_tx.len());
+    for f in &frames_tx {
+        tx_wire.extend_from_slice(&meteor_lrpt::encode_cadu(f, true));
+    }
+
+    // Encode with CCSDS K=7 (with G2 inversion) + add AWGN + apply 90° phase ambiguity
+    let tx_syms = meteor_lrpt::conv_encode_bytes(&tx_wire, true, 128);
+    let mut rng = Rng::new(2026);
+    let mut rx_syms = Vec::with_capacity(tx_syms.len());
+    for (s1, s2) in tx_syms {
+        // Apply inverse rotation so Deg90/SwapDeg* ambiguity resolver must recover it
+        let n1 = (f64::from(s1) + rng.normal(32.0))
+            .round()
+            .clamp(-127.0, 127.0) as i8;
+        let n2 = (f64::from(s2) + rng.normal(32.0))
+            .round()
+            .clamp(-127.0, 127.0) as i8;
+        rx_syms.push(PhaseAmbiguity::Deg90.apply_i8(n1, n2));
+    }
+
+    let spec = DecoderRegistry
+        .get("meteor-lrpt")
+        .expect("meteor-lrpt")
+        .clone();
+    assert_eq!(spec.status, DecoderStatus::Experimental);
+    let mut dec = MeteorLrptDecoder::new(spec);
+    let (mut cadus, mut packets) = dec.process_soft_symbols(&rx_syms);
+    let (tail_cadus, tail_pkts) = dec.flush_soft_symbols();
+    cadus.extend(tail_cadus);
+    packets.extend(tail_pkts);
+
+    assert_eq!(cadus.len(), 2, "expected 100% CADU recovery");
+    assert!(
+        cadus.iter().all(|c| c.rs_stats.is_valid()),
+        "expected zero RS failures: {cadus:?}"
+    );
+    assert_eq!(cadus[0].counter, 42);
+    assert_eq!(cadus[1].counter, 43);
+    assert_eq!(cadus[0].scid, 0x1A);
+    assert_eq!(cadus[0].vcid, 5);
+    assert_eq!(packets.len(), 2);
+    assert_eq!(packets[0], pkt1);
+    assert_eq!(packets[1], pkt2);
+    assert!(packets[0].is_imagery());
+    assert!(packets[1].is_telemetry());
+}
+
+#[test]
+fn meteor_lrpt_oqpsk_demod_and_simg_hook() {
+    // OQPSK 72k/80k RRC matched-filter smoke check
+    let mut demod_72k = OqpskDemodulator::new(OqpskDemodConfig {
+        sample_rate_hz: 288_000,
+        symbol_rate: SymbolRate::Rate72k,
+        ..OqpskDemodConfig::default()
+    });
+    let mod_syms: Vec<(f32, f32)> = (0..64)
+        .map(|i| {
+            let si = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let sq = if (i / 2) % 2 == 0 { 1.0 } else { -1.0 };
+            (si, sq)
+        })
+        .collect();
+    let iq = meteor_lrpt::oqpsk_modulate_symbols(&mod_syms, 4, 0.6);
+    let recovered = demod_72k.push_iq(&iq);
+    assert!(
+        recovered.len() >= 50,
+        "recovered {} symbols",
+        recovered.len()
+    );
+    assert!(demod_72k.lock_metric() >= 0.0);
+
+    // Progressive SIMG byte output hook & bow-tie geometric rectification
+    let width = 32u32;
+    let raw_row: Vec<u8> = (0..width as usize).map(|x| (x * 8) as u8).collect();
+    let rectified = meteor_lrpt::rectify_swath_row(&raw_row, 1, width as usize, 0.95);
+    assert_eq!(rectified.len(), width as usize);
+
+    let mut asm = SimgTileAssembler::new(width, 2, 1);
+    assert!(asm.push_row(&rectified, 1_000).is_none());
+    let strip = asm.push_row(&rectified, 1_020).expect("strip of 2 rows");
+    let wire = SimgTileAssembler::encode_simg_bytes(&strip).expect("SIMG encode");
+    let decoded_simg = SimgFrame::decode(&wire).expect("SIMG decode");
+    assert_eq!(decoded_simg.width, width);
+    assert_eq!(decoded_simg.row_index, 0);
+    assert_eq!(decoded_simg.row_count, 2);
+    assert_eq!(decoded_simg.flags, 0);
+
+    assert!(asm.push_row(&rectified, 1_040).is_none());
+    let final_tile = asm.finalize(1_060).expect("final partial tile");
+    assert_eq!(
+        final_tile.flags & SimgFrame::FLAG_FINAL_TILE,
+        SimgFrame::FLAG_FINAL_TILE
+    );
+    assert_eq!(final_tile.row_index, 2);
+    assert_eq!(final_tile.row_count, 1);
+}
+
+// -------------------------------------------------------------------------
+// 11. Scaffolded Decoder Primitives (DMR, LoRa, VOR)
+// -------------------------------------------------------------------------
+
+#[test]
+fn scaffolded_dmr_lora_vor_primitives() {
+    // DMR Tier II sync word matcher & StreamingDecoder
+    let pat = DmrSyncKind::ALL[0].1;
+    assert_eq!(dmr::match_sync(pat, 0), Some((DmrSyncKind::BsData, 0)));
+    assert_eq!(
+        dmr::match_sync(pat ^ (1 << 5), 2),
+        Some((DmrSyncKind::BsData, 1))
+    );
+    let mut disc = Vec::new();
+    for idx in (0..24).rev() {
+        let dibit = ((pat >> (idx * 2)) & 0x03) as u8;
+        let sample = match dibit {
+            0b01 => 0.8f32,
+            0b00 => 0.25,
+            0b10 => -0.25,
+            _ => -0.8,
+        };
+        disc.extend(std::iter::repeat_n(sample, 5));
+    }
+    let dmr_spec = DecoderRegistry.get("dmr").expect("dmr").clone();
+    assert_eq!(dmr_spec.status, DecoderStatus::Scaffolded);
+    let mut dmr_dec = DmrDecoder::new(dmr_spec);
+    let dmr_events = dmr_dec.push_audio_or_iq(&disc, 24_000);
+    assert_eq!(dmr_events.len(), 1);
+    assert_eq!(dmr_events[0].payload["sync_kind"], "bs_data");
+
+    // LoRa CSS SF7 dechirp bin estimator
+    let up = lora::generate_chirp(7, true);
+    let sym_shift = 42usize;
+    let shifted: Vec<(f32, f32)> = (0..up.len())
+        .map(|i| up[(i + sym_shift) % up.len()])
+        .collect();
+    let (bin, mag) = lora::dechirp_peak_bin(&shifted, 7);
+    assert_eq!(bin, sym_shift);
+    assert!(mag > 0.9);
+
+    // VOR 30 Hz phase-difference bearing estimator
+    let fs = 3_600u32;
+    let n = 3_600usize;
+    for target_deg in [0.0f64, 90.0, 180.0, 275.0] {
+        let ref_sig: Vec<f32> = (0..n)
+            .map(|i| (2.0 * PI * 30.0 * i as f64 / f64::from(fs)).cos() as f32)
+            .collect();
+        let var_sig: Vec<f32> = (0..n)
+            .map(|i| {
+                // Variable 30 Hz lags reference 30 Hz by the bearing angle (ICAO Annex 10).
+                (2.0 * PI * 30.0 * i as f64 / f64::from(fs) - target_deg.to_radians()).cos() as f32
+            })
+            .collect();
+        let est = vor::estimate_bearing_deg(&ref_sig, &var_sig, fs).expect("bearing");
+        let err = ((f64::from(est) - target_deg + 540.0) % 360.0 - 180.0).abs();
+        assert!(err < 1.0, "expected {target_deg}°, got {est}°");
+    }
 }
