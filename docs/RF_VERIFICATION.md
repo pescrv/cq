@@ -2,10 +2,13 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Wave 10)
+## Current Verification Status (Wave 11)
 
-- **Local CI (`B-06`)**: **`208` workspace tests passing** (`cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 36 [17 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 13 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests) via `SimDevice` and synthetic RF vectors only. No physical SDR / HIL soak claims are made yet (`B-03`).
-- **Wave 10 Bandplan Registry, TX Loopback Wiring & Auto-ID Integration**:
+- **Local CI (`B-06`)**: **`215` workspace tests passing, `0` failed** (`8842fc6` / `c1c9c33`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 31, `cq-protocol` 26, `cq-sentinel` 39 [19 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 14 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests) via `SimDevice` and synthetic RF vectors only. No physical SDR / HIL soak claims are made yet (`B-03`).
+- **Wave 11 Sentinel Wiring & Hardware Protocol Hardening**:
+  - **W11-1 (`8842fc6`)**: Wired embedded ITU bandplan registry and `TxPipeline` CW loopback into `cq-sentinel` (39 `cq-sentinel` tests).
+  - **W11-2 (`95eca05`)**: Hardened `rtl_tcp`, `spyserver`, `pluto_iiod`, and `sigmf` protocol/framing edge cases in `crates/cq-hw/` (31 `cq-hw` tests).
+- **Prior Wave 10 Bandplan Registry, TX Loopback Wiring & Auto-ID Integration**:
   - **W10-1 (`48407a7` → `c34eff1`)**: Added embedded ITU bandplan registry (`bandplan.rs`, pure-Rust TOML subset parser, zero new deps) and wired `TxPipeline` loopback modulators to `cq_dsp::tx_mod` in `crates/cq-engine/` (40 `cq-engine` tests).
   - **W10-2 (`171775b` → `403afa7`)**: Wired deterministic `cq_dsp::auto_id` (`identify_with_spectrum`) into MCP `rf_identify_signal` / `rf_survey_band` and CLI `spectrum --json` / `scan --json` in `crates/cq-sentinel/` (36 `cq-sentinel` tests).
 - **Wave 9 Auto-ID, TX Modulators & Exhaustive RPC Dispatch**:
@@ -17,7 +20,7 @@ CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is ga
 - **Prior Wave 7 Highlights**:
   - **W7-1 (`d217e3b`)**: Added `cq-engine` SigMF replay, watch preemption, and TX interlock edge-case tests (`crates/cq-engine/tests/sigmf_watch_tx_e2e.rs`, 34 `cq-engine` tests).
   - **W7-2 (`5651186`)**: Hardened `cq-dsp` and `cq-hw` edge cases and arbiter/framing invariants (27 `cq-dsp` tests, 27 `cq-hw` tests).
-- **Experimental Decoders (`dmr`, `lora`, `vor`)**: Wave 6 hardened edge-case handling — wrong-sync and corrupted-burst rejection, bounded finite 4FSK SNR estimation (`dmr`), corrupted header/CRC/preamble rejection (`lora`), invalid subcarrier deviation and short-input rejection (`vor`), plus noise/silence/non-finite input stability and fixed-seed repeatability tests. All three remain **Experimental (synthetic RF only)** pending real RF captures under `B-03`.
+- **Experimental Decoders (`dmr`, `lora`, `vor`, `meteor-lrpt`)**: Wave 6 hardened edge-case handling — wrong-sync and corrupted-burst rejection, bounded finite 4FSK SNR estimation (`dmr`), corrupted header/CRC/preamble rejection (`lora`), invalid subcarrier deviation and short-input rejection (`vor`), plus noise/silence/non-finite input stability and fixed-seed repeatability tests. Wave 8 added LoRa chunked streaming and Meteor-M2 LRPT non-finite IQ handling fixes. All four remain **Experimental (synthetic RF only)** pending real RF captures under `B-03`.
 - **Protocol & Thin-Stream Cleanup**: Wave 6 aligned `cq-protocol` RPC documentation (`41` typed methods) and `ThinStreamConfig::is_within_budget` upper-bound documentation (`<= 300 KB/s`), and wired unit-tested per-second wire budget accounting (`encode_frame_with_budget`) into `cq-sentinel serve`.
 
 ## Legacy Reference Suite (C++ Baseline)

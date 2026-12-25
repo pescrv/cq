@@ -4,9 +4,12 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Wave 10 Status (Current — `208` Workspace Tests Passing)
-- **Local CI (`B-06`)**: `208` workspace tests passing without hardware (`cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 36 [17 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 13 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification).
-- **Wave 10 Bandplan Registry, TX Loopback Wiring & Auto-ID Integration**:
+### Wave 11 Status (Current — `215` Workspace Tests Passing)
+- **Local CI (`B-06`)**: `215` workspace tests passing, `0` failed, without hardware (`8842fc6` / `c1c9c33`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 31, `cq-protocol` 26, `cq-sentinel` 39 [19 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 14 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification).
+- **Wave 11 Sentinel Wiring & Hardware Protocol Hardening**:
+  - **W11-1 (`8842fc6`)**: Wired embedded ITU bandplan registry and `TxPipeline` CW loopback into `cq-sentinel` (39 `cq-sentinel` tests).
+  - **W11-2 (`95eca05`)**: Hardened `rtl_tcp`, `spyserver`, `pluto_iiod`, and `sigmf` protocol/framing edge cases in `crates/cq-hw/` (31 `cq-hw` tests).
+- **Prior Wave 10 Bandplan Registry, TX Loopback Wiring & Auto-ID Integration**:
   - **W10-1 (`48407a7` → `c34eff1`)**: `crates/cq-engine/` embedded ITU bandplan registry (`bandplan.rs`, pure-Rust TOML subset parser, zero new deps) and `TxPipeline` loopback modulators wired to `cq_dsp::tx_mod` (40 `cq-engine` tests).
   - **W10-2 (`171775b` → `403afa7`)**: `crates/cq-sentinel/` wired deterministic `cq_dsp::auto_id` (`identify_with_spectrum`) into MCP `rf_identify_signal` / `rf_survey_band` and CLI `spectrum --json` / `scan --json` (36 `cq-sentinel` tests).
 - **Wave 9 Auto-ID, Clean-Room TX Modulators & Exhaustive RPC Dispatch**:
@@ -18,7 +21,7 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 - **Prior Wave 7 Highlights**:
   - **W7-1 (`d217e3b`)**: `cq-engine` SigMF replay, watch preemption, and TX interlock edge-case tests (`crates/cq-engine/tests/sigmf_watch_tx_e2e.rs`, 34 `cq-engine` tests).
   - **W7-2 (`5651186`)**: `cq-dsp` & `cq-hw` edge-case and arbiter/framing invariant hardening (27 `cq-dsp` tests, 27 `cq-hw` tests).
-- **Decoders**: Wave 1 synthetic oracle suite (ADS-B, APRS, AIS, ACARS, CW, POCSAG, FT8/FT4, NOAA APT) plus Wave 2 **Meteor-M2 LRPT** pipeline landed on `main`. Clean-room decoders **`dmr`**, **`lora`**, and **`vor`** (added in Wave 5; edge-case hardened in Wave 6 with invalid-sync/corrupted-burst/CRC rejection, bounded finite SNR, noise/silence/non-finite input stability, and fixed-seed repeatability tests) remain **Experimental** (synthetic RF tests only; pending real RF capture / HIL validation under `B-03`).
+- **Decoders**: Wave 1 synthetic oracle suite (ADS-B, APRS, AIS, ACARS, CW, POCSAG, FT8/FT4, NOAA APT) plus Wave 2 **Meteor-M2 LRPT** pipeline landed on `main`. Clean-room decoders **`dmr`**, **`lora`**, **`vor`**, and **`meteor-lrpt`** (added in Waves 2/5; edge-case hardened in Waves 6/8 with invalid-sync/corrupted-burst/CRC rejection, bounded finite SNR, noise/silence/non-finite input stability, and fixed-seed repeatability tests) remain **Experimental** (synthetic RF tests only; pending real RF capture / HIL validation under `B-03`).
 - **Protocol & Sentinel**: Wave 6 aligned `cq-protocol` RPC documentation (`41` typed methods) and `ThinStreamConfig::is_within_budget` upper-bound semantics (`<= 300 KB/s`), and wired per-second Thin-Stream wire budget tracking (`refresh_thin_stream_window` / `encode_frame_with_budget`) into `cq-sentinel serve`.
 - **Engine & CLI**: Multi-SDR integration tests and `cq-sentinel bench` CLI wiring landed on `main`.
 - **Benchmarks harness**: Static validator (`benchmarks/validate_harness.py`) confirms `golden_manifest.json`, `results_schema.json`, executable shell scripts, `--help`, and `--dry-run` invariants without external RF binaries. Real comparisons against `jt9`, `direwolf`, `readsb`, and `satdump` remain gated on `B-03` pinned fixtures.

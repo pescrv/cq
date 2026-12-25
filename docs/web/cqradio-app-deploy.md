@@ -2,6 +2,12 @@
 
 Guide to deploy [`website-app/`](../../website-app) to **`cqradio.app`** on **Cloudflare Pages**, keep it completely hidden from the public and search engines during Private Alpha, and enable cookie-free usage and download metrics with **zero telemetry in `cq-sentinel` or CQ Studio**.
 
+> **Live deployment status (2026-12-25):**
+> - **Hosting & Domain:** Deployed on **Cloudflare Pages** (`cqradio-app.pages.dev`). Custom domain **`cqradio.app`** is **`active`** with a proxied CNAME record created.
+> - **KV Metrics Binding:** `CQ_STATS` KV namespace (`aac5eee42d4741069c3e108e10d6f958`) is bound and verified (`"bound": true` on `/api/stats`, aggregate-only counters, zero PII/IPs).
+> - **Private Alpha Gate:** Protected by `SITE_GATE_PASSWORD` HTTP Basic Auth (`401` unauthenticated, `200` on `/robots.txt` returning `Disallow: /`, `200` authenticated). Credentials are stored solely in Bitwarden item `cqradio.app Private Alpha` — never commit or write any password or token.
+> - **Downloads:** `/dl/*` remains HTTP `503` while `RELEASE_VERSION = "private-alpha"`.
+
 ---
 
 ## 1. Check Available Cloudflare Credentials (Without Exposing Secrets)
