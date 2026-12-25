@@ -195,6 +195,7 @@ dependencies = [
  "cq-engine",
  "cq-hw",
  "cq-protocol",
+ "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",
