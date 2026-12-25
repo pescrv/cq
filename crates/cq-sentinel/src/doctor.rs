@@ -1,0 +1,178 @@
+//! Host diagnostics and non-destructive `--fix` dry-run remediation planner.
+
+use cq_decoders::DecoderRegistry;
+use cq_dsp::{iq_ring, mean_power_dbfs};
+use cq_engine::DeviceArbiter;
+use cq_hw::{run_host_diagnostics, SdrBackend, SimDevice, TxSafetyInterlock};
+use cq_protocol::{CheckStatus, DoctorCheck, DoctorReport, ItuRegion, LeasePriority};
+
+/// Execute a deterministic in-memory engine self-test using `SimDevice`, `IqRing`,
+/// `DeviceArbiter`, `TxSafetyInterlock`, and `DecoderRegistry`.
+pub fn run_engine_self_test() -> DoctorCheck {
+    let mut sim = SimDevice::new(145_775_000, 2_048_000);
+    let mut arbiter = DeviceArbiter::new();
+    arbiter.register_device(sim.info().clone());
+
+    let lease = match arbiter.acquire_lease(
+        "sim:0",
+        "doctor",
+        LeasePriority::IdleScan,
+        145_775_000,
+        2_048_000,
+    ) {
+        Ok((l, _)) => l,
+        Err(err) => {
+            return DoctorCheck {
+                id: "engine_selftest".to_string(),
+                status: CheckStatus::Fail,
+                summary: format!("DeviceArbiter lease failed: {err}"),
+                remediation: None,
+            };
+        }
+    };
+
+    let (mut tx, mut rx) = iq_ring(4);
+    let block = match sim.read_block(1024) {
+        Ok(b) => b,
+        Err(err) => {
+            return DoctorCheck {
+                id: "engine_selftest".to_string(),
+                status: CheckStatus::Fail,
+                summary: format!("SimDevice read failed: {err}"),
+                remediation: None,
+            };
+        }
+    };
+    let pushed = tx.try_push(block);
+    let popped = rx.try_pop();
+    let released = arbiter.release_lease("sim:0", lease.lease_id);
+
+    let Some(iq) = popped else {
+        return DoctorCheck {
+            id: "engine_selftest".to_string(),
+            status: CheckStatus::Fail,
+            summary: "IqRing pop returned empty block".to_string(),
+            remediation: None,
+        };
+    };
+
+    let power_dbfs = mean_power_dbfs(&iq.samples);
+    let tx_guard = TxSafetyInterlock::new(ItuRegion::ItuR1Es);
+    let oob_blocked = tx_guard.validate_tx_frequency(146_500_000).is_err();
+    let decoders = DecoderRegistry.all().len();
+
+    if pushed && released && oob_blocked && tx.dropped_blocks() == 0 && power_dbfs.is_finite() {
+        DoctorCheck {
+            id: "engine_selftest".to_string(),
+            status: CheckStatus::Pass,
+            summary: format!(
+                "SimDevice+IqRing+DeviceArbiter OK (power={power_dbfs:.1} dBFS, dropped=0, itu_interlock=ok, decoders={decoders})"
+            ),
+            remediation: None,
+        }
+    } else {
+        DoctorCheck {
+            id: "engine_selftest".to_string(),
+            status: CheckStatus::Fail,
+            summary: "Self-test invariant failed".to_string(),
+            remediation: None,
+        }
+    }
+}
+
+/// Build a safe, non-destructive remediation plan from diagnostic findings (dry-run only).
+pub fn build_fix_plan(checks: &[DoctorCheck]) -> Vec<DoctorCheck> {
+    let mut actions = Vec::new();
+    for check in checks {
+        let Some(remediation) = &check.remediation else {
+            continue;
+        };
+        if matches!(check.status, CheckStatus::Warn | CheckStatus::Fail) {
+            actions.push(DoctorCheck {
+                id: format!("fix_plan_{}", check.id),
+                status: CheckStatus::Info,
+                summary: format!(
+                    "[dry-run] Would remediate `{}` (no system files modified)",
+                    check.id
+                ),
+                remediation: Some(remediation.clone()),
+            });
+        }
+    }
+
+    if actions.is_empty() {
+        actions.push(DoctorCheck {
+            id: "doctor_fix_plan".to_string(),
+            status: CheckStatus::Pass,
+            summary: "[dry-run] No host remediations required; system state is clean".to_string(),
+            remediation: None,
+        });
+    } else {
+        actions.push(DoctorCheck {
+            id: "doctor_fix_plan".to_string(),
+            status: CheckStatus::Info,
+            summary: format!(
+                "[dry-run] {} remediation step(s) planned; run the listed commands manually with appropriate privileges",
+                actions.len()
+            ),
+            remediation: None,
+        });
+    }
+
+    actions
+}
+
+/// Build the complete [`DoctorReport`] combining `cq_hw::run_host_diagnostics()`,
+/// the engine self-test, and optional non-destructive `--fix` dry-run planning.
+pub fn build_doctor_report(fix: bool) -> DoctorReport {
+    let mut checks = vec![DoctorCheck {
+        id: "host".to_string(),
+        status: CheckStatus::Info,
+        summary: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        remediation: None,
+    }];
+
+    checks.extend(run_host_diagnostics());
+    checks.push(run_engine_self_test());
+
+    if fix {
+        let plan = build_fix_plan(&checks);
+        checks.extend(plan);
+    }
+
+    let healthy = checks.iter().all(|c| c.status != CheckStatus::Fail);
+    DoctorReport {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        healthy,
+        checks,
+    }
+}
+
+/// Render a [`DoctorReport`] in human-readable form.
+pub fn print_doctor_human(report: &DoctorReport) {
+    println!(
+        "cq-sentinel doctor v{} ({}/{}) — {}",
+        report.version,
+        report.os,
+        report.arch,
+        if report.healthy {
+            "healthy"
+        } else {
+            "unhealthy"
+        }
+    );
+    for check in &report.checks {
+        let tag = match check.status {
+            CheckStatus::Pass => "PASS",
+            CheckStatus::Warn => "WARN",
+            CheckStatus::Fail => "FAIL",
+            CheckStatus::Info => "INFO",
+        };
+        println!("  [{tag}] {}: {}", check.id, check.summary);
+        if let Some(rem) = &check.remediation {
+            println!("         remediation: {rem}");
+        }
+    }
+}
