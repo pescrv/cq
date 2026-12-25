@@ -944,4 +944,71 @@ mod tests {
         assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 0);
         assert_eq!(state.thin_stream_budget.dropped_frames, 0);
     }
+
+    #[test]
+    fn encode_frame_with_budget_rolls_over_window_and_tracks_exact_boundary() {
+        let mut state = ServeState::new(0, "127.0.0.1".to_string(), 0, false);
+        // Header is 16 bytes, so 4-byte payload = 20 bytes/frame; 40 bytes allows exactly 2 frames.
+        state.thin_stream_budget = ThinStreamBudget::new(40);
+
+        let f1 = state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 1, vec![1u8; 4], true)
+            .expect("first 20-byte frame fits");
+        assert_eq!(f1.len(), 20);
+        let f2 = state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 2, vec![2u8; 4], true)
+            .expect("second 20-byte frame hits exact limit");
+        assert_eq!(f2.len(), 20);
+        assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 40);
+        assert_eq!(state.thin_stream_budget.remaining_bytes(), 0);
+
+        // Consecutive over-budget frames within the same window are dropped without changing usage.
+        assert!(state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 3, vec![3u8; 4], true)
+            .is_none());
+        assert!(state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 4, vec![4u8; 4], true)
+            .is_none());
+        assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 40);
+        assert_eq!(state.thin_stream_budget.dropped_frames, 2);
+
+        // Window does NOT reset before 1 second has elapsed.
+        state.thin_stream_window_start = Instant::now()
+            .checked_sub(Duration::from_millis(500))
+            .expect("instant subtraction");
+        assert!(state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 5, vec![5u8; 4], true)
+            .is_none());
+        assert_eq!(state.thin_stream_budget.dropped_frames, 3);
+
+        // Once >= 1s elapses, encode_frame_with_budget rolls over the window automatically.
+        state.thin_stream_window_start = Instant::now()
+            .checked_sub(Duration::from_millis(1_100))
+            .expect("instant subtraction");
+        let after_rollover = state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 6, vec![6u8; 4], true)
+            .expect("frame accepted after window rollover");
+        assert_eq!(after_rollover.len(), 20);
+        assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 20);
+        assert_eq!(state.thin_stream_budget.remaining_bytes(), 20);
+        // Cumulative drop counter is preserved across window resets.
+        assert_eq!(state.thin_stream_budget.dropped_frames, 3);
+
+        // Oversized single frame after rollover is still rejected in the fresh window.
+        assert!(state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 7, vec![7u8; 16], true)
+            .is_none());
+        assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 20);
+        assert_eq!(state.thin_stream_budget.dropped_frames, 4);
+    }
+
+    #[test]
+    fn encode_frame_with_budget_rejects_empty_raw_frame() {
+        let mut state = ServeState::new(0, "127.0.0.1".to_string(), 0, false);
+        assert!(state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 1, Vec::new(), false)
+            .is_none());
+        assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 0);
+        assert_eq!(state.thin_stream_budget.dropped_frames, 0);
+    }
 }
