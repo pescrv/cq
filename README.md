@@ -4,7 +4,7 @@
 
 CQ replaces fragile chains of `rtl_sdr` + `ffmpeg` + `satdump` + Python glue + headless OpenGL plugins with one native binary (`cq-sentinel`, target ~15 MB) built for real radio hardware, deterministic CLI pipelines, autonomous monitoring, safe RX-only MCP automation, and **CQ Studio** (Tauri v2 desktop UI).
 
-> Status: **Private (`pescrv/cq`), Wave 8 complete (`187` workspace tests passing in local CI / `B-06`).** This repository is not yet publicly released. Hardware claims below distinguish explicitly between tested hardware, experimental support, and planned work.
+> Status: **Private (`pescrv/cq`), Wave 9 complete (`198` workspace tests passing in local CI / `B-06`).** This repository is not yet publicly released. Hardware claims below distinguish explicitly between tested hardware, experimental support, and planned work.
 
 ## Family Overview
 
@@ -29,7 +29,7 @@ cq-sentinel mcp                             # Native RX-only MCP server (stdio/H
 cq-sentinel serve --port 5259               # Drop-in backend for CQ Studio + Thin-Stream remote node
 ```
 
-*Note: `cq-sentinel doctor`, `bench`, and core CLI/MCP/daemon wiring are active on `origin/main` (187 passing workspace tests via local CI `B-06`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 27 [26 unit + 1 `zero_alloc`], `cq-engine` 34, `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 30 [13 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 11 `integration`] — including Meteor-M2 LRPT pipeline, multi-SDR integration tests, Wave 7 `cq-engine` SigMF replay/watch preemption/TX interlock edge-case tests [`d217e3b`] and `cq-dsp`/`cq-hw` hardening [`5651186`], Wave 8 W8-1 [`47348ef`] experimental oracle tests plus LoRa chunked streaming & Meteor LRPT non-finite IQ fixes, Wave 8 W8-2 [`672a960`] MCP JSON-RPC `-32600` & async cancel-race fixes plus CLI/Thin-Stream edge tests, and experimental clean-room decoders `dmr`, `lora`, `vor` verified on synthetic RF tests only). Remaining hardware-in-the-loop gates await physical RF captures (`B-03`); see [`ROADMAP.md`](ROADMAP.md).*
+*Note: `cq-sentinel doctor`, `bench`, and core CLI/MCP/daemon wiring are active on `origin/main` (198 passing workspace tests via local CI `B-06`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 34 [16 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 32 [15 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 11 `integration`] — including Wave 9 W9-1 [`8a21c41`] zero-alloc deterministic `auto_id` and clean-room `tx_mod` modulators covered by `zero_alloc.rs`, Wave 9 W9-2 [`75e1e81`] exhaustive compiler-enforced `41/41` `BridgeRpcCall` dispatch with RX-only & loopback-only `TxSafetyInterlock`, Wave 8 W8-1 [`47348ef`] experimental oracle tests plus LoRa chunked streaming & Meteor LRPT non-finite IQ fixes, Wave 8 W8-2 [`672a960`] MCP JSON-RPC `-32600` & async cancel-race fixes plus CLI/Thin-Stream edge tests, Wave 7 `cq-engine` SigMF replay/watch preemption/TX interlock edge-case tests [`d217e3b`] and `cq-dsp`/`cq-hw` hardening [`5651186`], Meteor-M2 LRPT pipeline, and experimental clean-room decoders `dmr`, `lora`, `vor` verified on synthetic RF tests only). Remaining hardware-in-the-loop gates await physical RF captures (`B-03`); see [`ROADMAP.md`](ROADMAP.md).*
 
 ## Architecture
 
