@@ -4,7 +4,7 @@
 
 CQ replaces fragile chains of `rtl_sdr` + `ffmpeg` + `satdump` + Python glue + headless OpenGL plugins with one native binary (`cq-sentinel`, target ~15 MB) built for real radio hardware, deterministic CLI pipelines, autonomous monitoring, safe RX-only MCP automation, and **CQ Studio** (Tauri v2 desktop UI).
 
-> Status: **Private Phase 0 bootstrap.** This repository is not yet publicly released. Hardware claims below distinguish explicitly between tested hardware, experimental support, and planned work.
+> Status: **Private (`pescrv/cq`), Wave 4 complete (`117` workspace tests passing in local CI / `B-06`).** This repository is not yet publicly released. Hardware claims below distinguish explicitly between tested hardware, experimental support, and planned work.
 
 ## Family Overview
 
@@ -29,7 +29,7 @@ cq-sentinel mcp                             # Native RX-only MCP server (stdio/H
 cq-sentinel serve --port 5259               # Drop-in backend for CQ Studio + Thin-Stream remote node
 ```
 
-*Note: Only `cq-sentinel doctor [--json] [--fix]` is active in the Phase 0 bootstrap. Remaining subcommands land sequentially across Phases 1–4; see [`ROADMAP.md`](ROADMAP.md).*
+*Note: `cq-sentinel doctor`, `bench`, and core CLI/MCP/daemon wiring are active on `origin/main` (117 passing workspace tests via local CI `B-06`, including Meteor-M2 LRPT pipeline and multi-SDR integration tests). Remaining hardware-in-the-loop gates await physical RF captures; see [`ROADMAP.md`](ROADMAP.md).*
 
 ## Architecture
 
