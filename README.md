@@ -4,7 +4,7 @@
 
 CQ replaces fragile chains of `rtl_sdr` + `ffmpeg` + `satdump` + Python glue + headless OpenGL plugins with one native binary (`cq-sentinel`, target ~15 MB) built for real radio hardware, deterministic CLI pipelines, autonomous monitoring, safe RX-only MCP automation, and **CQ Studio** (Tauri v2 desktop UI).
 
-> Status: **Private (`pescrv/cq`), Wave 4 complete (`117` workspace tests passing in local CI / `B-06`).** This repository is not yet publicly released. Hardware claims below distinguish explicitly between tested hardware, experimental support, and planned work.
+> Status: **Private (`pescrv/cq`), Wave 5 complete (`132` workspace tests passing in local CI / `B-06`).** This repository is not yet publicly released. Hardware claims below distinguish explicitly between tested hardware, experimental support, and planned work.
 
 ## Family Overview
 
@@ -29,7 +29,7 @@ cq-sentinel mcp                             # Native RX-only MCP server (stdio/H
 cq-sentinel serve --port 5259               # Drop-in backend for CQ Studio + Thin-Stream remote node
 ```
 
-*Note: `cq-sentinel doctor`, `bench`, and core CLI/MCP/daemon wiring are active on `origin/main` (117 passing workspace tests via local CI `B-06`, including Meteor-M2 LRPT pipeline and multi-SDR integration tests). Remaining hardware-in-the-loop gates await physical RF captures; see [`ROADMAP.md`](ROADMAP.md).*
+*Note: `cq-sentinel doctor`, `bench`, and core CLI/MCP/daemon wiring are active on `origin/main` (132 passing workspace tests via local CI `B-06`: `cq-decoders` 27, `cq-dsp` 20, `cq-engine` 20, `cq-hw` 21, `cq-protocol` 25, `cq-sentinel` 19 — including Meteor-M2 LRPT pipeline, multi-SDR integration tests, and experimental clean-room Wave 5 decoders `dmr`, `lora`, `vor` verified with synthetic RF tests only). Remaining hardware-in-the-loop gates await physical RF captures; see [`ROADMAP.md`](ROADMAP.md).*
 
 ## Architecture
 
