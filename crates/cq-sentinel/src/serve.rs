@@ -2,6 +2,7 @@
 //! `SIMG`, RPC dispatch), Thin-Stream framing, `rigctl` TCP server (`:4532`), and
 //! `$XDG_RUNTIME_DIR/cq-sentinel/session.json` registration.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -17,12 +18,13 @@ use cq_dsp::{SpectrumConfig, SpectrumEngine, WindowType};
 use cq_engine::DeviceArbiter;
 use cq_hw::{SdrBackend, SimDevice, TxSafetyInterlock};
 use cq_protocol::{
-    parse_rigctl_command, BinaryFrameTag, BridgePingResult, BridgeRemoteState, BridgeRpcCall,
-    BridgeRpcRequest, BridgeRpcResponse, DecoderStatus, DecodersListResult, ItuRegion,
-    LeasePriority, McpSafetyMode, RadioState, RecorderState, ReplayState, RigctlCommand,
-    RigctlResponse, RigctlState, SaudFrame, SconFrame, SfftFrame, SigmfState, SimgFrame, SmtrFrame,
-    ThinStreamBudget, ThinStreamConfig, ThinStreamPacket, TxBackend, TxModMode, TxState,
-    VfoSummary,
+    parse_rigctl_command, AprsIgateStatus, BinaryFrameTag, BridgePingResult, BridgeRemoteState,
+    BridgeRpcCall, BridgeRpcRequest, BridgeRpcResponse, DecoderStatus, DecodersListResult,
+    FftWindow, FrontendConfigureParams, HardwareControlOption, HardwareControlSchema,
+    HardwareSourceSchema, ItuRegion, LeasePriority, McpSafetyMode, RadioState, RecorderState,
+    ReplayDumpResult, ReplayState, RigctlCommand, RigctlResponse, RigctlState, SaudFrame,
+    SconFrame, SfftFrame, SigmfAnnotation, SigmfState, SimgFrame, SmtrFrame, ThinStreamBudget,
+    ThinStreamConfig, ThinStreamPacket, TxBackend, TxModMode, TxState, VfoSummary,
 };
 use serde_json::{json, Value};
 
@@ -57,11 +59,18 @@ pub struct ServeState {
     pub selected_vfo: String,
     pub vfos: Vec<VfoSummary>,
     pub radio: RadioState,
+    pub selected_source: String,
+    pub source_params: BTreeMap<String, Value>,
+    pub frontend: FrontendConfigureParams,
     pub decoders: Vec<DecoderStatus>,
     pub replay: ReplayState,
     pub sigmf: SigmfState,
+    pub last_sigmf: Option<SigmfState>,
+    pub sigmf_annotations: Vec<SigmfAnnotation>,
     pub recorder: RecorderState,
     pub rigctl: RigctlState,
+    pub aprs_igate: AprsIgateStatus,
+    pub safety_mode: McpSafetyMode,
     pub tx: TxState,
     pub tx_interlock: TxSafetyInterlock,
     pub thin_stream: ThinStreamConfig,
@@ -76,6 +85,7 @@ pub struct ServeState {
 }
 
 impl ServeState {
+    #[allow(clippy::too_many_lines)]
     pub fn new(ws_port: u16, rigctl_host: String, rigctl_port: u16, enable_rigctl: bool) -> Self {
         let sim = SimDevice::multi_carrier_preset(145_775_000, 2_048_000, cq_hw::DEFAULT_SIM_SEED);
         let mut arbiter = DeviceArbiter::new();
@@ -125,6 +135,16 @@ impl ServeState {
                 fmnr_enabled: Some(false),
                 high_pass: Some(false),
             },
+            selected_source: "sim:0".to_string(),
+            source_params: BTreeMap::new(),
+            frontend: FrontendConfigureParams {
+                decimation: Some(1),
+                dc_blocking: Some(false),
+                invert_iq: Some(false),
+                fft_size: Some(1024),
+                fft_window: Some(FftWindow::Blackman),
+                fft_rate: Some(20),
+            },
             decoders,
             replay: ReplayState {
                 enabled: false,
@@ -136,6 +156,8 @@ impl ServeState {
                 data_path: None,
                 samples: None,
             },
+            last_sigmf: None,
+            sigmf_annotations: Vec::new(),
             recorder: RecorderState { active: false },
             rigctl: RigctlState {
                 listening: enable_rigctl,
@@ -143,6 +165,20 @@ impl ServeState {
                 host: Some(rigctl_host),
                 port: enable_rigctl.then_some(rigctl_port),
             },
+            aprs_igate: AprsIgateStatus {
+                enabled: false,
+                connected: false,
+                host: "rotate.aprs2.net".to_string(),
+                port: 14580,
+                callsign: String::new(),
+                filter: "m/100".to_string(),
+                verified_passcode: false,
+                forwarded_count: 0,
+                dropped_count: 0,
+                last_error: String::new(),
+                last_frame: String::new(),
+            },
+            safety_mode: McpSafetyMode::RxOnly,
             tx: TxState {
                 available: true,
                 armed: false,
@@ -173,6 +209,74 @@ impl ServeState {
         }
     }
 
+    pub fn hardware_schema(&self, source_override: Option<&str>) -> HardwareSourceSchema {
+        let source = source_override
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.selected_source)
+            .to_string();
+        let gain_value = self
+            .source_params
+            .get("gain")
+            .cloned()
+            .unwrap_or_else(|| json!(20.0));
+        let agc_value = self
+            .source_params
+            .get("agc")
+            .cloned()
+            .unwrap_or(Value::Bool(false));
+        let sample_rate_u64 = self.sample_rate_hz.max(1.0).round() as u64;
+        let is_sigmf = source.starts_with("sigmf") || self.sigmf.meta_path.is_some();
+        HardwareSourceSchema {
+            source: source.clone(),
+            running: self.running,
+            devices: vec!["sim:0".to_string()],
+            selected_device: "sim:0".to_string(),
+            sample_rates: vec![1_024_000, 2_048_000, 2_400_000],
+            sample_rate: sample_rate_u64,
+            controls: vec![
+                HardwareControlSchema {
+                    key: "gain".to_string(),
+                    label: "RF Gain".to_string(),
+                    control_type: "range".to_string(),
+                    value: gain_value,
+                    min: Some(0.0),
+                    max: Some(49.6),
+                    step: Some(0.1),
+                    unit: Some("dB".to_string()),
+                    disabled: Some(false),
+                    requires_stop: Some(false),
+                    options: None,
+                },
+                HardwareControlSchema {
+                    key: "agc".to_string(),
+                    label: "AGC".to_string(),
+                    control_type: "boolean".to_string(),
+                    value: agc_value,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: None,
+                    disabled: Some(false),
+                    requires_stop: Some(false),
+                    options: Some(vec![
+                        HardwareControlOption {
+                            value: json!(false),
+                            label: "Off".to_string(),
+                        },
+                        HardwareControlOption {
+                            value: json!(true),
+                            label: "On".to_string(),
+                        },
+                    ]),
+                },
+            ],
+            is_sigmf: is_sigmf.then_some(true),
+            sigmf_meta_path: self.sigmf.meta_path.clone(),
+            sigmf_annotations: (!self.sigmf_annotations.is_empty())
+                .then(|| self.sigmf_annotations.clone()),
+        }
+    }
+
     pub fn snapshot(&self) -> BridgeRemoteState {
         BridgeRemoteState {
             running: self.running,
@@ -184,8 +288,8 @@ impl ServeState {
             fft_max: self.fft_max,
             selected_vfo: self.selected_vfo.clone(),
             sources: vec!["sim:0".to_string()],
-            selected_source: Some("sim:0".to_string()),
-            hardware_schema: None,
+            selected_source: Some(self.selected_source.clone()),
+            hardware_schema: Some(self.hardware_schema(None)),
             audio_streaming: Some(self.audio_streaming),
             audio_vfo: self.audio_vfo.clone(),
             vfos: self.vfos.clone(),
@@ -193,10 +297,11 @@ impl ServeState {
             decoders: Some(self.decoders.clone()),
             replay: Some(self.replay.clone()),
             sigmf: Some(self.sigmf.clone()),
-            last_sigmf: None,
+            last_sigmf: self.last_sigmf.clone(),
             rigctl: Some(self.rigctl.clone()),
             recorder: Some(self.recorder),
-            sigmf_annotations: None,
+            sigmf_annotations: (!self.sigmf_annotations.is_empty())
+                .then(|| self.sigmf_annotations.clone()),
             tx: Some(self.tx.clone()),
         }
     }
@@ -323,7 +428,38 @@ impl ServeState {
     }
 }
 
+fn check_tx_loopback_ready(state: &mut ServeState) -> Result<(), &'static str> {
+    let allowed = state
+        .tx_interlock
+        .validate_tx_frequency(state.tx.freq_hz.round() as u64)
+        .is_ok();
+    state.tx.band_allowed = allowed;
+    if state.tx.backend != TxBackend::Loopback {
+        let msg = "only loopback TX backend is allowed";
+        state.tx.last_error = Some(msg.to_string());
+        return Err(msg);
+    }
+    if !state.tx.armed {
+        let msg = "TX is not armed";
+        state.tx.last_error = Some(msg.to_string());
+        return Err(msg);
+    }
+    if !allowed {
+        let msg = "TX frequency outside legal ITU band";
+        state.tx.last_error = Some(msg.to_string());
+        return Err(msg);
+    }
+    if state.safety_mode == McpSafetyMode::RxOnly {
+        let msg = "TX blocked: server is running in RX-only safety mode";
+        state.tx.last_error = Some(msg.to_string());
+        return Err(msg);
+    }
+    Ok(())
+}
+
 /// Dispatch a parsed `BridgeRpcRequest` against shared `ServeState`.
+///
+/// Exhaustively matches all 41 `BridgeRpcCall` variants (no catch-all arm).
 #[allow(clippy::too_many_lines)]
 pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcResponse {
     let id = Some(req.id);
@@ -346,8 +482,11 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
             BridgeRpcResponse::success(id, json!({ "centerFreq": state.center_freq_hz }))
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
-        BridgeRpcCall::SourceSelect(_) => {
-            BridgeRpcResponse::success(id, json!({ "selected": "sim:0" }))
+        BridgeRpcCall::SourceSelect(p) => {
+            if !p.name.trim().is_empty() {
+                state.selected_source = p.name;
+            }
+            BridgeRpcResponse::success(id, json!({ "selected": state.selected_source }))
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::SourceStart => {
@@ -360,10 +499,359 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
             BridgeRpcResponse::success(id, json!({ "running": false }))
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
+        BridgeRpcCall::SourceGetSchema(p) => {
+            BridgeRpcResponse::success(id, state.hardware_schema(p.source.as_deref()))
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::SourceSetParams(p) => {
+            let apply_kv = |st: &mut ServeState, key: &str, val: Value| {
+                if (key == "sample_rate" || key == "sampleRate") && val.as_f64().is_some() {
+                    if let Some(sr) = val.as_f64().filter(|r| r.is_finite() && *r > 0.0) {
+                        st.sample_rate_hz = sr;
+                        st.view_bandwidth = sr;
+                    }
+                }
+                st.source_params.insert(key.to_string(), val);
+            };
+            if let Some(key) = p.key.as_deref() {
+                if let Some(val) = p.value {
+                    apply_kv(state, key, val);
+                }
+            }
+            if let Some(Value::Object(map)) = p.params {
+                for (k, v) in map {
+                    apply_kv(state, &k, v);
+                }
+            }
+            let schema = state.hardware_schema(p.source.as_deref());
+            BridgeRpcResponse::success(
+                id,
+                json!({
+                    "source": schema.source,
+                    "params": state.source_params,
+                    "schema": schema,
+                }),
+            )
+            .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::SourceRefreshDevices(p) => {
+            BridgeRpcResponse::success(id, state.hardware_schema(p.source.as_deref()))
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
         BridgeRpcCall::AudioConfigure(p) => {
             state.audio_streaming = p.enabled;
             state.audio_vfo = p.vfo;
             BridgeRpcResponse::success(id, json!({ "enabled": state.audio_streaming }))
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::FrontendConfigure(p) => {
+            if let Some(d) = p.decimation {
+                state.frontend.decimation = Some(d.max(1));
+            }
+            if let Some(dc) = p.dc_blocking {
+                state.frontend.dc_blocking = Some(dc);
+            }
+            if let Some(inv) = p.invert_iq {
+                state.frontend.invert_iq = Some(inv);
+            }
+            if let Some(sz) = p.fft_size {
+                let clamped = sz.clamp(64, 4096);
+                state.frontend.fft_size = Some(clamped);
+                state.thin_stream.fft_bins = clamped as u16;
+            }
+            if let Some(win) = p.fft_window {
+                state.frontend.fft_window = Some(win);
+            }
+            if let Some(rate) = p.fft_rate {
+                state.frontend.fft_rate = Some(rate.clamp(1, 120));
+            }
+            BridgeRpcResponse::success(id, state.frontend.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::ReplayConfigure(p) => {
+            if let Some(en) = p.enabled {
+                state.replay.enabled = en;
+            }
+            if let Some(s) = p.seconds {
+                state.replay.seconds = s;
+            }
+            BridgeRpcResponse::success(id, state.replay.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::ReplayDumpLast(p) => {
+            let seconds = p.seconds.unwrap_or(state.replay.seconds).max(1);
+            let samples =
+                (state.sample_rate_hz.max(1.0).round() as u64).saturating_mul(u64::from(seconds));
+            let stem = format!("cq-replay-{seconds}s");
+            let meta_path = std::env::temp_dir()
+                .join(format!("{stem}.sigmf-meta"))
+                .display()
+                .to_string();
+            let data_path = std::env::temp_dir()
+                .join(format!("{stem}.sigmf-data"))
+                .display()
+                .to_string();
+            let dump = ReplayDumpResult {
+                meta_path: meta_path.clone(),
+                data_path: data_path.clone(),
+                samples,
+                duration_sec: f64::from(seconds),
+            };
+            state.last_sigmf = Some(SigmfState {
+                active: false,
+                meta_path: Some(meta_path),
+                data_path: Some(data_path),
+                samples: Some(samples),
+            });
+            BridgeRpcResponse::success(id, dump)
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::SigmfStart => {
+            state.sigmf.active = true;
+            BridgeRpcResponse::success(id, state.sigmf.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::SigmfStop => {
+            state.sigmf.active = false;
+            if state.sigmf.meta_path.is_some() {
+                state.last_sigmf = Some(state.sigmf.clone());
+            }
+            BridgeRpcResponse::success(id, state.sigmf.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::SigmfLoad(p) => {
+            let trimmed = p.path.trim();
+            if trimmed.is_empty() {
+                return BridgeRpcResponse::failure(id, "SigMF path must not be empty");
+            }
+            let data_path = if let Some(stem) = trimmed.strip_suffix(".sigmf-meta") {
+                format!("{stem}.sigmf-data")
+            } else if trimmed.ends_with(".sigmf-data") {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}.sigmf-data")
+            };
+            state.sigmf = SigmfState {
+                active: p.auto_start.unwrap_or(false),
+                meta_path: Some(trimmed.to_string()),
+                data_path: Some(data_path),
+                samples: Some(0),
+            };
+            BridgeRpcResponse::success(id, state.sigmf.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::TxGetStatus => BridgeRpcResponse::success(id, state.tx.clone())
+            .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
+        BridgeRpcCall::TxConfigure(p) => {
+            if let Some(freq) = p.freq_hz {
+                state.tx.freq_hz = freq;
+                let allowed = state
+                    .tx_interlock
+                    .validate_tx_frequency(freq.round() as u64)
+                    .is_ok();
+                state.tx.band_allowed = allowed;
+                if !allowed {
+                    state.tx.armed = false;
+                    state.tx.transmitting = false;
+                }
+            }
+            if let Some(mode) = p.mode {
+                state.tx.mode = mode;
+            }
+            if let Some(gain) = p.tx_gain_db {
+                state.tx.tx_gain_db = gain;
+            }
+            if let Some(wpm) = p.cw_wpm {
+                state.tx.cw_wpm = wpm;
+            }
+            if let Some(tot) = p.tot_sec {
+                state.tx.tot_sec = tot;
+            }
+            if let Some(replay_path) = p.replay_path {
+                state.tx.loopback_meta_path = Some(replay_path);
+            }
+            // Keep loopback backend enforced for safety in sim mode.
+            state.tx.backend = TxBackend::Loopback;
+            BridgeRpcResponse::success(id, state.tx.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::TxSetArmed(p) => {
+            let allowed = state
+                .tx_interlock
+                .validate_tx_frequency(state.tx.freq_hz.round() as u64)
+                .is_ok();
+            state.tx.band_allowed = allowed;
+            if p.armed && !allowed {
+                let msg = "TX frequency outside legal ITU band";
+                state.tx.last_error = Some(msg.to_string());
+                return BridgeRpcResponse::failure(id, msg);
+            }
+            state.tx.armed = p.armed;
+            if !p.armed {
+                state.tx.transmitting = false;
+                state.tx.elapsed_sec = 0.0;
+            }
+            state.tx.last_error = None;
+            BridgeRpcResponse::success(id, state.tx.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::TxSetPtt(p) => {
+            if !p.ptt {
+                state.tx.transmitting = false;
+                state.tx.elapsed_sec = 0.0;
+                state.tx.last_error = None;
+                return BridgeRpcResponse::success(id, state.tx.clone())
+                    .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()));
+            }
+            if let Err(msg) = check_tx_loopback_ready(state) {
+                return BridgeRpcResponse::failure(id, msg);
+            }
+            state.tx.transmitting = true;
+            state.tx.last_error = None;
+            BridgeRpcResponse::success(id, state.tx.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::TxSendCw(p) => {
+            let trimmed = p.text.trim();
+            if trimmed.is_empty() {
+                let msg = "CW text must not be empty";
+                state.tx.last_error = Some(msg.to_string());
+                return BridgeRpcResponse::failure(id, msg);
+            }
+            if let Err(msg) = check_tx_loopback_ready(state) {
+                return BridgeRpcResponse::failure(id, msg);
+            }
+            let wpm = f64::from(state.tx.cw_wpm.max(1));
+            let dit_sec = 1.2 / wpm;
+            // Approximate ~8 dits per character at configured WPM on loopback.
+            let est_sec = (trimmed.len() as f64) * 8.0 * dit_sec;
+            let emitted = (est_sec * state.tx.sample_rate_hz.max(1.0)).round() as u64;
+            state.tx.samples_emitted = state.tx.samples_emitted.saturating_add(emitted.max(1));
+            state.tx.last_error = None;
+            BridgeRpcResponse::success(
+                id,
+                json!({
+                    "queued": true,
+                    "text": trimmed,
+                    "backend": state.tx.backend,
+                    "samplesEmitted": state.tx.samples_emitted,
+                    "cwWpm": state.tx.cw_wpm,
+                }),
+            )
+            .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::RigctlGetStatus => BridgeRpcResponse::success(id, state.rigctl.clone())
+            .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
+        BridgeRpcCall::RigctlSetEnabled(p) => {
+            state.rigctl.listening = p.enabled;
+            if let Some(host) = p.host {
+                state.rigctl.host = Some(host);
+            }
+            if let Some(port) = p.port {
+                state.rigctl.port = Some(port);
+            } else if !p.enabled {
+                state.rigctl.port = None;
+            }
+            BridgeRpcResponse::success(id, state.rigctl.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::VfoCreate(p) => {
+            state.vfos.push(VfoSummary {
+                name: p.name.clone(),
+                offset: p.offset.unwrap_or(0.0),
+                bandwidth: p.bandwidth.unwrap_or(12_500.0),
+                reference: 0,
+            });
+            BridgeRpcResponse::success(id, json!({ "name": p.name }))
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::VfoRemove(p) => {
+            state.vfos.retain(|v| v.name != p.name);
+            BridgeRpcResponse::success(id, json!({ "removed": p.name }))
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::VfoSelect(p) => {
+            if let Some(name) = p.vfo.or(p.name) {
+                state.selected_vfo = name;
+            }
+            BridgeRpcResponse::success(id, json!({ "selected": state.selected_vfo }))
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::VfoSetOffset(p) => {
+            let target = p.vfo.unwrap_or_else(|| state.selected_vfo.clone());
+            let Some(vfo) = state.vfos.iter_mut().find(|v| v.name == target) else {
+                return BridgeRpcResponse::failure(id, format!("unknown VFO: {target}"));
+            };
+            vfo.offset = p.offset;
+            let updated = vfo.clone();
+            BridgeRpcResponse::success(id, updated)
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::VfoSetBandwidth(p) => {
+            if !(p.bandwidth.is_finite() && p.bandwidth > 0.0) {
+                return BridgeRpcResponse::failure(id, "VFO bandwidth must be positive");
+            }
+            let target = p.vfo.unwrap_or_else(|| state.selected_vfo.clone());
+            let Some(vfo) = state.vfos.iter_mut().find(|v| v.name == target) else {
+                return BridgeRpcResponse::failure(id, format!("unknown VFO: {target}"));
+            };
+            vfo.bandwidth = p.bandwidth;
+            let updated = vfo.clone();
+            BridgeRpcResponse::success(id, updated)
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::RadioSetMode(p) => {
+            state.radio.mode = Some(p.mode.clone());
+            BridgeRpcResponse::success(id, json!({ "mode": p.mode }))
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::RadioSetBandwidth(p) => {
+            state.radio.bandwidth = Some(p.bandwidth);
+            BridgeRpcResponse::success(id, json!({ "bandwidth": p.bandwidth }))
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::RadioSetSquelch(p) => {
+            if let Some(en) = p.enabled {
+                state.radio.squelch_enabled = Some(en);
+            }
+            if let Some(lv) = p.level {
+                state.radio.squelch_level = Some(lv);
+            }
+            BridgeRpcResponse::success(id, state.radio.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::RadioSetDeemphasis(p) => {
+            state.radio.deemphasis_us = Some(p.us);
+            if let Some(name) = p.radio_name {
+                state.radio.instance = Some(name);
+            }
+            BridgeRpcResponse::success(id, state.radio.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::RadioSetDsp(p) => {
+            if let Some(nb) = p.nb_enabled {
+                state.radio.nb_enabled = Some(nb);
+            }
+            if let Some(fmnr) = p.fmnr_enabled {
+                state.radio.fmnr_enabled = Some(fmnr);
+            }
+            if let Some(hp) = p.high_pass {
+                state.radio.high_pass = Some(hp);
+            }
+            if let Some(name) = p.radio_name {
+                state.radio.instance = Some(name);
+            }
+            BridgeRpcResponse::success(id, state.radio.clone())
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::RecorderStart(_) => {
+            state.recorder.active = true;
+            BridgeRpcResponse::success(id, state.recorder)
+                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        }
+        BridgeRpcCall::RecorderStop(_) => {
+            state.recorder.active = false;
+            BridgeRpcResponse::success(id, state.recorder)
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::FftSetRange(p) => {
@@ -394,109 +882,32 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
             BridgeRpcResponse::success(id, json!({ "module": p.module, "enabled": enabled }))
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
-        BridgeRpcCall::RigctlGetStatus => BridgeRpcResponse::success(id, state.rigctl.clone())
-            .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
-        BridgeRpcCall::TxGetStatus => BridgeRpcResponse::success(id, state.tx.clone())
-            .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
-        BridgeRpcCall::TxSetArmed(p) => {
-            let allowed = state
-                .tx_interlock
-                .validate_tx_frequency(state.tx.freq_hz.round() as u64)
-                .is_ok();
-            state.tx.band_allowed = allowed;
-            if p.armed && !allowed {
-                return BridgeRpcResponse::failure(id, "TX frequency outside legal ITU band");
-            }
-            state.tx.armed = p.armed;
-            BridgeRpcResponse::success(id, state.tx.clone())
+        BridgeRpcCall::AprsIgateGetStatus => {
+            BridgeRpcResponse::success(id, state.aprs_igate.clone())
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
-        BridgeRpcCall::TxConfigure(p) => {
-            if let Some(freq) = p.freq_hz {
-                state.tx.freq_hz = freq;
-                state.tx.band_allowed = state
-                    .tx_interlock
-                    .validate_tx_frequency(freq.round() as u64)
-                    .is_ok();
-            }
-            if let Some(mode) = p.mode {
-                state.tx.mode = mode;
-            }
-            if let Some(wpm) = p.cw_wpm {
-                state.tx.cw_wpm = wpm;
-            }
-            if let Some(tot) = p.tot_sec {
-                state.tx.tot_sec = tot;
-            }
-            // Keep loopback backend enforced for safety in sim mode.
-            state.tx.backend = TxBackend::Loopback;
-            BridgeRpcResponse::success(id, state.tx.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        BridgeRpcCall::VfoCreate(p) => {
-            state.vfos.push(VfoSummary {
-                name: p.name.clone(),
-                offset: p.offset.unwrap_or(0.0),
-                bandwidth: p.bandwidth.unwrap_or(12_500.0),
-                reference: 0,
-            });
-            BridgeRpcResponse::success(id, json!({ "name": p.name }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        BridgeRpcCall::VfoRemove(p) => {
-            state.vfos.retain(|v| v.name != p.name);
-            BridgeRpcResponse::success(id, json!({ "removed": p.name }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        BridgeRpcCall::VfoSelect(p) => {
-            if let Some(name) = p.vfo.or(p.name) {
-                state.selected_vfo = name;
-            }
-            BridgeRpcResponse::success(id, json!({ "selected": state.selected_vfo }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        BridgeRpcCall::RadioSetMode(p) => {
-            state.radio.mode = Some(p.mode.clone());
-            BridgeRpcResponse::success(id, json!({ "mode": p.mode }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        BridgeRpcCall::RadioSetBandwidth(p) => {
-            state.radio.bandwidth = Some(p.bandwidth);
-            BridgeRpcResponse::success(id, json!({ "bandwidth": p.bandwidth }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        BridgeRpcCall::RadioSetSquelch(p) => {
+        BridgeRpcCall::AprsIgateConfigure(p) => {
             if let Some(en) = p.enabled {
-                state.radio.squelch_enabled = Some(en);
+                state.aprs_igate.enabled = en;
             }
-            if let Some(lv) = p.level {
-                state.radio.squelch_level = Some(lv);
+            if let Some(host) = p.host {
+                state.aprs_igate.host = host;
             }
-            BridgeRpcResponse::success(id, state.radio.clone())
+            if let Some(port) = p.port {
+                state.aprs_igate.port = port;
+            }
+            if let Some(call) = p.callsign {
+                state.aprs_igate.callsign = call;
+            }
+            if let Some(passcode) = p.passcode {
+                state.aprs_igate.verified_passcode = passcode > 0;
+            }
+            if let Some(filter) = p.filter {
+                state.aprs_igate.filter = filter;
+            }
+            BridgeRpcResponse::success(id, state.aprs_igate.clone())
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
-        BridgeRpcCall::RecorderStart(_) => {
-            state.recorder.active = true;
-            BridgeRpcResponse::success(id, state.recorder)
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        BridgeRpcCall::RecorderStop(_) => {
-            state.recorder.active = false;
-            BridgeRpcResponse::success(id, state.recorder)
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        BridgeRpcCall::ReplayConfigure(p) => {
-            if let Some(en) = p.enabled {
-                state.replay.enabled = en;
-            }
-            if let Some(s) = p.seconds {
-                state.replay.seconds = s;
-            }
-            BridgeRpcResponse::success(id, state.replay.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        _ => BridgeRpcResponse::success(id, json!({ "ok": true }))
-            .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
     }
 }
 
@@ -1010,5 +1421,574 @@ mod tests {
             .is_none());
         assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 0);
         assert_eq!(state.thin_stream_budget.dropped_frames, 0);
+    }
+
+    fn call(state: &mut ServeState, id: u64, call: BridgeRpcCall) -> BridgeRpcResponse {
+        handle_bridge_rpc(state, BridgeRpcRequest { id, call })
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn handle_bridge_rpc_covers_all_41_variants_and_persists_state() {
+        use cq_protocol::{
+            AprsIgateConfigureParams, AudioConfigureParams, DecoderActivateParams,
+            DecoderSetEnabledParams, FftSetRangeParams, RadioSetBandwidthParams,
+            RadioSetDeemphasisParams, RadioSetDspParams, RadioSetModeParams, RadioSetSquelchParams,
+            RecorderControlParams, ReplayConfigureParams, ReplayDumpLastParams,
+            RigctlSetEnabledParams, SigmfLoadParams, SourceQueryParams, SourceSelectParams,
+            SourceSetParams, TunerSetFrequencyParams, TxConfigureParams, TxSendCwParams,
+            TxSetArmedParams, TxSetPttParams, VfoCreateParams, VfoRemoveParams, VfoSelectParams,
+            VfoSetBandwidthParams, VfoSetOffsetParams,
+        };
+
+        let mut st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, true);
+
+        // 1. bridge.ping
+        assert!(call(&mut st, 1, BridgeRpcCall::BridgePing).ok);
+        // 2. engine.getState
+        assert!(call(&mut st, 2, BridgeRpcCall::EngineGetState).ok);
+        // 3. tuner.setFrequency
+        let r = call(
+            &mut st,
+            3,
+            BridgeRpcCall::TunerSetFrequency(TunerSetFrequencyParams {
+                freq: 145_500_000.0,
+                vfo: Some("Radio".to_string()),
+                mode: Some("NFM".to_string()),
+            }),
+        );
+        assert!(r.ok);
+        // 4-9. source.*
+        assert!(
+            call(
+                &mut st,
+                4,
+                BridgeRpcCall::SourceSelect(SourceSelectParams {
+                    name: "sim:0".to_string()
+                })
+            )
+            .ok
+        );
+        assert!(call(&mut st, 5, BridgeRpcCall::SourceStop).ok);
+        assert!(!st.running);
+        assert!(call(&mut st, 6, BridgeRpcCall::SourceStart).ok);
+        assert!(st.running);
+        let schema = call(
+            &mut st,
+            7,
+            BridgeRpcCall::SourceGetSchema(SourceQueryParams::default()),
+        );
+        assert!(schema.ok);
+        assert_eq!(schema.result.unwrap()["source"], "sim:0");
+        let set_p = call(
+            &mut st,
+            8,
+            BridgeRpcCall::SourceSetParams(SourceSetParams {
+                source: Some("sim:0".to_string()),
+                key: Some("gain".to_string()),
+                value: Some(json!(32.5)),
+                params: Some(json!({ "agc": true, "sampleRate": 2_400_000 })),
+            }),
+        );
+        assert!(set_p.ok);
+        assert_eq!(st.sample_rate_hz, 2_400_000.0);
+        assert_eq!(st.source_params.get("gain"), Some(&json!(32.5)));
+        let refresh = call(
+            &mut st,
+            9,
+            BridgeRpcCall::SourceRefreshDevices(SourceQueryParams::default()),
+        );
+        assert!(refresh.ok);
+        assert_eq!(refresh.result.unwrap()["devices"], json!(["sim:0"]));
+
+        // 10-11. audio.configure & frontend.configure
+        assert!(
+            call(
+                &mut st,
+                10,
+                BridgeRpcCall::AudioConfigure(AudioConfigureParams {
+                    enabled: true,
+                    vfo: Some("Radio".to_string()),
+                })
+            )
+            .ok
+        );
+        let fe = call(
+            &mut st,
+            11,
+            BridgeRpcCall::FrontendConfigure(FrontendConfigureParams {
+                decimation: Some(2),
+                dc_blocking: Some(true),
+                invert_iq: Some(true),
+                fft_size: Some(2048),
+                fft_window: Some(FftWindow::Nuttall),
+                fft_rate: Some(30),
+            }),
+        );
+        assert!(fe.ok);
+        assert_eq!(st.frontend.decimation, Some(2));
+        assert_eq!(st.frontend.fft_size, Some(2048));
+        assert_eq!(st.thin_stream.fft_bins, 2048);
+
+        // 12-16. replay.* & sigmf.*
+        assert!(
+            call(
+                &mut st,
+                12,
+                BridgeRpcCall::ReplayConfigure(ReplayConfigureParams {
+                    enabled: Some(true),
+                    seconds: Some(15),
+                })
+            )
+            .ok
+        );
+        let dump = call(
+            &mut st,
+            13,
+            BridgeRpcCall::ReplayDumpLast(ReplayDumpLastParams { seconds: Some(10) }),
+        );
+        assert!(dump.ok);
+        assert_eq!(dump.result.unwrap()["durationSec"], json!(10.0));
+        assert!(st.last_sigmf.is_some());
+
+        let sig_err = call(
+            &mut st,
+            14,
+            BridgeRpcCall::SigmfLoad(SigmfLoadParams {
+                path: "   ".to_string(),
+                auto_start: None,
+            }),
+        );
+        assert!(!sig_err.ok);
+
+        let sig_load = call(
+            &mut st,
+            15,
+            BridgeRpcCall::SigmfLoad(SigmfLoadParams {
+                path: "/tmp/capture.sigmf-meta".to_string(),
+                auto_start: Some(false),
+            }),
+        );
+        assert!(sig_load.ok);
+        assert_eq!(
+            sig_load.result.unwrap()["dataPath"],
+            "/tmp/capture.sigmf-data"
+        );
+        assert!(call(&mut st, 16, BridgeRpcCall::SigmfStart).ok);
+        assert!(st.sigmf.active);
+        assert!(call(&mut st, 17, BridgeRpcCall::SigmfStop).ok);
+        assert!(!st.sigmf.active);
+
+        // 18-22. tx.*
+        assert!(call(&mut st, 18, BridgeRpcCall::TxGetStatus).ok);
+        let tx_cfg = call(
+            &mut st,
+            19,
+            BridgeRpcCall::TxConfigure(TxConfigureParams {
+                backend: Some(TxBackend::Hackrf),
+                mode: Some(TxModMode::Cw),
+                freq_hz: Some(145_500_000.0),
+                tx_gain_db: Some(-10.0),
+                cw_wpm: Some(25),
+                tot_sec: Some(120),
+                replay_path: Some("/tmp/tx.sigmf-meta".to_string()),
+            }),
+        );
+        assert!(tx_cfg.ok);
+        assert_eq!(st.tx.backend, TxBackend::Loopback);
+        assert_eq!(st.tx.tx_gain_db, -10.0);
+        // Enable loopback TX mode and arm to exercise happy paths (RX-only/unarmed tested separately).
+        st.safety_mode = McpSafetyMode::LoopbackTx;
+        assert!(
+            call(
+                &mut st,
+                20,
+                BridgeRpcCall::TxSetArmed(TxSetArmedParams { armed: true })
+            )
+            .ok
+        );
+        assert!(
+            call(
+                &mut st,
+                21,
+                BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: true })
+            )
+            .ok
+        );
+        assert!(st.tx.transmitting);
+        let cw = call(
+            &mut st,
+            22,
+            BridgeRpcCall::TxSendCw(TxSendCwParams {
+                text: "CQ DE EA4TEST".to_string(),
+            }),
+        );
+        assert!(cw.ok);
+        assert!(st.tx.samples_emitted > 0);
+        assert!(
+            call(
+                &mut st,
+                23,
+                BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: false })
+            )
+            .ok
+        );
+        assert!(!st.tx.transmitting);
+
+        // 24-25. rigctl.*
+        assert!(call(&mut st, 24, BridgeRpcCall::RigctlGetStatus).ok);
+        let rig_off = call(
+            &mut st,
+            25,
+            BridgeRpcCall::RigctlSetEnabled(RigctlSetEnabledParams {
+                enabled: false,
+                host: Some("127.0.0.1".to_string()),
+                port: None,
+                vfo: None,
+            }),
+        );
+        assert!(rig_off.ok);
+        assert!(!st.rigctl.listening);
+        assert_eq!(st.rigctl.port, None);
+
+        // 26-30. vfo.*
+        assert!(
+            call(
+                &mut st,
+                26,
+                BridgeRpcCall::VfoCreate(VfoCreateParams {
+                    name: "APRS".to_string(),
+                    offset: Some(10_000.0),
+                    mode: None,
+                    bandwidth: Some(12_500.0),
+                })
+            )
+            .ok
+        );
+        assert!(
+            call(
+                &mut st,
+                27,
+                BridgeRpcCall::VfoSelect(VfoSelectParams {
+                    vfo: None,
+                    name: Some("APRS".to_string()),
+                })
+            )
+            .ok
+        );
+        let off = call(
+            &mut st,
+            28,
+            BridgeRpcCall::VfoSetOffset(VfoSetOffsetParams {
+                vfo: Some("APRS".to_string()),
+                offset: -12_500.0,
+            }),
+        );
+        assert!(off.ok);
+        assert_eq!(off.result.unwrap()["offset"], json!(-12_500.0));
+        let bw = call(
+            &mut st,
+            29,
+            BridgeRpcCall::VfoSetBandwidth(VfoSetBandwidthParams {
+                vfo: None,
+                bandwidth: 25_000.0,
+            }),
+        );
+        assert!(bw.ok);
+        assert_eq!(bw.result.unwrap()["bandwidth"], json!(25_000.0));
+        assert!(
+            !call(
+                &mut st,
+                30,
+                BridgeRpcCall::VfoSetBandwidth(VfoSetBandwidthParams {
+                    vfo: None,
+                    bandwidth: 0.0,
+                })
+            )
+            .ok
+        );
+        assert!(
+            !call(
+                &mut st,
+                31,
+                BridgeRpcCall::VfoSetOffset(VfoSetOffsetParams {
+                    vfo: Some("MISSING".to_string()),
+                    offset: 1.0,
+                })
+            )
+            .ok
+        );
+        assert!(
+            call(
+                &mut st,
+                32,
+                BridgeRpcCall::VfoRemove(VfoRemoveParams {
+                    name: "APRS".to_string(),
+                })
+            )
+            .ok
+        );
+
+        // 33-37. radio.*
+        assert!(
+            call(
+                &mut st,
+                33,
+                BridgeRpcCall::RadioSetMode(RadioSetModeParams {
+                    mode: "WFM".to_string(),
+                    radio_name: None,
+                })
+            )
+            .ok
+        );
+        assert!(
+            call(
+                &mut st,
+                34,
+                BridgeRpcCall::RadioSetBandwidth(RadioSetBandwidthParams {
+                    bandwidth: 180_000.0,
+                    radio_name: None,
+                })
+            )
+            .ok
+        );
+        assert!(
+            call(
+                &mut st,
+                35,
+                BridgeRpcCall::RadioSetSquelch(RadioSetSquelchParams {
+                    enabled: Some(true),
+                    level: Some(-48.0),
+                    radio_name: None,
+                })
+            )
+            .ok
+        );
+        assert!(
+            call(
+                &mut st,
+                36,
+                BridgeRpcCall::RadioSetDeemphasis(RadioSetDeemphasisParams {
+                    us: 75,
+                    radio_name: None,
+                })
+            )
+            .ok
+        );
+        assert_eq!(st.radio.deemphasis_us, Some(75));
+        assert!(
+            call(
+                &mut st,
+                37,
+                BridgeRpcCall::RadioSetDsp(RadioSetDspParams {
+                    nb_enabled: Some(true),
+                    fmnr_enabled: Some(true),
+                    high_pass: Some(true),
+                    radio_name: None,
+                })
+            )
+            .ok
+        );
+        assert_eq!(st.radio.nb_enabled, Some(true));
+        assert_eq!(st.radio.fmnr_enabled, Some(true));
+        assert_eq!(st.radio.high_pass, Some(true));
+
+        // 38-39. recorder.*
+        assert!(
+            call(
+                &mut st,
+                38,
+                BridgeRpcCall::RecorderStart(RecorderControlParams::default())
+            )
+            .ok
+        );
+        assert!(st.recorder.active);
+        assert!(
+            call(
+                &mut st,
+                39,
+                BridgeRpcCall::RecorderStop(RecorderControlParams::default())
+            )
+            .ok
+        );
+        assert!(!st.recorder.active);
+
+        // 40. fft.setRange
+        assert!(
+            call(
+                &mut st,
+                40,
+                BridgeRpcCall::FftSetRange(FftSetRangeParams {
+                    min: -125.0,
+                    max: -15.0,
+                })
+            )
+            .ok
+        );
+
+        // 41-43. decoders.*
+        assert!(call(&mut st, 41, BridgeRpcCall::DecodersList).ok);
+        assert!(
+            call(
+                &mut st,
+                42,
+                BridgeRpcCall::DecodersSetEnabled(DecoderSetEnabledParams {
+                    instance: "aprs".to_string(),
+                    enabled: true,
+                })
+            )
+            .ok
+        );
+        assert!(
+            call(
+                &mut st,
+                43,
+                BridgeRpcCall::DecodersActivate(DecoderActivateParams {
+                    module: "cw".to_string(),
+                    instance: None,
+                    enabled: Some(true),
+                })
+            )
+            .ok
+        );
+
+        // 44-45. aprs.igate.*
+        let ig0 = call(&mut st, 44, BridgeRpcCall::AprsIgateGetStatus);
+        assert!(ig0.ok);
+        assert_eq!(ig0.result.unwrap()["enabled"], false);
+        let ig1 = call(
+            &mut st,
+            45,
+            BridgeRpcCall::AprsIgateConfigure(AprsIgateConfigureParams {
+                enabled: Some(true),
+                host: Some("euro.aprs2.net".to_string()),
+                port: Some(14580),
+                callsign: Some("EA4TEST-10".to_string()),
+                passcode: Some(12345),
+                filter: Some("m/50".to_string()),
+            }),
+        );
+        assert!(ig1.ok);
+        let ig_val = ig1.result.unwrap();
+        assert_eq!(ig_val["enabled"], true);
+        assert_eq!(ig_val["host"], "euro.aprs2.net");
+        assert_eq!(ig_val["callsign"], "EA4TEST-10");
+        assert_eq!(ig_val["verifiedPasscode"], true);
+
+        // Verify persisted state in engine.getState
+        let snap = call(&mut st, 46, BridgeRpcCall::EngineGetState)
+            .result
+            .unwrap();
+        assert_eq!(snap["centerFreq"], json!(145_500_000.0));
+        assert_eq!(snap["sampleRate"], json!(2_400_000.0));
+        assert_eq!(snap["radio"]["deemphasisUs"], 75);
+        assert_eq!(snap["radio"]["nbEnabled"], true);
+        assert_eq!(snap["sigmf"]["metaPath"], "/tmp/capture.sigmf-meta");
+        assert!(snap["lastSigmf"]["metaPath"].is_string());
+        assert_eq!(snap["rigctl"]["listening"], false);
+        assert_eq!(snap["hardwareSchema"]["source"], "sim:0");
+    }
+
+    #[test]
+    fn tx_set_ptt_and_send_cw_enforce_safety_interlocks() {
+        use cq_protocol::{TxConfigureParams, TxSendCwParams, TxSetArmedParams, TxSetPttParams};
+
+        let mut st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, false);
+        assert_eq!(st.safety_mode, McpSafetyMode::RxOnly);
+        assert!(!st.tx.armed);
+        assert_eq!(st.tx.backend, TxBackend::Loopback);
+
+        // 1. Default state (unarmed + RX-only): both MUST reject.
+        let ptt_unarmed = call(
+            &mut st,
+            1,
+            BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: true }),
+        );
+        assert!(!ptt_unarmed.ok);
+        assert!(!st.tx.transmitting);
+        assert!(!st.tx.armed);
+
+        let cw_unarmed = call(
+            &mut st,
+            2,
+            BridgeRpcCall::TxSendCw(TxSendCwParams {
+                text: "CQ".to_string(),
+            }),
+        );
+        assert!(!cw_unarmed.ok);
+        assert_eq!(st.tx.samples_emitted, 0);
+
+        // 2. Even when armed in-band, RX-only mode MUST reject PTT and CW.
+        assert!(
+            call(
+                &mut st,
+                3,
+                BridgeRpcCall::TxSetArmed(TxSetArmedParams { armed: true })
+            )
+            .ok
+        );
+        let ptt_rx_only = call(
+            &mut st,
+            4,
+            BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: true }),
+        );
+        assert!(!ptt_rx_only.ok);
+        assert!(ptt_rx_only.error.unwrap_or_default().contains("RX-only"));
+        let cw_rx_only = call(
+            &mut st,
+            5,
+            BridgeRpcCall::TxSendCw(TxSendCwParams {
+                text: "CQ".to_string(),
+            }),
+        );
+        assert!(!cw_rx_only.ok);
+        assert!(cw_rx_only.error.unwrap_or_default().contains("RX-only"));
+
+        // 3. Out-of-band frequency automatically disarms and rejects arming/PTT/CW.
+        st.safety_mode = McpSafetyMode::LoopbackTx;
+        let oob = call(
+            &mut st,
+            6,
+            BridgeRpcCall::TxConfigure(TxConfigureParams {
+                freq_hz: Some(147_000_000.0),
+                backend: Some(TxBackend::Pluto),
+                ..TxConfigureParams::default()
+            }),
+        );
+        assert!(oob.ok);
+        assert!(!st.tx.band_allowed);
+        assert!(!st.tx.armed);
+        assert_eq!(st.tx.backend, TxBackend::Loopback);
+
+        // Force armed=true with out-of-band freq to verify check_tx_loopback_ready rejects !band_allowed directly.
+        st.tx.armed = true;
+        let ptt_oob = call(
+            &mut st,
+            7,
+            BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: true }),
+        );
+        assert!(!ptt_oob.ok);
+        assert!(ptt_oob.error.unwrap_or_default().contains("ITU band"));
+        let cw_oob = call(
+            &mut st,
+            8,
+            BridgeRpcCall::TxSendCw(TxSendCwParams {
+                text: "CQ".to_string(),
+            }),
+        );
+        assert!(!cw_oob.ok);
+        assert!(cw_oob.error.unwrap_or_default().contains("ITU band"));
+
+        // 4. Empty CW text is rejected even when LoopbackTx + armed + in-band.
+        st.tx.freq_hz = 145_500_000.0;
+        st.tx.band_allowed = true;
+        let cw_empty = call(
+            &mut st,
+            9,
+            BridgeRpcCall::TxSendCw(TxSendCwParams {
+                text: "   ".to_string(),
+            }),
+        );
+        assert!(!cw_empty.ok);
     }
 }
