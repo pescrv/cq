@@ -353,8 +353,16 @@ impl OqpskDemodulator {
         self.filtered_buf.reserve(count);
 
         for n in 0..count {
-            let re = iq[n * 2];
-            let im = iq[n * 2 + 1];
+            let re = if iq[n * 2].is_finite() {
+                iq[n * 2]
+            } else {
+                0.0
+            };
+            let im = if iq[n * 2 + 1].is_finite() {
+                iq[n * 2 + 1]
+            } else {
+                0.0
+            };
 
             // Carrier derotation via Costas NCO
             let (s, c) = self.carrier_phase.sin_cos();
@@ -395,27 +403,39 @@ impl OqpskDemodulator {
                 // Q strobe (half symbol after I)
                 let sym_i = self.pending_i.take().unwrap_or(self.prev_sym_i);
                 let sym_q = sq;
+                if !sym_i.is_finite() || !sym_q.is_finite() {
+                    self.half_symbol_toggle = !self.half_symbol_toggle;
+                    self.sample_acc += half_sps + self.mu;
+                    continue;
+                }
                 symbols.push((sym_i, sym_q));
 
                 // Gardner timing error detector (non-data-aided)
                 let ted =
                     (sym_i - self.prev_sym_i) * self.mid_i + (sym_q - self.prev_sym_q) * self.mid_q;
-                self.mu = (f64::from(ted) * f64::from(self.config.gardner_gain))
-                    .clamp(-half_sps * 0.25, half_sps * 0.25);
+                if ted.is_finite() {
+                    self.mu = (f64::from(ted) * f64::from(self.config.gardner_gain))
+                        .clamp(-half_sps * 0.25, half_sps * 0.25);
+                }
 
                 // 4th-order / decision-directed Costas phase error detector
                 let err_i = if sym_i >= 0.0 { 1.0f32 } else { -1.0 };
                 let err_q = if sym_q >= 0.0 { 1.0f32 } else { -1.0 };
-                let phase_err = f64::from(sym_q * err_i - sym_i * err_q).clamp(-1.0, 1.0);
-                self.carrier_freq =
-                    (self.carrier_freq + self.costas_integ * phase_err).clamp(-0.2, 0.2);
-                self.carrier_phase += self.carrier_freq + self.costas_prop * phase_err;
+                let phase_err_raw = f64::from(sym_q * err_i - sym_i * err_q);
+                if phase_err_raw.is_finite() {
+                    let phase_err = phase_err_raw.clamp(-1.0, 1.0);
+                    self.carrier_freq =
+                        (self.carrier_freq + self.costas_integ * phase_err).clamp(-0.2, 0.2);
+                    self.carrier_phase += self.carrier_freq + self.costas_prop * phase_err;
+                }
 
                 // Smooth lock detector
                 let mag = sym_i.hypot(sym_q).max(1e-6);
                 let alignment = ((sym_i.abs() + sym_q.abs()) / (mag * std::f32::consts::SQRT_2))
                     .clamp(0.0, 1.0);
-                self.lock_metric = 0.95 * self.lock_metric + 0.05 * alignment;
+                if alignment.is_finite() {
+                    self.lock_metric = 0.95 * self.lock_metric + 0.05 * alignment;
+                }
 
                 self.prev_sym_i = sym_i;
                 self.prev_sym_q = sym_q;
@@ -423,9 +443,11 @@ impl OqpskDemodulator {
                 self.mid_q = sq;
             } else {
                 // I strobe
-                self.pending_i = Some(si);
-                self.mid_i = si;
-                self.mid_q = sq;
+                if si.is_finite() && sq.is_finite() {
+                    self.pending_i = Some(si);
+                    self.mid_i = si;
+                    self.mid_q = sq;
+                }
             }
 
             self.half_symbol_toggle = !self.half_symbol_toggle;
@@ -441,11 +463,20 @@ impl OqpskDemodulator {
 
     /// Converts float soft symbols into clipped `i8` LLRs scaled by `gain`.
     pub fn quantize_soft_symbols(symbols: &[(f32, f32)], gain: f32) -> Vec<(i8, i8)> {
+        let gain_finite = gain.is_finite();
         symbols
             .iter()
             .map(|&(si, sq)| {
-                let qi = (si * gain).round().clamp(-127.0, 127.0) as i8;
-                let qq = (sq * gain).round().clamp(-127.0, 127.0) as i8;
+                let qi = if si.is_finite() && gain_finite {
+                    (si * gain).round().clamp(-127.0, 127.0) as i8
+                } else {
+                    0
+                };
+                let qq = if sq.is_finite() && gain_finite {
+                    (sq * gain).round().clamp(-127.0, 127.0) as i8
+                } else {
+                    0
+                };
                 (qi, qq)
             })
             .collect()
