@@ -14,8 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cq_decoders::DecoderRegistry;
-use cq_dsp::{SpectrumConfig, SpectrumEngine, WindowType};
-use cq_engine::DeviceArbiter;
+use cq_dsp::{CwModulator, SpectrumConfig, SpectrumEngine, WindowType};
+use cq_engine::{DeviceArbiter, TxPipeline, TxPipelineState};
 use cq_hw::{SdrBackend, SimDevice, TxSafetyInterlock};
 use cq_protocol::{
     parse_rigctl_command, AprsIgateStatus, BinaryFrameTag, BridgePingResult, BridgeRemoteState,
@@ -72,7 +72,7 @@ pub struct ServeState {
     pub aprs_igate: AprsIgateStatus,
     pub safety_mode: McpSafetyMode,
     pub tx: TxState,
-    pub tx_interlock: TxSafetyInterlock,
+    pub tx_pipeline: TxPipeline,
     pub thin_stream: ThinStreamConfig,
     pub thin_stream_budget: ThinStreamBudget,
     pub thin_stream_window_start: Instant,
@@ -197,7 +197,7 @@ impl ServeState {
                 loopback_meta_path: None,
                 last_error: None,
             },
-            tx_interlock: TxSafetyInterlock::new(ItuRegion::ItuR1Es),
+            tx_pipeline: TxPipeline::new(ItuRegion::ItuR1Es),
             thin_stream,
             thin_stream_budget: budget,
             thin_stream_window_start: Instant::now(),
@@ -207,6 +207,10 @@ impl ServeState {
             sim,
             frame_seq: 0,
         }
+    }
+
+    fn tx_now_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
     }
 
     pub fn hardware_schema(&self, source_override: Option<&str>) -> HardwareSourceSchema {
@@ -428,9 +432,13 @@ impl ServeState {
     }
 }
 
+const MAX_CW_LOOPBACK_SAMPLES: usize = 12_000 * 30;
+const CW_LOOPBACK_SAMPLE_RATE_HZ: f32 = 12_000.0;
+
 fn check_tx_loopback_ready(state: &mut ServeState) -> Result<(), &'static str> {
     let allowed = state
-        .tx_interlock
+        .tx_pipeline
+        .interlock()
         .validate_tx_frequency(state.tx.freq_hz.round() as u64)
         .is_ok();
     state.tx.band_allowed = allowed;
@@ -646,11 +654,13 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
             if let Some(freq) = p.freq_hz {
                 state.tx.freq_hz = freq;
                 let allowed = state
-                    .tx_interlock
+                    .tx_pipeline
+                    .interlock()
                     .validate_tx_frequency(freq.round() as u64)
                     .is_ok();
                 state.tx.band_allowed = allowed;
                 if !allowed {
+                    state.tx_pipeline.stop(None);
                     state.tx.armed = false;
                     state.tx.transmitting = false;
                 }
@@ -676,18 +686,26 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::TxSetArmed(p) => {
+            let freq_u64 = state.tx.freq_hz.round() as u64;
             let allowed = state
-                .tx_interlock
-                .validate_tx_frequency(state.tx.freq_hz.round() as u64)
+                .tx_pipeline
+                .interlock()
+                .validate_tx_frequency(freq_u64)
                 .is_ok();
             state.tx.band_allowed = allowed;
-            if p.armed && !allowed {
-                let msg = "TX frequency outside legal ITU band";
-                state.tx.last_error = Some(msg.to_string());
-                return BridgeRpcResponse::failure(id, msg);
-            }
-            state.tx.armed = p.armed;
-            if !p.armed {
+            if p.armed {
+                if !allowed || state.tx_pipeline.arm(freq_u64).is_err() {
+                    state.tx_pipeline.stop(None);
+                    state.tx.armed = false;
+                    state.tx.transmitting = false;
+                    let msg = "TX frequency outside legal ITU band";
+                    state.tx.last_error = Some(msg.to_string());
+                    return BridgeRpcResponse::failure(id, msg);
+                }
+                state.tx.armed = true;
+            } else {
+                state.tx_pipeline.stop(None);
+                state.tx.armed = false;
                 state.tx.transmitting = false;
                 state.tx.elapsed_sec = 0.0;
             }
@@ -697,6 +715,10 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
         }
         BridgeRpcCall::TxSetPtt(p) => {
             if !p.ptt {
+                state.tx_pipeline.stop(None);
+                if state.tx.armed {
+                    let _ = state.tx_pipeline.arm(state.tx.freq_hz.round() as u64);
+                }
                 state.tx.transmitting = false;
                 state.tx.elapsed_sec = 0.0;
                 state.tx.last_error = None;
@@ -704,6 +726,25 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                     .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()));
             }
             if let Err(msg) = check_tx_loopback_ready(state) {
+                return BridgeRpcResponse::failure(id, msg);
+            }
+            let freq_u64 = state.tx.freq_hz.round() as u64;
+            let now_ms = state.tx_now_ms();
+            let res = match state.tx_pipeline.state() {
+                TxPipelineState::Transmitting { .. } => state.tx_pipeline.heartbeat(now_ms),
+                TxPipelineState::Armed { .. } => state.tx_pipeline.start_tx(now_ms, None),
+                TxPipelineState::Disarmed | TxPipelineState::Aborted => state
+                    .tx_pipeline
+                    .arm(freq_u64)
+                    .and_then(|()| state.tx_pipeline.start_tx(now_ms, None)),
+            };
+            if let Err(err) = res {
+                let msg = err.to_string();
+                state.tx.transmitting = false;
+                if matches!(state.tx_pipeline.state(), TxPipelineState::Aborted) {
+                    state.tx.armed = false;
+                }
+                state.tx.last_error = Some(msg.clone());
                 return BridgeRpcResponse::failure(id, msg);
             }
             state.tx.transmitting = true;
@@ -721,12 +762,64 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
             if let Err(msg) = check_tx_loopback_ready(state) {
                 return BridgeRpcResponse::failure(id, msg);
             }
-            let wpm = f64::from(state.tx.cw_wpm.max(1));
-            let dit_sec = 1.2 / wpm;
-            // Approximate ~8 dits per character at configured WPM on loopback.
-            let est_sec = (trimmed.len() as f64) * 8.0 * dit_sec;
-            let emitted = (est_sec * state.tx.sample_rate_hz.max(1.0)).round() as u64;
-            state.tx.samples_emitted = state.tx.samples_emitted.saturating_add(emitted.max(1));
+            let freq_u64 = state.tx.freq_hz.round() as u64;
+            let now_ms = state.tx_now_ms();
+            let was_transmitting = matches!(
+                state.tx_pipeline.state(),
+                TxPipelineState::Transmitting { .. }
+            );
+            if !was_transmitting {
+                if matches!(state.tx_pipeline.state(), TxPipelineState::Aborted) {
+                    let msg = state
+                        .tx_pipeline
+                        .abort_reason()
+                        .unwrap_or("TX safety interlock aborted")
+                        .to_string();
+                    state.tx.transmitting = false;
+                    state.tx.armed = false;
+                    state.tx.last_error = Some(msg.clone());
+                    return BridgeRpcResponse::failure(id, msg);
+                }
+                if !matches!(state.tx_pipeline.state(), TxPipelineState::Armed { .. }) {
+                    if let Err(err) = state.tx_pipeline.arm(freq_u64) {
+                        let msg = err.to_string();
+                        state.tx.last_error = Some(msg.clone());
+                        return BridgeRpcResponse::failure(id, msg);
+                    }
+                }
+                if let Err(err) = state.tx_pipeline.start_tx(now_ms, None) {
+                    let msg = err.to_string();
+                    state.tx.last_error = Some(msg.clone());
+                    return BridgeRpcResponse::failure(id, msg);
+                }
+            }
+            let wpm = f32::from(state.tx.cw_wpm.max(1));
+            let mut cw = CwModulator::standard(CW_LOOPBACK_SAMPLE_RATE_HZ, wpm);
+            let sample_len = cw
+                .morse_sample_len(trimmed)
+                .clamp(1, MAX_CW_LOOPBACK_SAMPLES);
+            #[allow(clippy::default_trait_access)]
+            let mut iq = std::iter::repeat_n(Default::default(), sample_len).collect::<Vec<_>>();
+            let generated = state
+                .tx_pipeline
+                .generate_cw_loopback(now_ms, &mut cw, trimmed, &mut iq);
+            if !was_transmitting {
+                state.tx_pipeline.stop(None);
+                let _ = state.tx_pipeline.arm(freq_u64);
+            }
+            let written = match generated {
+                Ok(n) => n,
+                Err(err) => {
+                    let msg = err.to_string();
+                    if matches!(state.tx_pipeline.state(), TxPipelineState::Aborted) {
+                        state.tx.transmitting = false;
+                        state.tx.armed = false;
+                    }
+                    state.tx.last_error = Some(msg.clone());
+                    return BridgeRpcResponse::failure(id, msg);
+                }
+            };
+            state.tx.samples_emitted = state.tx.samples_emitted.saturating_add(written as u64);
             state.tx.last_error = None;
             BridgeRpcResponse::success(
                 id,
@@ -735,6 +828,8 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                     "text": trimmed,
                     "backend": state.tx.backend,
                     "samplesEmitted": state.tx.samples_emitted,
+                    "generatedSamples": written,
+                    "sampleRateHz": CW_LOOPBACK_SAMPLE_RATE_HZ,
                     "cwWpm": state.tx.cw_wpm,
                 }),
             )
@@ -1990,5 +2085,91 @@ mod tests {
             }),
         );
         assert!(!cw_empty.ok);
+    }
+
+    #[test]
+    fn tx_pipeline_cw_loopback_generates_samples_and_enforces_deadman() {
+        use cq_protocol::{TxSendCwParams, TxSetArmedParams, TxSetPttParams};
+
+        let mut st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, false);
+        st.safety_mode = McpSafetyMode::LoopbackTx;
+        assert_eq!(st.tx_pipeline.state(), TxPipelineState::Disarmed);
+
+        // Arming in legal ItuR1Es 2m band transitions TxPipeline to Armed.
+        assert!(
+            call(
+                &mut st,
+                1,
+                BridgeRpcCall::TxSetArmed(TxSetArmedParams { armed: true })
+            )
+            .ok
+        );
+        assert_eq!(
+            st.tx_pipeline.state(),
+            TxPipelineState::Armed {
+                freq_hz: 145_775_000
+            }
+        );
+
+        // Keying PTT transitions TxPipeline to Transmitting.
+        assert!(
+            call(
+                &mut st,
+                2,
+                BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: true })
+            )
+            .ok
+        );
+        assert_eq!(
+            st.tx_pipeline.state(),
+            TxPipelineState::Transmitting {
+                freq_hz: 145_775_000
+            }
+        );
+
+        // Sending CW generates real IQ samples via TxPipeline::generate_cw_loopback.
+        let cw = call(
+            &mut st,
+            3,
+            BridgeRpcCall::TxSendCw(TxSendCwParams {
+                text: "CQ".to_string(),
+            }),
+        );
+        assert!(cw.ok, "unexpected error: {:?}", cw.error);
+        let res = cw.result.expect("cw result");
+        assert_eq!(res["backend"], "loopback");
+        let generated = res["generatedSamples"].as_u64().expect("generatedSamples");
+        assert!(generated > 0);
+        assert_eq!(st.tx.samples_emitted, generated);
+
+        // Simulate expired 500 ms dead-man's switch by waiting past deadman_timeout_ms.
+        thread::sleep(Duration::from_millis(520));
+        let expired = call(
+            &mut st,
+            4,
+            BridgeRpcCall::TxSendCw(TxSendCwParams {
+                text: "DE".to_string(),
+            }),
+        );
+        assert!(!expired.ok, "expired dead-man's switch must reject CW");
+        assert_eq!(st.tx_pipeline.state(), TxPipelineState::Aborted);
+        assert!(!st.tx.transmitting);
+        assert!(!st.tx.armed);
+
+        // Re-arming clears the abort latch and returns to Armed.
+        assert!(
+            call(
+                &mut st,
+                5,
+                BridgeRpcCall::TxSetArmed(TxSetArmedParams { armed: true })
+            )
+            .ok
+        );
+        assert_eq!(
+            st.tx_pipeline.state(),
+            TxPipelineState::Armed {
+                freq_hz: 145_775_000
+            }
+        );
     }
 }
