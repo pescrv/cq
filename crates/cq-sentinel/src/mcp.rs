@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use cq_decoders::{DecoderRegistry, DecoderStatus};
-use cq_dsp::{SpectrumConfig, SpectrumEngine, WindowType};
+use cq_dsp::{identify_with_spectrum, SpectrumConfig, SpectrumEngine, WindowType};
 use cq_engine::{predict_passes, DeviceArbiter, ObserverLocation, Tle};
 use cq_hw::{run_host_diagnostics, SdrBackend, SimDevice, TxSafetyInterlock};
 use cq_protocol::{
@@ -24,7 +24,7 @@ use cq_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::cli_ops::{find_top_peaks, SAMPLE_NOAA19_TLE};
+use crate::cli_ops::{auto_id_to_json, find_top_peaks, SAMPLE_NOAA19_TLE};
 
 /// Discovery record written by `cq-sentinel serve` and auto-attached by `cq-sentinel mcp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,7 +351,8 @@ impl McpServer {
                     avg_alpha: 0.0,
                     offset_db: 0.0,
                 });
-                let _ = eng.process_block(&block.samples);
+                let report =
+                    identify_with_spectrum(&block.samples, self.sample_rate_hz as f32, &mut eng);
                 let floor = eng.noise_floor_dbfs();
                 let peaks = find_top_peaks(
                     eng.last_dbfs(),
@@ -360,12 +361,14 @@ impl McpServer {
                     f64::from(self.sample_rate_hz),
                     top_k.clamp(1, 20),
                 );
+                let auto_id = auto_id_to_json(&report);
                 (
                     json!({
                         "startHz": start,
                         "endHz": end,
                         "noiseFloorDbfs": (floor * 100.0).round() / 100.0,
                         "peaks": peaks,
+                        "autoId": auto_id,
                         "source": "sim:0",
                     }),
                     false,
@@ -376,13 +379,46 @@ impl McpServer {
                     .get("freqHz")
                     .and_then(Value::as_f64)
                     .unwrap_or(self.center_freq_hz as f64);
+                let center = freq.round().max(0.0) as u64;
+                let mut sim = SimDevice::multi_carrier_preset(
+                    center,
+                    self.sample_rate_hz,
+                    cq_hw::DEFAULT_SIM_SEED,
+                );
+                let fft_size = 1024usize;
+                let block = sim.read_block(fft_size).expect("sim block");
+                let mut eng = SpectrumEngine::new(SpectrumConfig {
+                    fft_size,
+                    window: WindowType::Hann,
+                    avg_alpha: 0.0,
+                    offset_db: 0.0,
+                });
+                let report =
+                    identify_with_spectrum(&block.samples, self.sample_rate_hz as f32, &mut eng);
+                let auto_id = auto_id_to_json(&report);
+                let top = report.top_candidate();
                 (
                     json!({
                         "freqHz": freq,
-                        "modulation": "nfm",
-                        "estimatedObwHz": 11_000,
-                        "paprDb": 3.2,
-                        "candidates": ["aprs", "cw", "pocsag"],
+                        "sampleRateHz": self.sample_rate_hz,
+                        "modulation": top.mode.as_str(),
+                        "confidence": auto_id["confidence"],
+                        "estimatedObwHz": auto_id["obw99Hz"],
+                        "obw99Hz": auto_id["obw99Hz"],
+                        "paprDb": auto_id["paprDb"],
+                        "spectralFlatness": auto_id["spectralFlatness"],
+                        "envelopeVariation": auto_id["envelopeVariation"],
+                        "constantEnvelopeScore": auto_id["constantEnvelopeScore"],
+                        "carrierPresent": report.features.carrier_present,
+                        "carrierScore": auto_id["carrierScore"],
+                        "snrDb": auto_id["snrDb"],
+                        "centerOffsetHz": auto_id["centerOffsetHz"],
+                        "peakOffsetHz": auto_id["peakOffsetHz"],
+                        "spectralSymmetry": auto_id["spectralSymmetry"],
+                        "freqDevRmsHz": auto_id["freqDevRmsHz"],
+                        "fskBimodalityScore": auto_id["fskBimodalityScore"],
+                        "decoderHints": top.decoders,
+                        "candidates": auto_id["candidates"],
                         "source": "sim:0",
                     }),
                     false,
@@ -1063,5 +1099,121 @@ mod tests {
             .as_str()
             .unwrap_or("")
             .contains("unknown rf_tx_loopback action"));
+    }
+
+    fn assert_valid_auto_id_fields(v: &Value, context: &str) {
+        assert!(
+            v["obw99Hz"].as_f64().is_some_and(f64::is_finite),
+            "{context}: obw99Hz missing/non-finite: {v}"
+        );
+        assert!(
+            v["paprDb"].as_f64().is_some_and(f64::is_finite),
+            "{context}: paprDb missing/non-finite: {v}"
+        );
+        let flatness = v["spectralFlatness"]
+            .as_f64()
+            .expect("spectralFlatness float");
+        assert!(
+            flatness.is_finite() && (0.0..=1.0).contains(&flatness),
+            "{context}: bad spectralFlatness: {flatness}"
+        );
+        let env_var = v["envelopeVariation"]
+            .as_f64()
+            .expect("envelopeVariation float");
+        assert!(
+            env_var.is_finite() && env_var >= 0.0,
+            "{context}: bad envelopeVariation: {env_var}"
+        );
+        let const_env = v["constantEnvelopeScore"]
+            .as_f64()
+            .expect("constantEnvelopeScore float");
+        assert!(
+            const_env.is_finite() && (0.0..=1.0).contains(&const_env),
+            "{context}: bad constantEnvelopeScore: {const_env}"
+        );
+        assert!(
+            v["carrierPresent"].is_boolean(),
+            "{context}: carrierPresent missing/non-bool: {v}"
+        );
+        assert!(
+            v["decoderHints"].is_array(),
+            "{context}: decoderHints missing: {v}"
+        );
+
+        let candidates = v["candidates"].as_array().expect("candidates array");
+        assert!(
+            !candidates.is_empty(),
+            "{context}: candidates must not be empty"
+        );
+        let mut prev_conf = f64::INFINITY;
+        let mut conf_sum = 0.0_f64;
+        for cand in candidates {
+            assert!(
+                cand["mode"].as_str().is_some_and(|s| !s.is_empty()),
+                "{context}: candidate mode missing: {cand}"
+            );
+            let conf = cand["confidence"].as_f64().expect("candidate confidence");
+            assert!(
+                conf.is_finite() && (0.0..=1.0).contains(&conf),
+                "{context}: bad candidate confidence: {conf}"
+            );
+            assert!(
+                conf <= prev_conf + 1.0e-6,
+                "{context}: candidates not sorted descending"
+            );
+            prev_conf = conf;
+            conf_sum += conf;
+            assert!(
+                cand["decoders"].is_array(),
+                "{context}: candidate decoders missing: {cand}"
+            );
+        }
+        assert!(
+            (conf_sum - 1.0).abs() < 0.01,
+            "{context}: candidate confidences should sum to ~1.0, got {conf_sum}"
+        );
+    }
+
+    #[test]
+    fn rf_identify_signal_uses_real_deterministic_auto_id() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        let (resp1, payload1, is_err1) = call_tool(
+            &mut server,
+            1,
+            "rf_identify_signal",
+            &json!({ "freqHz": 145_775_000.0 }),
+        );
+        assert!(!is_err1);
+        assert_eq!(resp1["result"]["_meta"]["truncated"], false);
+        assert_valid_auto_id_fields(&payload1, "rf_identify_signal");
+        assert_eq!(payload1["estimatedObwHz"], payload1["obw99Hz"]);
+        assert_eq!(payload1["modulation"], payload1["candidates"][0]["mode"]);
+
+        let (_resp2, payload2, is_err2) = call_tool(
+            &mut server,
+            2,
+            "rf_identify_signal",
+            &json!({ "freqHz": 145_775_000.0 }),
+        );
+        assert!(!is_err2);
+        assert_eq!(payload1, payload2, "auto-id output must be deterministic");
+    }
+
+    #[test]
+    fn rf_survey_band_includes_auto_id_within_budget() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        let (resp, payload, is_err) = call_tool(
+            &mut server,
+            1,
+            "rf_survey_band",
+            &json!({ "startHz": 144_000_000.0, "endHz": 146_000_000.0, "topK": 20 }),
+        );
+        assert!(!is_err);
+        assert_eq!(resp["result"]["_meta"]["truncated"], false);
+        assert!(payload["noiseFloorDbfs"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert!(payload["peaks"].is_array());
+        assert_valid_auto_id_fields(&payload["autoId"], "rf_survey_band.autoId");
     }
 }
