@@ -8,14 +8,14 @@
 
 ---
 
-## Wave 8 Implementation Status (`origin/main` `45c0a1f`)
+## Wave 9 Implementation Status (`origin/main` `245b532`)
 
 | Component | Status on `main` | Verification |
 | :--- | :--- | :--- |
-| **`cq-sentinel serve`** (RFC 6455 WS `:5259` + `rigctl` TCP `:4532` + `--thin-stream` + `--json`) | **Implemented (Wave 3+, hardened Wave 6–8)** | Verified hardware-free against `SimDevice` in `crates/cq-sentinel/tests/integration.rs` (handshake, `bridge.ping`, `engine.getState`, `source.start` pushing all 5 binary frame tags, `rigctl` round-trip, Thin-Stream edge cases). `24/41` `BridgeRpcCall` variants explicitly handled; `17` return schema-accepted `{"ok": true}` stubs (see [`BRIDGE_PROTOCOL_VECTORS.md` §4.2](./BRIDGE_PROTOCOL_VECTORS.md#42-wave-8-servers-dispatch-coverage-41-bridgerpccall-variants)). |
-| **`cq-sentinel mcp`** (stdio JSON-RPC 2.0, 14 tools, `JobId`, ~4 KB cap, RX-only default) | **Implemented (Wave 3+, hardened Wave 8)** | Verified in `integration.rs` and `mcp.rs` unit tests (`initialize`, `tools/list`, RX-only guard blocking `rf_tx_loopback arm`, async `rf_satellite` + `rf_job_cancel`, JSON-RPC `-32600` & async cancel-race fixes in W8-2 `672a960`). |
+| **`cq-sentinel serve`** (RFC 6455 WS `:5259` + `rigctl` TCP `:4532` + `--thin-stream` + `--json`) | **Implemented (Wave 3+, hardened Wave 6–9)** | Verified hardware-free against `SimDevice` in `crates/cq-sentinel/tests/integration.rs` (handshake, `bridge.ping`, `engine.getState`, `source.start` pushing all 5 binary frame tags, `rigctl` round-trip, Thin-Stream edge cases). **`41/41` `BridgeRpcCall` variants exhaustively handled in `serve.rs`** (compiler-enforced, zero catch-all fallthrough stubs left) with RX-only default + `check_tx_loopback_ready` enforcement (see [`BRIDGE_PROTOCOL_VECTORS.md` §4.2](./BRIDGE_PROTOCOL_VECTORS.md#42-wave-9-servers-dispatch-coverage-41-bridgerpccall-variants)). |
+| **`cq-sentinel mcp`** (stdio JSON-RPC 2.0, 14 tools, `JobId`, ~4 KB cap, RX-only default) | **Implemented (Wave 3+, hardened Wave 8–9)** | Verified in `integration.rs` and `mcp.rs` unit tests (`initialize`, `tools/list`, RX-only guard blocking `rf_tx_loopback arm`, async `rf_satellite` + `rf_job_cancel`, JSON-RPC `-32600` & async cancel-race fixes in W8-2 `672a960`). |
 | **`session.json` discovery descriptor** (`SessionInfo`, camelCase) | **Implemented (Wave 3)** | Written by `cq-sentinel serve` at `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (fallback temp dir) and auto-loaded by `cq-sentinel mcp`. |
-| **`cq-protocol`** (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG`, `ThinStreamPacket`, `BridgeRpcCall`, `rigctl`) | **Implemented (Wave 1+, docs aligned Wave 6)** | Unit tests passing in `cq-protocol` (26 tests). `cq-sentinel` has 30 tests (13 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 11 `integration`). Workspace suite (Wave 8): **187/187 passing**. |
+| **`cq-protocol`** (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG`, `ThinStreamPacket`, `BridgeRpcCall`, `rigctl`) | **Implemented (Wave 1+, docs aligned Wave 6)** | Unit tests passing in `cq-protocol` (26 tests). `cq-sentinel` has 32 tests (15 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 11 `integration`). Workspace suite (Wave 9): **198/198 passing**. |
 | **Physical SDR HIL (`B-03`)** (RTL-SDR Blog V4 60-min soak, PlutoSDR `iiod`, SpyServer, real M2-3/M2-4 LRPT passes) | **Pending (`B-03`)** | Tracked in [`docs/USER_BLOCKERS.md`](../USER_BLOCKERS.md). `serve` currently binds `SimDevice` (`sim:0`); live hardware backends remain behind loopback mocks / `hw-rtlsdr-c` scaffolding until `B-03` executes. |
 
 ---
@@ -124,7 +124,7 @@ For remote `cq-sentinel serve --thin-stream` deployments (LAN / Tailscale / Rasp
 
 Requests use `{ "id": <u64>, "method": "<name>", "params"?: { ... } }` (camelCase fields); responses return `{ "id": <u64|null>, "ok": <bool>, "result"?: ..., "error"?: "<msg>" }`; unsolicited server pushes use `{ "event": "<name>", "data": ... }` (e.g., `DecoderFrameEvent`).
 
-`BridgeRpcCall` defines **41 typed methods** (24 explicitly handled in Wave 8 `serve.rs`, 17 schema-accepted fallthrough returning `{"ok": true}` — exact list in [`BRIDGE_PROTOCOL_VECTORS.md` §4.2](./BRIDGE_PROTOCOL_VECTORS.md#42-wave-8-servers-dispatch-coverage-41-bridgerpccall-variants)):
+`BridgeRpcCall` defines **41 typed methods** (**41/41 exhaustively handled in Wave 9 `serve.rs`**, zero catch-all fallthrough stubs left — exact list in [`BRIDGE_PROTOCOL_VECTORS.md` §4.2](./BRIDGE_PROTOCOL_VECTORS.md#42-wave-9-servers-dispatch-coverage-41-bridgerpccall-variants)):
 
 | Domain | RPC Methods | Legacy Owner → V2 Owner |
 | :--- | :--- | :--- |

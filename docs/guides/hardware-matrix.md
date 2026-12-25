@@ -17,7 +17,7 @@ CQ publishes an **honest hardware matrix**. A device is never listed as *support
 
 ---
 
-## Current Matrix (Wave 3 — `origin/main` `d9738c1`)
+## Current Matrix (Wave 9 — `origin/main` `245b532`, `198` Workspace Tests)
 
 | Device / Source | Status in V2 | Driver Strategy | Target Tier | Notes |
 | :--- | :--- | :--- | :--- | :--- |

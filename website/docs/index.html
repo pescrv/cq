@@ -57,11 +57,12 @@
       </p>
 
       <div class="callout">
-        <strong>Wave 3 status (<code>origin/main</code> <code>d9738c1</code>):</strong> <code>cq-sentinel</code> now ships
+        <strong>Wave 9 status (<code>origin/main</code> <code>245b532</code>, 198 workspace tests):</strong> <code>cq-sentinel</code> ships
         <code>doctor [--json] [--fix]</code>, <code>spectrum</code>, <code>tune</code>, <code>scan</code>,
         <code>decode</code>, <code>record</code>, <code>sat</code>, <code>watch</code>, RX-only <code>mcp</code>
         (stdio JSON-RPC 2.0, async <code>JobId</code>, ~4 KB cap, <code>session.json</code>), and <code>serve</code>
-        (pure-Rust RFC 6455 Bridge WebSocket + <code>rigctl</code> TCP <code>:4532</code>). Physical hardware HIL (<code>B-03</code>)
+        (pure-Rust RFC 6455 Bridge WebSocket with exhaustive <code>41/41</code> <code>BridgeRpcCall</code> dispatch + <code>rigctl</code> TCP <code>:4532</code>).
+        Experimental decoders (<code>dmr</code>, <code>lora</code>, <code>vor</code>) remain synthetic RF only; physical hardware HIL (<code>B-03</code>)
         and external reference benchmark measurements remain pending.
       </div>
 
@@ -81,7 +82,7 @@
         </a>
       </div>
 
-      <h2>Active CLI Surface (<code>origin/main</code> <code>d9738c1</code>)</h2>
+      <h2>Active CLI Surface (<code>origin/main</code> <code>245b532</code>)</h2>
       <pre><code>cq-sentinel doctor --json --fix                          # host checks + dry-run plan
 cq-sentinel spectrum --freq 145775000 --json             # FFT sweep &amp; peak detection
 cq-sentinel tune --freq 145775000 --mode nfm --json      # demod to audio / WAV

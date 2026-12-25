@@ -2,7 +2,7 @@
 
 This guide prepares a host for the **RTL-SDR Blog V4** (R828D tuner + integrated HF upconverter) and runs `cq-sentinel doctor --json` to verify host readiness and engine self-tests.
 
-> **Current release note (Wave 3 — `origin/main` `d9738c1`):** `cq-sentinel` now ships `doctor [--json] [--fix]`, `spectrum`, `tune`, `scan`, `decode`, `record`, `sat`, `watch`, RX-only `mcp` (stdio JSON-RPC 2.0, async `JobId`, ~4 KB cap, `session.json`), and `serve` (pure-Rust RFC 6455 Bridge WebSocket emitting `SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames + `rigctl` TCP `:4532`). Note that `doctor --fix` currently emits a non-destructive dry-run remediation plan without modifying system files, and live `rtl-sdr-blog` capture (`hw-rtlsdr-c`) remains pending physical HIL (`B-03`).
+> **Current release note (Wave 9 — `origin/main` `245b532`, `198` workspace tests):** `cq-sentinel` ships `doctor [--json] [--fix]`, `spectrum`, `tune`, `scan`, `decode`, `record`, `sat`, `watch`, RX-only `mcp` (stdio JSON-RPC 2.0, async `JobId`, ~4 KB cap, `session.json`), and `serve` (pure-Rust RFC 6455 Bridge WebSocket emitting `SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames with exhaustive `41/41` `BridgeRpcCall` dispatch + `rigctl` TCP `:4532`). Note that `doctor --fix` currently emits a non-destructive dry-run remediation plan without modifying system files, and live `rtl-sdr-blog` capture (`hw-rtlsdr-c`) remains pending physical HIL (`B-03`).
 
 ---
 
@@ -63,7 +63,7 @@ Follow the Linux steps above, plus two Pi-specific hardware checks:
 
 - **USB power & heat:** The Blog V4 draws steady current during continuous `2.048` / `2.4 MSPS` sampling. Use an official power supply or a powered USB hub, and keep the dongle away from the Pi SoC/Wi-Fi antenna to reduce local RFI.
 - **USB 2.0 vs USB 3.0 interference:** USB 3.0 ports and unshielded SSD cables emit broadband noise across VHF/UHF. A short shielded USB extension cable lowers the noise floor measurably.
-- **Optional headless service:** A hardened systemd unit is provided at [`packaging/linux/cq-sentinel.service`](../../packaging/linux/cq-sentinel.service) with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=read-only`, and `SupplementaryGroups=plugdev`. Note that `cq-sentinel watch` now ships in Wave 3 (simulation / state-machine mode until live `hw-rtlsdr-c` HIL is verified under `B-03`).
+- **Optional headless service:** A hardened systemd unit is provided at [`packaging/linux/cq-sentinel.service`](../../packaging/linux/cq-sentinel.service) with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=read-only`, and `SupplementaryGroups=plugdev`. Note that `cq-sentinel watch` ships in simulation / state-machine mode until live `hw-rtlsdr-c` HIL is verified under `B-03`.
 
 ```bash
 # Once /etc/cq/sentinel.toml is configured for your environment:

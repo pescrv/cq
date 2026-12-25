@@ -4,9 +4,12 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Wave 8 Status (Current — `187` Workspace Tests Passing)
-- **Local CI (`B-06`)**: `187` workspace tests passing without hardware (`cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 27 [26 unit + 1 `zero_alloc`], `cq-engine` 34, `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 30 [13 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 11 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification).
-- **Wave 8 Hardening & Edge-Case Tests**:
+### Wave 9 Status (Current — `198` Workspace Tests Passing)
+- **Local CI (`B-06`)**: `198` workspace tests passing without hardware (`cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 34 [16 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 32 [15 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 11 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification).
+- **Wave 9 Auto-ID, Clean-Room TX Modulators & Exhaustive RPC Dispatch**:
+  - **W9-1 (`8a21c41`)**: `crates/cq-dsp/` zero-alloc deterministic `auto_id` and clean-room `tx_mod` modulators covered by `zero_alloc.rs` (36 `cq-dsp` tests).
+  - **W9-2 (`75e1e81`)**: `crates/cq-sentinel/` exhaustive compiler-enforced `41/41` `BridgeRpcCall` dispatch in `serve.rs` with RX-only default and loopback-only `TxSafetyInterlock` (`check_tx_loopback_ready` enforcement; 32 `cq-sentinel` tests).
+- **Prior Wave 8 Hardening & Edge-Case Tests**:
   - **W8-1 (`47348ef`)**: `cq-decoders` experimental oracle and edge-case tests (`rf_verification` expanded to 22 tests), plus LoRa chunked streaming and Meteor-M2 LRPT non-finite IQ handling fixes.
   - **W8-2 (`672a960`)**: `cq-sentinel` MCP JSON-RPC `-32600` (invalid request) and async job cancel-race fixes, plus CLI error and Thin-Stream edge-case tests (`cq-sentinel` expanded to 30 tests).
 - **Prior Wave 7 Highlights**:

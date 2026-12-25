@@ -1,6 +1,6 @@
 # CQ Studio Bridge Protocol Vectors (`cq-sentinel serve` & `cq-protocol`)
 
-> Deterministic wire-format reference generated directly from `origin/main` (`45c0a1f`, Wave 8):
+> Deterministic wire-format reference generated directly from `origin/main` (`245b532`, Wave 9):
 > [`crates/cq-protocol/src/frames.rs`](../../crates/cq-protocol/src/frames.rs),
 > [`crates/cq-protocol/src/thin_stream.rs`](../../crates/cq-protocol/src/thin_stream.rs),
 > [`crates/cq-protocol/src/rpc.rs`](../../crates/cq-protocol/src/rpc.rs),
@@ -183,7 +183,7 @@ Bounds: `THIN_STREAM_MIN_BYTES_PER_SEC = 81920` (80 KiB/s), `DEFAULT = 153600` (
 
 ---
 
-## 4. `BridgeRpcCall` JSON-RPC Examples & Wave 8 Dispatch Matrix
+## 4. `BridgeRpcCall` JSON-RPC Examples & Wave 9 Dispatch Matrix
 
 Envelope types (`crates/cq-protocol/src/rpc.rs`):
 - **Request:** `{ "id": <u64>, "method": "<name>", "params"?: { ... } }` (omit `params` for unit variants).
@@ -313,14 +313,13 @@ Envelope types (`crates/cq-protocol/src/rpc.rs`):
 {"id": 99, "ok": false, "error": "unknown or invalid RPC method"}
 ```
 
-### 4.2 Wave 8 `serve.rs` Dispatch Coverage (41 `BridgeRpcCall` Variants)
+### 4.2 Wave 9 `serve.rs` Dispatch Coverage (41 `BridgeRpcCall` Variants)
 
 | Status in `serve.rs` | Methods |
 | :--- | :--- |
-| **Explicitly handled (24)** | `bridge.ping`, `engine.getState`, `tuner.setFrequency`, `source.select`, `source.start`, `source.stop`, `audio.configure`, `fft.setRange`, `decoders.list`, `decoders.setEnabled`, `decoders.activate`, `rigctl.getStatus`, `tx.getStatus`, `tx.setArmed`, `tx.configure`, `vfo.create`, `vfo.remove`, `vfo.select`, `radio.setMode`, `radio.setBandwidth`, `radio.setSquelch`, `recorder.start`, `recorder.stop`, `replay.configure` |
-| **Schema-accepted fallthrough (17)** *(return `{"ok": true, "result": {"ok": true}}`)* | `source.getSchema`, `source.setParams`, `source.refreshDevices`, `frontend.configure`, `replay.dumpLast`, `sigmf.start`, `sigmf.stop`, `sigmf.load`, `tx.setPtt`, `tx.sendCw`, `rigctl.setEnabled`, `vfo.setOffset`, `vfo.setBandwidth`, `radio.setDeemphasis`, `radio.setDsp`, `aprs.igate.getStatus`, `aprs.igate.configure` |
+| **Exhaustively handled (41/41)** *(compiler-enforced, zero catch-all fallthrough stubs)* | `bridge.ping`, `engine.getState`, `tuner.setFrequency`, `source.select`, `source.start`, `source.stop`, `source.getSchema`, `source.setParams`, `source.refreshDevices`, `audio.configure`, `frontend.configure`, `fft.setRange`, `decoders.list`, `decoders.setEnabled`, `decoders.activate`, `rigctl.getStatus`, `rigctl.setEnabled`, `tx.getStatus`, `tx.setArmed`, `tx.configure`, `tx.setPtt`, `tx.sendCw`, `vfo.create`, `vfo.remove`, `vfo.select`, `vfo.setOffset`, `vfo.setBandwidth`, `radio.setMode`, `radio.setBandwidth`, `radio.setSquelch`, `radio.setDeemphasis`, `radio.setDsp`, `recorder.start`, `recorder.stop`, `replay.configure`, `replay.dumpLast`, `sigmf.start`, `sigmf.stop`, `sigmf.load`, `aprs.igate.getStatus`, `aprs.igate.configure` |
 
-> Note: `tx.configure` always pins `backend` to `"loopback"` in `SimDevice` serve mode. `decoders.list` returns the 13 registered IDs from `DecoderRegistry`: `adsb`, `ais`, `aprs`, `acars`, `cw`, `dmr`, `ft8`, `ft4`, `lora`, `pocsag`, `vor`, `noaa-apt`, `meteor-lrpt`.
+> Note: `tx.*` enforces RX-only default and loopback-only `TxSafetyInterlock` (`check_tx_loopback_ready`) in `SimDevice` serve mode (`backend` is pinned to `"loopback"`). `decoders.list` returns the 13 registered IDs from `DecoderRegistry`: `adsb`, `ais`, `aprs`, `acars`, `cw`, `dmr`, `ft8`, `ft4`, `lora`, `pocsag`, `vor`, `noaa-apt`, `meteor-lrpt`. Workspace tests: **198/198 passing** (`cq-sentinel` 32 tests).
 
 ---
 
