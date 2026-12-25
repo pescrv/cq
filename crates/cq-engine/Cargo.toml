@@ -1,0 +1,21 @@
+[package]
+name = "cq-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "DeviceArbiter, lease/VfoSlice orchestration, watch, and SGP4 engine for CQ"
+
+[lints]
+workspace = true
+
+[dependencies]
+cq-decoders.workspace = true
+cq-dsp.workspace = true
+cq-hw.workspace = true
+cq-protocol.workspace = true
+serde.workspace = true
+thiserror.workspace = true

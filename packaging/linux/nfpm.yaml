@@ -1,0 +1,31 @@
+name: cq-sentinel
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${NFPM_VERSION}
+section: hamradio
+priority: optional
+maintainer: "Pablo Escrivá <22723549+pescrv@users.noreply.github.com>"
+description: "CQ Sentinel — single-binary Rust SDR CLI, MCP server, autonomous watch daemon, and CQ Studio backend"
+vendor: "CQ Project"
+homepage: "https://cqradio.dev"
+license: "AGPL-3.0-or-later"
+contents:
+  - src: ${CQ_BIN_PATH}
+    dst: /usr/bin/cq-sentinel
+    file_info:
+      mode: 0755
+  - src: packaging/linux/60-cq-sdr.rules
+    dst: /lib/udev/rules.d/60-cq-sdr.rules
+    file_info:
+      mode: 0644
+  - src: packaging/linux/cq-blacklist-rtl.conf
+    dst: /etc/modprobe.d/cq-blacklist-rtl.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: packaging/linux/cq-sentinel.service
+    dst: /usr/lib/systemd/system/cq-sentinel.service
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: packaging/linux/postinst.sh

@@ -1,0 +1,30 @@
+# Rust
+/target/
+**/*.rs.bk
+Cargo.lock.bak
+
+# Tauri / Frontend
+/apps/*/dist/
+/apps/*/node_modules/
+/website/dist/
+/website/node_modules/
+/website/.astro/
+
+# Raw RF captures (track only small curated fixtures explicitly)
+*.sigmf-data
+*.iq
+*.c8
+*.u8
+*.cf32
+*.wav
+*.ogg
+*.opus
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
+.env
+.env.*

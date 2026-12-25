@@ -1,0 +1,45 @@
+# Roadmap
+
+CQ ships in vertical slices with explicit quantitative gates. No phase is marked done on synthetic demos alone.
+
+## Milestones
+
+### Phase 0 — Foundations, Golden Oracle & CI (`v0.0.1`, Complete Bootstrap)
+- 6-crate Rust workspace (`cq-protocol`, `cq-dsp`, `cq-hw`, `cq-decoders`, `cq-engine`, `cq-sentinel`).
+- Licenses (`AGPL-3.0-or-later` + `cq-protocol` `MIT OR Apache-2.0`), `TRADEMARK.md`, `GOVERNANCE.md`, `AI_POLICY.md`, `SECURITY.md`, `VOUCHED.td`, DCO CI, `cargo-deny`.
+- Hardware-free `SimDevice`, `DeviceArbiter` lease/VfoSlice invariants, ITU regional `TxSafetyInterlock`, and `cq-sentinel doctor --json`.
+
+### `v0.1` — Core RX & Zero-Dropout CLI (Phase 1)
+- Static `rtl-sdr-blog` + `libusb-1.0` behind `hw-rtlsdr-c` (Blog V4 R828D plug-and-play, no `LD_PRELOAD`).
+- Lock-free 64B-aligned `IqBlock` pool + `rtrb` SPSC pipeline (zero-alloc test in CI).
+- `rustfft` spectrum/waterfall, `pulp` SIMD half-band ×2 decimation, Farrow fractional resampler with PI clock-drift loop.
+- NFM (+CTCSS/squelch/wideband burst rejection), WFM, AM/SAM, SSB, CW, Wiener DNR, WAV/OGG-Opus output (no `ffmpeg`).
+- Parallel multi-VFO capture (e.g., 8× 2m FM repeaters from one LO), SGP4 + sub-Hz Doppler, `watch` daemon.
+- **Gate**: 60 minutes continuous at `2.048 MSPS` on real RTL-SDR Blog V4 with **0 dropped blocks**, fully replacing legacy Python/SSH/Podman cron scripts.
+
+### `v0.2` — Autonomous Watch, Core Decoders & Native MCP (Phase 2)
+- `cq-protocol` Bridge WS compatibility (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`, ~35 RPCs), Thin-Stream (80–300 KB/s LAN/Tailscale), and `rigctl` TCP (:4532).
+- SigMF v1.0.0 streaming + pre-trigger Instant Replay (15–60 s).
+- `cq-sentinel mcp` native stdio/HTTP server (12 curated RX-only tools, async `JobId`, ~4 KB response cap).
+- First wave of clean-room decoders verified against golden oracle (ADS-B, APRS, CW, FT8/FT4, POCSAG, AIS, ACARS).
+- **Gate**: Closed beta with 10–20 real hams across Linux/RPi/macOS/Windows; reproducible `benchmarks/` published vs `WSJT-X`, `Dire Wolf` (WA8LMF TNC Test CD), and `readsb`/`dump1090`.
+
+### `v0.3` — CQ Studio Desktop Drop-In (Phase 3)
+- Wire Tauri v2 + React 19 **CQ Studio** to `cq-sentinel serve` as its single sidecar.
+- Eliminate `sdrpp --studio-headless` (OpenGL/GLFW/ImGui + 30 plugins) and Node.js `mcp_sdrstudio`.
+- Complete hardware drivers: `libhackrf`, `libairspy`, `libairspyhf`, pure Rust PlutoSDR TCP `iiod` + AD9361 FIR, `spyserver`, runtime `dlopen` `libSoapySDR`.
+- **Gate**: Full 100% parity on `rf_decoder_verify` golden suite (**0.0 dB regression**).
+
+### `v0.4` — Native Weather Satellites & Packaging Polish (Phase 4–5)
+- Native NOAA APT -> PNG (zero Python/PIL).
+- Native Meteor-M2 LRPT (OQPSK 72k/80k → Viterbi K=7 → RS(255,223) → CCSDS CADU → MSU-MR JPEG/MCU → geometric correction → PNG + live `SIMG` streaming).
+- **Gate**: ≥95% CADU count parity vs SatDump across ≥5 real Meteor-M2 3/4 passes.
+- Signed releases: Apple Developer ID notarization, SignPath Foundation (Windows), `nfpm` `.deb`/`.rpm` + APT repo on `cqradio.dev`, Homebrew tap, Scoop, Winget, Tier 2 HIL nightly CI runner.
+
+## Explicit Non-Goals
+
+- **Not a GNU Radio replacement**: CQ is an opinionated receiver/workstation/CLI, not an arbitrary visual flowgraph IDE.
+- **No silent or unrestricted RF transmission**: TX is loopback-first for automation, strictly gated by `TxSafetyInterlock` ITU allocations, TOT, and 500 ms dead-man's switch. Never a jammer or unlicensed transmitter.
+- **No mandatory accounts, cloud lock-in, or telemetry**: Core DSP, decoders, multi-VFO, CLI, and local MCP run fully offline forever.
+- **No unverified hardware claims or fake waterfall screenshots**: Support tables list only hardware tested on real devices.
+- **No gamification / XP bars / AI-hype branding** in the core product hero.

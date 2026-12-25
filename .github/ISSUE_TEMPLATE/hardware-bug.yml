@@ -1,0 +1,32 @@
+name: Hardware / Dongle Bug
+description: Report a USB, driver, udev, Blog V4 PLL, or dropout issue on real hardware.
+labels: ["bug", "hw"]
+body:
+  - type: input
+    id: hardware
+    attributes:
+      label: SDR Hardware & VID:PID
+      placeholder: "RTL-SDR Blog V4 (0bda:2838) / Airspy R2 / PlutoSDR"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS, Architecture & Kernel
+      placeholder: "Ubuntu 24.04 aarch64 (RPi 5) / Bazzite / macOS 15 arm64 / Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `cq-sentinel doctor --json`
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Exact Command & Observed Behavior
+      placeholder: "Command run, sample rate, duration, dropout count, expected vs actual."
+    validations:
+      required: true

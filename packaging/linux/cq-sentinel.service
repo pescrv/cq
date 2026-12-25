@@ -1,0 +1,17 @@
+[Unit]
+Description=CQ Sentinel autonomous SDR daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/cq-sentinel watch --config /etc/cq/sentinel.toml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+SupplementaryGroups=plugdev
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+[package]
+name = "cq-dsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "Zero-alloc DSP primitives and lock-free IQ ring buffers for CQ"
+
+[lints]
+workspace = true
+
+[dependencies]
+num-complex.workspace = true
+rtrb.workspace = true
