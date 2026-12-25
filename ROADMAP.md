@@ -4,9 +4,10 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Wave 5 Status (Current — `132` Workspace Tests Passing)
-- **Local CI (`B-06`)**: `132` workspace tests passing without hardware (`cq-decoders` 27, `cq-dsp` 20, `cq-engine` 20, `cq-hw` 21, `cq-protocol` 25, `cq-sentinel` 19; `SimDevice` + synthetic RF verification).
-- **Decoders**: Wave 1 synthetic oracle suite (ADS-B, APRS, AIS, ACARS, CW, POCSAG, FT8/FT4, NOAA APT) plus Wave 2 **Meteor-M2 LRPT** pipeline landed on `main`. Wave 5 clean-room decoders (**`dmr`**, **`lora`**, **`vor`**) are merged as **Experimental** (synthetic RF tests only; pending real RF capture / HIL validation under `B-03`).
+### Wave 6 Status (Current — `145` Workspace Tests Passing)
+- **Local CI (`B-06`)**: `145` workspace tests passing without hardware (`cq-decoders` 37, `cq-dsp` 20, `cq-engine` 20, `cq-hw` 21, `cq-protocol` 26, `cq-sentinel` 21; `SimDevice` + synthetic RF verification).
+- **Decoders**: Wave 1 synthetic oracle suite (ADS-B, APRS, AIS, ACARS, CW, POCSAG, FT8/FT4, NOAA APT) plus Wave 2 **Meteor-M2 LRPT** pipeline landed on `main`. Clean-room decoders **`dmr`**, **`lora`**, and **`vor`** (added in Wave 5; edge-case hardened in Wave 6 with invalid-sync/corrupted-burst/CRC rejection, bounded finite SNR, noise/silence/non-finite input stability, and fixed-seed repeatability tests) remain **Experimental** (synthetic RF tests only; pending real RF capture / HIL validation under `B-03`).
+- **Protocol & Sentinel**: Wave 6 aligned `cq-protocol` RPC documentation (`41` typed methods) and `ThinStreamConfig::is_within_budget` upper-bound semantics (`<= 300 KB/s`), and wired per-second Thin-Stream wire budget tracking (`refresh_thin_stream_window` / `encode_frame_with_budget`) into `cq-sentinel serve`.
 - **Engine & CLI**: Multi-SDR integration tests and `cq-sentinel bench` CLI wiring landed on `main`.
 - **Benchmarks harness**: Static validator (`benchmarks/validate_harness.py`) confirms `golden_manifest.json`, `results_schema.json`, executable shell scripts, `--help`, and `--dry-run` invariants without external RF binaries. Real comparisons against `jt9`, `direwolf`, `readsb`, and `satdump` remain gated on `B-03` pinned fixtures.
 
@@ -24,7 +25,7 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 - **Gate**: 60 minutes continuous at `2.048 MSPS` on real RTL-SDR Blog V4 with **0 dropped blocks**, fully replacing legacy Python/SSH/Podman cron scripts.
 
 ### `v0.2` — Autonomous Watch, Core Decoders & Native MCP (Phase 2)
-- `cq-protocol` Bridge WS compatibility (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`, ~35 RPCs), Thin-Stream (80–300 KB/s LAN/Tailscale), and `rigctl` TCP (:4532).
+- `cq-protocol` Bridge WS compatibility (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`, `41` RPCs), Thin-Stream (80–300 KB/s LAN/Tailscale), and `rigctl` TCP (:4532).
 - SigMF v1.0.0 streaming + pre-trigger Instant Replay (15–60 s).
 - `cq-sentinel mcp` native stdio/HTTP server (12 curated RX-only tools, async `JobId`, ~4 KB response cap).
 - First wave of clean-room decoders verified against golden oracle (ADS-B, APRS, CW, FT8/FT4, POCSAG, AIS, ACARS).
