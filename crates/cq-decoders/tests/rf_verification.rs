@@ -12,18 +12,18 @@ use cq_decoders::adsb::{self, AdsbDecoder};
 use cq_decoders::ais::{self, AisDecoder};
 use cq_decoders::aprs::{self, AprsDecoder};
 use cq_decoders::cw::CwDecoder;
-use cq_decoders::dmr::{self, DmrDecoder, DmrSyncKind};
+use cq_decoders::dmr::{self, DmrDataType, DmrDecoder, DmrSyncKind};
 use cq_decoders::ft4::{self, Ft4Decoder};
 use cq_decoders::ft8::{self, Ft8Decoder};
 use cq_decoders::ft8_common::{attach_crc14, encode_ldpc_174_91, pack_std_message_77, LDPC_N};
-use cq_decoders::lora;
+use cq_decoders::lora::{self, LoraConfig, LoraDecoder};
 use cq_decoders::meteor_lrpt::{
     self, CaduFrame, MeteorLrptDecoder, MsuMrPacket, OqpskDemodConfig, OqpskDemodulator,
     PhaseAmbiguity, RsError, RsFrameStats, SimgTileAssembler, SymbolRate,
 };
 use cq_decoders::noaa_apt::{self, NoaaAptDecoder};
 use cq_decoders::pocsag::{self, PocsagDecoder, PocsagMsgType};
-use cq_decoders::vor;
+use cq_decoders::vor::{self, VorDecoder};
 use cq_decoders::{DecoderRegistry, DecoderStatus, StreamingDecoder, UtcWindowedDecoder};
 use cq_protocol::SimgFrame;
 
@@ -1443,37 +1443,122 @@ fn meteor_lrpt_oqpsk_demod_and_simg_hook() {
 }
 
 // -------------------------------------------------------------------------
-// 11. Scaffolded Decoder Primitives (DMR, LoRa, VOR)
+// 11. DMR Tier II (ETSI TS 102 361-1)
 // -------------------------------------------------------------------------
 
 #[test]
-fn scaffolded_dmr_lora_vor_primitives() {
-    // DMR Tier II sync word matcher & StreamingDecoder
-    let pat = DmrSyncKind::ALL[0].1;
-    assert_eq!(dmr::match_sync(pat, 0), Some((DmrSyncKind::BsData, 0)));
-    assert_eq!(
-        dmr::match_sync(pat ^ (1 << 5), 2),
-        Some((DmrSyncKind::BsData, 1))
+fn dmr_tier2_burst_cach_slot_bptc_crc_rs_and_noise_rejection() {
+    let spec = DecoderRegistry.get("dmr").expect("dmr").clone();
+    assert_eq!(spec.status, DecoderStatus::Experimental);
+    let mut rng = Rng::new(0xD001_0001);
+
+    // 1. BS Data CSBK burst with CACH, Color Code 7, CRC-CCITT-16 mask 0xA5A5, + noise.
+    let mut csbk_payload = [
+        0x87u8, 0x00, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0, 0,
+    ];
+    let csbk_crc = dmr::crc16_ccitt(&csbk_payload[..10]) ^ 0xA5A5;
+    csbk_payload[10..12].copy_from_slice(&csbk_crc.to_be_bytes());
+
+    let csbk_dibits = dmr::build_data_burst_dibits(
+        DmrSyncKind::BsData,
+        7,
+        DmrDataType::Csbk,
+        &csbk_payload,
+        Some((1, 0, 0b01)),
     );
     let mut disc = Vec::new();
-    for idx in (0..24).rev() {
-        let dibit = ((pat >> (idx * 2)) & 0x03) as u8;
-        let sample = match dibit {
-            0b01 => 0.8f32,
-            0b00 => 0.25,
-            0b10 => -0.25,
-            _ => -0.8,
-        };
-        disc.extend(std::iter::repeat_n(sample, 5));
+    for &d in &csbk_dibits {
+        let lvl = dmr::dibit_to_symbol(d);
+        for _ in 0..5 {
+            disc.push(lvl + rng.normal(0.06) as f32);
+        }
     }
-    let dmr_spec = DecoderRegistry.get("dmr").expect("dmr").clone();
-    assert_eq!(dmr_spec.status, DecoderStatus::Scaffolded);
-    let mut dmr_dec = DmrDecoder::new(dmr_spec);
-    let dmr_events = dmr_dec.push_audio_or_iq(&disc, 24_000);
-    assert_eq!(dmr_events.len(), 1);
-    assert_eq!(dmr_events[0].payload["sync_kind"], "bs_data");
 
-    // LoRa CSS SF7 dechirp bin estimator
+    // 2. MS Data Voice LC Header burst with Color Code 3 and RS(12,9) mask 0x969696.
+    let lc_data9 = [0x00u8, 0x00, 0x00, 0x00, 0x23, 0xF0, 0x20, 0x71, 0x23];
+    let mut lc_payload = dmr::rs12_9_encode(&lc_data9);
+    lc_payload[9] ^= 0x96;
+    lc_payload[10] ^= 0x96;
+    lc_payload[11] ^= 0x96;
+    let lc_dibits = dmr::build_data_burst_dibits(
+        DmrSyncKind::MsData,
+        3,
+        DmrDataType::VoiceLcHeader,
+        &lc_payload,
+        None,
+    );
+    // Add gap between bursts.
+    for _ in 0..40 {
+        disc.push(rng.normal(0.2) as f32);
+    }
+    for &d in &lc_dibits {
+        let lvl = dmr::dibit_to_symbol(d);
+        for _ in 0..5 {
+            disc.push(lvl + rng.normal(0.04) as f32);
+        }
+    }
+
+    // 3. Corrupted CSBK (bad CRC) must be flagged crc_valid == false and emit no parsed csbk.
+    let mut bad_csbk = csbk_payload;
+    bad_csbk[3] ^= 0xFF;
+    let bad_dibits = dmr::build_data_burst_dibits(
+        DmrSyncKind::BsData,
+        5,
+        DmrDataType::Csbk,
+        &bad_csbk,
+        Some((0, 1, 0b00)),
+    );
+    for _ in 0..40 {
+        disc.push(rng.normal(0.2) as f32);
+    }
+    for &d in &bad_dibits {
+        let lvl = dmr::dibit_to_symbol(d);
+        disc.extend(std::iter::repeat_n(lvl, 5));
+    }
+
+    let mut dec = DmrDecoder::new(spec.clone());
+    let events = dec.push_audio_or_iq(&disc, 24_000);
+    assert_eq!(events.len(), 3, "expected 3 DMR burst events");
+
+    assert_eq!(events[0].payload["sync_kind"], "bs_data");
+    assert_eq!(events[0].payload["color_code"], 7);
+    assert_eq!(events[0].payload["data_type"], "csbk");
+    assert_eq!(events[0].payload["crc_valid"], true);
+    assert_eq!(events[0].payload["cach"]["at"], 1);
+    assert_eq!(events[0].payload["cach"]["tc"], 0);
+    assert_eq!(events[0].payload["cach"]["lcss"], 1);
+    assert_eq!(events[0].payload["csbk"]["opcode"], 7);
+    assert_eq!(events[0].payload["csbk"]["lb"], true);
+    assert!(events[0].snr_db_x10.unwrap_or(0) > 100);
+
+    assert_eq!(events[1].payload["sync_kind"], "ms_data");
+    assert_eq!(events[1].payload["color_code"], 3);
+    assert_eq!(events[1].payload["data_type"], "voice_lc_header");
+    assert_eq!(events[1].payload["crc_valid"], true);
+    assert_eq!(events[1].payload["link_control"]["dst_id"], 0x0000_23F0);
+    assert_eq!(events[1].payload["link_control"]["src_id"], 0x0020_7123);
+
+    assert_eq!(events[2].payload["data_type"], "csbk");
+    assert_eq!(events[2].payload["crc_valid"], false);
+    assert!(events[2].payload.get("csbk").is_none());
+
+    // 4. Pure Gaussian noise produces zero false-positive bursts.
+    let mut noise_dec = DmrDecoder::new(spec);
+    let noise: Vec<f32> = (0..24_000 * 2).map(|_| rng.normal(0.6) as f32).collect();
+    assert_eq!(noise_dec.push_audio_or_iq(&noise, 24_000), []);
+}
+
+// -------------------------------------------------------------------------
+// 12. LoRa CSS (SF7..SF12, Gray, Deinterleave, Hamming, Whitening, CRC-16)
+// -------------------------------------------------------------------------
+
+#[test]
+fn lora_css_sf7_to_sf12_cfo_noise_and_corruption_rejection() {
+    let spec = DecoderRegistry.get("lora").expect("lora").clone();
+    assert_eq!(spec.status, DecoderStatus::Experimental);
+    let mut rng = Rng::new(0x10CA_BEEF);
+
+    // Reference dechirp bin check (SF7).
     let up = lora::generate_chirp(7, true);
     let sym_shift = 42usize;
     let shifted: Vec<(f32, f32)> = (0..up.len())
@@ -1483,21 +1568,140 @@ fn scaffolded_dmr_lora_vor_primitives() {
     assert_eq!(bin, sym_shift);
     assert!(mag > 0.9);
 
-    // VOR 30 Hz phase-difference bearing estimator
-    let fs = 3_600u32;
-    let n = 3_600usize;
+    // Full packet round-trips across SF7, SF8, SF10, SF12 with timing offset, CFO, and AWGN.
+    for &(sf, cfo_bins, sigma, sync_word, cr) in &[
+        (7u8, 0i32, 0.25f64, 0x12u8, 4u8),
+        (7u8, 3i32, 0.20f64, 0x34u8, 3u8),
+        (8u8, -2i32, 0.25f64, 0x12u8, 4u8),
+        (10u8, 0i32, 0.30f64, 0x12u8, 2u8),
+        (12u8, 0i32, 0.30f64, 0x12u8, 1u8),
+    ] {
+        let cfg = LoraConfig {
+            spreading_factor: sf,
+            bandwidth_hz: 125_000,
+            sync_word: Some(sync_word),
+            ..LoraConfig::default()
+        };
+        let n = cfg.symbol_bins();
+        let payload = b"CQ-CSS-TEST-123";
+        let mut iq = vec![0.0f32; (n / 2 + 13) * 2]; // arbitrary non-aligned lead-in
+        let mut pkt_iq = lora::encode_lora_iq(payload, cfg, cr, true, 8);
+        if cfo_bins != 0 {
+            let phase_step = 2.0 * PI * f64::from(cfo_bins) / n as f64;
+            for (k, pair) in pkt_iq.chunks_exact_mut(2).enumerate() {
+                let (s, c) = (phase_step * k as f64).sin_cos();
+                let re = f64::from(pair[0]);
+                let im = f64::from(pair[1]);
+                pair[0] = (re * c - im * s) as f32;
+                pair[1] = (re * s + im * c) as f32;
+            }
+        }
+        iq.extend(pkt_iq);
+        // Trailing silence so final block isn't clipped.
+        iq.extend(std::iter::repeat_n(0.0f32, n * 4));
+        for s in &mut iq {
+            *s += rng.normal(sigma) as f32;
+        }
+
+        let mut dec = LoraDecoder::with_config(spec.clone(), cfg);
+        let events = dec.push_audio_or_iq(&iq, 125_000);
+        assert_eq!(
+            events.len(),
+            1,
+            "expected 1 packet for SF{sf} cfo={cfo_bins}"
+        );
+        assert_eq!(events[0].payload["payload_ascii"], "CQ-CSS-TEST-123");
+        assert_eq!(events[0].payload["crc_valid"], true);
+        assert_eq!(events[0].payload["sync_word"], format!("0x{sync_word:02X}"));
+        assert_eq!(events[0].payload["cfo_bins"], cfo_bins);
+    }
+
+    // Wrong sync word must be rejected.
+    let cfg_tx = LoraConfig {
+        spreading_factor: 7,
+        bandwidth_hz: 125_000,
+        sync_word: Some(0x34),
+        ..LoraConfig::default()
+    };
+    let cfg_rx = LoraConfig {
+        sync_word: Some(0x12),
+        ..cfg_tx
+    };
+    let iq_wrong_sw = lora::encode_lora_iq(b"WRONG-SW", cfg_tx, 4, true, 8);
+    let mut dec_sw = LoraDecoder::with_config(spec.clone(), cfg_rx);
+    assert_eq!(dec_sw.push_audio_or_iq(&iq_wrong_sw, 125_000), []);
+
+    // Pure complex Gaussian noise produces zero false-positive packets.
+    let cfg_noise = LoraConfig {
+        spreading_factor: 7,
+        bandwidth_hz: 125_000,
+        sync_word: None,
+        ..LoraConfig::default()
+    };
+    let mut dec_noise = LoraDecoder::with_config(spec, cfg_noise);
+    let noise: Vec<f32> = (0..128 * 200 * 2).map(|_| rng.normal(0.5) as f32).collect();
+    assert_eq!(dec_noise.push_audio_or_iq(&noise, 125_000), []);
+}
+
+// -------------------------------------------------------------------------
+// 13. VOR (ICAO Annex 10: 30 Hz AM, 9960 Hz FM ±480 Hz, 1020 Hz Morse ID)
+// -------------------------------------------------------------------------
+
+#[test]
+fn vor_composite_bearing_awgn_morse_id_and_noise_rejection() {
+    let spec = DecoderRegistry.get("vor").expect("vor").clone();
+    assert_eq!(spec.status, DecoderStatus::Experimental);
+    let mut rng = Rng::new(0x0000_00F0_AA55);
+
+    // Pre-separated 30 Hz reference/variable phase estimator check.
+    let fs_sep = 3_600u32;
+    let n_sep = 3_600usize;
     for target_deg in [0.0f64, 90.0, 180.0, 275.0] {
-        let ref_sig: Vec<f32> = (0..n)
-            .map(|i| (2.0 * PI * 30.0 * i as f64 / f64::from(fs)).cos() as f32)
+        let ref_sig: Vec<f32> = (0..n_sep)
+            .map(|i| (2.0 * PI * 30.0 * i as f64 / f64::from(fs_sep)).cos() as f32)
             .collect();
-        let var_sig: Vec<f32> = (0..n)
+        let var_sig: Vec<f32> = (0..n_sep)
             .map(|i| {
-                // Variable 30 Hz lags reference 30 Hz by the bearing angle (ICAO Annex 10).
-                (2.0 * PI * 30.0 * i as f64 / f64::from(fs) - target_deg.to_radians()).cos() as f32
+                (2.0 * PI * 30.0 * i as f64 / f64::from(fs_sep) - target_deg.to_radians()).cos()
+                    as f32
             })
             .collect();
-        let est = vor::estimate_bearing_deg(&ref_sig, &var_sig, fs).expect("bearing");
+        let est = vor::estimate_bearing_deg(&ref_sig, &var_sig, fs_sep).expect("bearing");
         let err = ((f64::from(est) - target_deg + 540.0) % 360.0 - 180.0).abs();
         assert!(err < 1.0, "expected {target_deg}°, got {est}°");
     }
+
+    // Full composite VOR baseband across angles and AWGN.
+    let fs = 48_000u32;
+    for target_deg in [0.0f64, 67.5, 180.0, 245.3, 355.0] {
+        let mut sig = vor::synthesize_vor_composite(target_deg, None, 1.0, fs);
+        for s in &mut sig {
+            *s += rng.normal(0.05) as f32;
+        }
+        let mut dec = VorDecoder::new(spec.clone());
+        let events = dec.push_audio_or_iq(&sig, fs);
+        assert_eq!(events.len(), 1, "expected 1 VOR reading for {target_deg}°");
+        let got = events[0].payload["bearing_deg"].as_f64().expect("bearing");
+        let err = ((got - target_deg + 540.0) % 360.0 - 180.0).abs();
+        assert!(err < 1.5, "target {target_deg}°, got {got}° (err {err}°)");
+        assert!(events[0].snr_db_x10.unwrap_or(0) > 60);
+    }
+
+    // 4-second composite with 1020 Hz Morse station ID "SFO".
+    let sig_id = vor::synthesize_vor_composite(142.0, Some("SFO"), 4.0, fs);
+    let mut dec_id = VorDecoder::with_window_sec(spec.clone(), 4.0);
+    let ev_id = dec_id.push_audio_or_iq(&sig_id, fs);
+    assert_eq!(ev_id.len(), 1);
+    assert_eq!(ev_id[0].payload["station_id"], "SFO");
+
+    // Reject pure noise and unmodulated 30 Hz tone (missing 9960 Hz FM subcarrier).
+    let noise: Vec<f32> = (0..fs * 2).map(|_| rng.normal(0.5) as f32).collect();
+    let mut dec_noise = VorDecoder::new(spec.clone());
+    assert_eq!(dec_noise.push_audio_or_iq(&noise, fs), []);
+
+    let only_30hz: Vec<f32> = (0..fs)
+        .map(|i| 1.0 + 0.3 * (2.0 * PI * 30.0 * f64::from(i) / f64::from(fs)).cos() as f32)
+        .collect();
+    let mut dec_tone = VorDecoder::new(spec);
+    assert_eq!(dec_tone.push_audio_or_iq(&only_30hz, fs), []);
 }

@@ -2,16 +2,13 @@
 //!
 //! Status notes (zero-hype verification tracking):
 //! - **Synthetic golden fixture verified (`DecoderStatus::Experimental`)**:
-//!   `adsb`, `ais`, `aprs`, `acars`, `cw`, `pocsag`, `ft8`, `ft4`, `noaa-apt`,
-//!   `meteor-lrpt`.
+//!   `adsb`, `ais`, `aprs`, `acars`, `cw`, `dmr`, `lora`, `pocsag`, `vor`, `ft8`, `ft4`,
+//!   `noaa-apt`, `meteor-lrpt`.
 //!   These are verified against deterministic synthesized RF oracle fixtures in
 //!   `tests/rf_verification.rs`. Real external captures (WA8LMF TNC Test CD, WSJT-X `jt9`
-//!   files, `readsb` IQ recordings, `SatDump` passes, and HIL soak tests) are **pending**;
-//!   decoders remain `Experimental` until external reference parity is run (`B-03`).
-//! - **Scaffolded (`DecoderStatus::Scaffolded`)**:
-//!   `dmr`, `lora`, `vor`.
-//!   Clean-room modules are wired into [`DecoderRegistry`] with verified sync/DSP
-//!   primitives, while full protocol decoding and golden RF verification remain pending.
+//!   files, `readsb` IQ recordings, `SatDump` passes, DMR/LoRa/VOR OTA captures, and HIL soak
+//!   tests) are **pending**; decoders remain `Experimental` until external reference parity
+//!   is run (`B-03`).
 
 pub mod acars;
 pub mod adsb;
@@ -156,7 +153,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 438_800_000,
         default_freq_r2_hz: 444_000_000,
         bandwidth_hz: 12_500,
-        status: DecoderStatus::Scaffolded,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "ft8",
@@ -183,7 +180,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 868_100_000,
         default_freq_r2_hz: 906_875_000,
         bandwidth_hz: 125_000,
-        status: DecoderStatus::Scaffolded,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "pocsag",
@@ -201,7 +198,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 112_000_000,
         default_freq_r2_hz: 112_000_000,
         bandwidth_hz: 25_000,
-        status: DecoderStatus::Scaffolded,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "noaa-apt",
@@ -303,18 +300,16 @@ mod tests {
             "aprs",
             "acars",
             "cw",
+            "dmr",
+            "lora",
             "pocsag",
+            "vor",
             "noaa-apt",
             "meteor-lrpt",
         ] {
             let dec = reg.create_streaming(id).expect("streaming factory");
             assert_eq!(dec.spec().id, id);
             assert_eq!(dec.spec().status, DecoderStatus::Experimental);
-        }
-        for id in ["dmr", "lora", "vor"] {
-            let dec = reg.create_streaming(id).expect("scaffolded factory");
-            assert_eq!(dec.spec().id, id);
-            assert_eq!(dec.spec().status, DecoderStatus::Scaffolded);
         }
         for id in ["ft8", "ft4"] {
             let dec = reg.create_utc_windowed(id).expect("utc windowed factory");
