@@ -410,3 +410,503 @@ fn serve_ws_handshake_frames_and_rigctl_tcp_round_trip() {
 
     let _ = std::fs::remove_file(&session_file);
 }
+
+fn write_wav_pcm16_mono(path: &std::path::Path, sample_rate_hz: u32, samples: &[f32]) {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate_hz.to_le_bytes());
+    out.extend_from_slice(&(sample_rate_hz * 2).to_le_bytes()); // byte rate
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        let q = (s.clamp(-1.0, 1.0) * 32_767.0).round() as i16;
+        out.extend_from_slice(&q.to_le_bytes());
+    }
+    std::fs::write(path, out).expect("write wav pcm16");
+}
+
+fn write_wav_f32_mono(path: &std::path::Path, sample_rate_hz: u32, samples: &[f32]) {
+    let data_bytes = (samples.len() * 4) as u32;
+    let riff_size = 36 + data_bytes;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate_hz.to_le_bytes());
+    out.extend_from_slice(&(sample_rate_hz * 4).to_le_bytes()); // byte rate
+    out.extend_from_slice(&4u16.to_le_bytes()); // block align
+    out.extend_from_slice(&32u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(path, out).expect("write wav f32");
+}
+
+fn synth_aprs_wav_48k() -> Vec<f32> {
+    use cq_decoders::aprs;
+    use std::f64::consts::PI;
+
+    let encode_call = |out: &mut Vec<u8>, call: &str, ssid: u8, last: bool| {
+        let bytes = call.as_bytes();
+        for i in 0..6 {
+            let ch = if i < bytes.len() { bytes[i] } else { b' ' };
+            out.push(ch << 1);
+        }
+        out.push(0x60 | ((ssid & 0x0F) << 1) | u8::from(last));
+    };
+
+    let mut frame = Vec::new();
+    encode_call(&mut frame, "APRS", 0, false);
+    encode_call(&mut frame, "EA4URE", 9, false);
+    encode_call(&mut frame, "WIDE1", 1, true);
+    frame.push(0x03);
+    frame.push(0xF0);
+    frame.extend_from_slice(b"!4025.00N/00342.20W>CQ RF");
+    let fcs = aprs::crc16_ccitt_ax25(&frame);
+    frame.push((fcs & 0xFF) as u8);
+    frame.push((fcs >> 8) as u8);
+
+    let mut bits = Vec::new();
+    let push_flag = |b: &mut Vec<u8>| {
+        for k in 0..8 {
+            b.push((0x7E >> k) & 1);
+        }
+    };
+    for _ in 0..20 {
+        push_flag(&mut bits);
+    }
+    let mut ones = 0u8;
+    for &byte in &frame {
+        for k in 0..8 {
+            let bit = (byte >> k) & 1;
+            bits.push(bit);
+            if bit != 0 {
+                ones += 1;
+                if ones == 5 {
+                    bits.push(0);
+                    ones = 0;
+                }
+            } else {
+                ones = 0;
+            }
+        }
+    }
+    for _ in 0..4 {
+        push_flag(&mut bits);
+    }
+
+    let mut audio = Vec::with_capacity(bits.len() * 40);
+    let mut level = false;
+    let mut phase = 0.0_f64;
+    for bit in bits {
+        if bit == 0 {
+            level = !level;
+        }
+        let freq = if level { 1200.0 } else { 2200.0 };
+        for _ in 0..40 {
+            phase += 2.0 * PI * freq / 48_000.0;
+            if phase > 2.0 * PI {
+                phase -= 2.0 * PI;
+            }
+            audio.push(0.65 * phase.sin() as f32);
+        }
+    }
+    audio
+}
+
+fn synth_adsb_callsign_iq_2048k() -> Vec<(f32, f32)> {
+    use cq_decoders::adsb;
+
+    let map_char = |c: u8| -> u8 {
+        match c {
+            b'A'..=b'Z' => c - b'A' + 1,
+            b'0'..=b'9' => c - b'0' + 48,
+            _ => 32,
+        }
+    };
+    let icao = 0x34_51C8u32;
+    let bytes = b"IBE3412 ";
+    let mut c = [32u8; 8];
+    for (i, slot) in c.iter_mut().enumerate() {
+        *slot = map_char(bytes[i]);
+    }
+    let me = [
+        4 << 3,
+        (c[0] << 2) | (c[1] >> 4),
+        ((c[1] & 0x0F) << 4) | (c[2] >> 2),
+        ((c[2] & 0x03) << 6) | c[3],
+        (c[4] << 2) | (c[5] >> 4),
+        ((c[5] & 0x0F) << 4) | (c[6] >> 2),
+        ((c[6] & 0x03) << 6) | c[7],
+    ];
+    let mut msg = [0u8; 14];
+    msg[0] = (17 << 3) | 5;
+    msg[1] = ((icao >> 16) & 0xFF) as u8;
+    msg[2] = ((icao >> 8) & 0xFF) as u8;
+    msg[3] = (icao & 0xFF) as u8;
+    msg[4..11].copy_from_slice(&me);
+    let crc = adsb::compute_mode_s_crc24(&msg[..11]);
+    msg[11] = ((crc >> 16) & 0xFF) as u8;
+    msg[12] = ((crc >> 8) & 0xFF) as u8;
+    msg[13] = (crc & 0xFF) as u8;
+
+    let sample_period_us = 1_000_000.0 / 2_048_000.0;
+    let start_us = 16.17;
+    let total_bits = msg.len() * 8;
+    let out_samples = 600usize;
+    let trap = |rel: f64, a: f64, b: f64| -> f32 {
+        if rel <= a - 0.04 || rel >= b + 0.04 {
+            0.0
+        } else if rel < a + 0.04 {
+            ((rel - (a - 0.04)) / 0.08) as f32
+        } else if rel > b - 0.04 {
+            (((b + 0.04) - rel) / 0.08) as f32
+        } else {
+            1.0
+        }
+    };
+
+    let mut iq = Vec::with_capacity(out_samples);
+    for n in 0..out_samples {
+        let rel = n as f64 * sample_period_us - start_us;
+        let mut v = 0.0f32;
+        if (-0.1..=8.1).contains(&rel) {
+            v = v
+                .max(trap(rel, 0.0, 0.5))
+                .max(trap(rel, 1.0, 1.5))
+                .max(trap(rel, 3.5, 4.0))
+                .max(trap(rel, 4.5, 5.0));
+        } else if rel > 8.0 && rel <= (8.0 + total_bits as f64 + 0.1) {
+            let k = (rel - 8.0).floor().clamp(0.0, (total_bits - 1) as f64) as usize;
+            let lo = k.saturating_sub(1);
+            let hi = (k + 1).min(total_bits - 1);
+            for kk in lo..=hi {
+                let bit = (msg[kk >> 3] >> (7 - (kk & 7))) & 1;
+                let p0 = 8.0 + kk as f64 + if bit != 0 { 0.0 } else { 0.5 };
+                v = v.max(trap(rel, p0, p0 + 0.5));
+            }
+        }
+        iq.push((0.75 * v, 0.0));
+    }
+    iq
+}
+
+#[test]
+fn decode_help_exposes_benchmark_harness_flags() {
+    let output = Command::new(bin_path())
+        .args(["decode", "--help"])
+        .output()
+        .expect("decode --help");
+    assert!(output.status.success());
+    let help = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for flag in [
+        "--decoder",
+        "--input",
+        "--sample-rate",
+        "--device",
+        "--json",
+    ] {
+        assert!(help.contains(flag), "missing {flag} in help: {help}");
+    }
+}
+
+#[test]
+fn decode_cli_ft8_wav_pcm16_and_f32_json() {
+    let silence = vec![0.0_f32; 12_000];
+    let pcm_wav = temp_path("ft8-s16.wav");
+    let float_wav = temp_path("ft8-f32.wav");
+    write_wav_pcm16_mono(&pcm_wav, 12_000, &silence);
+    write_wav_f32_mono(&float_wav, 12_000, &silence);
+
+    for (path, expected_fmt) in [(&pcm_wav, "wav_s16le"), (&float_wav, "wav_f32le")] {
+        let out = Command::new(bin_path())
+            .args([
+                "decode",
+                "--decoder",
+                "ft8",
+                "--input",
+                path.to_str().expect("utf8"),
+                "--json",
+            ])
+            .output()
+            .expect("decode ft8");
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: Value = serde_json::from_slice(&out.stdout).expect("valid ft8 json");
+        assert_eq!(v["decoder"], "ft8");
+        assert_eq!(v["sampleRateHz"], 12_000);
+        assert_eq!(v["samplesProcessed"], 12_000);
+        assert_eq!(v["inputFormat"], expected_fmt);
+        assert_eq!(v["decoded_count"], 0);
+        assert!(v.get("min_snr_db").is_some());
+    }
+
+    let _ = std::fs::remove_file(&pcm_wav);
+    let _ = std::fs::remove_file(&float_wav);
+}
+
+#[test]
+fn decode_cli_aprs_wav_decodes_real_packet_and_metrics() {
+    let wav = temp_path("aprs.wav");
+    let audio = synth_aprs_wav_48k();
+    write_wav_pcm16_mono(&wav, 48_000, &audio);
+
+    let out = Command::new(bin_path())
+        .args([
+            "decode",
+            "--decoder",
+            "aprs",
+            "--input",
+            wav.to_str().expect("utf8"),
+            "--sample-rate",
+            "48000",
+            "--json",
+        ])
+        .output()
+        .expect("decode aprs");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).expect("valid aprs json");
+    assert_eq!(v["decoder"], "aprs");
+    assert_eq!(v["decoded_count"], 1);
+    assert_eq!(v["unique_callsigns"], 1);
+    assert_eq!(v["events"][0]["payload"]["source"], "EA4URE-9");
+
+    let _ = std::fs::remove_file(&wav);
+}
+
+fn write_adsb_fixtures(iq: &[(f32, f32)]) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let cu8_path = temp_path("adsb.cu8");
+    let mut cu8_bytes = Vec::with_capacity(iq.len() * 2);
+    for &(re, im) in iq {
+        cu8_bytes.push((re.clamp(-1.0, 1.0) * 127.5 + 127.5).round() as u8);
+        cu8_bytes.push((im.clamp(-1.0, 1.0) * 127.5 + 127.5).round() as u8);
+    }
+    std::fs::write(&cu8_path, &cu8_bytes).expect("write cu8");
+
+    let cf32_path = temp_path("adsb.cf32");
+    let mut cf32_bytes = Vec::with_capacity(iq.len() * 8);
+    for &(re, im) in iq {
+        cf32_bytes.extend_from_slice(&re.to_le_bytes());
+        cf32_bytes.extend_from_slice(&im.to_le_bytes());
+    }
+    std::fs::write(&cf32_path, &cf32_bytes).expect("write cf32");
+
+    let stem = temp_path("adsb-sigmf");
+    let meta_path = stem.with_extension("sigmf-meta");
+    let data_path = stem.with_extension("sigmf-data");
+    std::fs::write(&data_path, &cf32_bytes).expect("write sigmf-data");
+    let meta = json!({
+        "global": {
+            "core:datatype": "cf32_le",
+            "core:sample_rate": 2_048_000,
+            "core:version": "1.0.0"
+        },
+        "captures": [
+            {
+                "core:sample_start": 0,
+                "core:frequency": 1_090_000_000
+            }
+        ],
+        "annotations": []
+    });
+    std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap())
+        .expect("write sigmf-meta");
+    (cu8_path, cf32_path, meta_path, data_path)
+}
+
+#[test]
+fn decode_cli_adsb_cu8_cf32_and_sigmf_decode_real_frame() {
+    let iq = synth_adsb_callsign_iq_2048k();
+    let (cu8_path, cf32_path, meta_path, data_path) = write_adsb_fixtures(&iq);
+
+    for (path, extra) in [
+        (&cu8_path, vec!["--sample-rate", "2048000"]),
+        (&cf32_path, vec!["--sample-rate", "2048000"]),
+        (&meta_path, vec![]),
+    ] {
+        let mut args = vec![
+            "decode",
+            "--decoder",
+            "adsb",
+            "--input",
+            path.to_str().expect("utf8"),
+            "--json",
+        ];
+        args.extend(extra);
+        let out = Command::new(bin_path())
+            .args(&args)
+            .output()
+            .expect("decode adsb");
+        assert!(
+            out.status.success(),
+            "failed for {}: stderr={}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: Value = serde_json::from_slice(&out.stdout).expect("valid adsb json");
+        assert_eq!(v["decoder"], "adsb");
+        assert_eq!(v["decoded_count"], 1, "payload={v}");
+        assert_eq!(v["unique_icao"], 1);
+        assert!(v["valid_crc_frames_per_min"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(v["single_bit_fixed_frames"].is_null());
+        assert_eq!(v["cpr_positions_resolved"], 0);
+        assert_eq!(v["df11_df4_df5_count"], 0);
+        assert_eq!(v["events"][0]["payload"]["callsign"], "IBE3412");
+    }
+
+    // Also verify `--device sigmf://...` works on `spectrum`.
+    let spec_out = Command::new(bin_path())
+        .args([
+            "spectrum",
+            "--fft-size",
+            "256",
+            "--device",
+            &format!("sigmf://{}", meta_path.to_str().expect("utf8")),
+            "--json",
+        ])
+        .output()
+        .expect("spectrum sigmf device");
+    assert!(
+        spec_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&spec_out.stderr)
+    );
+    let spec_json: Value = serde_json::from_slice(&spec_out.stdout).expect("spectrum sigmf json");
+    assert!(spec_json["device"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("sigmf:"));
+
+    // Reject mono WAV for ADS-B.
+    let wav = temp_path("bad-adsb.wav");
+    write_wav_pcm16_mono(&wav, 12_000, &[0.0_f32; 128]);
+    let bad = Command::new(bin_path())
+        .args([
+            "decode",
+            "--decoder",
+            "adsb",
+            "--input",
+            wav.to_str().expect("utf8"),
+            "--json",
+        ])
+        .output()
+        .expect("decode adsb wav");
+    assert!(!bad.status.success());
+    let err_json: Value = serde_json::from_slice(&bad.stdout).expect("err json");
+    assert!(err_json["error"].as_str().is_some());
+
+    let _ = std::fs::remove_file(&cu8_path);
+    let _ = std::fs::remove_file(&cf32_path);
+    let _ = std::fs::remove_file(&meta_path);
+    let _ = std::fs::remove_file(&data_path);
+    let _ = std::fs::remove_file(&wav);
+}
+
+#[test]
+fn device_flag_supports_sim_and_rejects_bad_uris_or_conflicts() {
+    for sub_args in [
+        vec!["spectrum", "--fft-size", "256", "--device", "sim", "--json"],
+        vec!["tune", "--duration", "0.05", "--device", "sim", "--json"],
+        vec![
+            "scan",
+            "--start",
+            "144000000",
+            "--end",
+            "146000000",
+            "--device",
+            "sim",
+            "--json",
+        ],
+        vec![
+            "decode",
+            "--decoder",
+            "aprs",
+            "--duration-ms",
+            "200",
+            "--device",
+            "sim",
+            "--json",
+        ],
+    ] {
+        let out = Command::new(bin_path())
+            .args(&sub_args)
+            .output()
+            .expect("run sim device subcommand");
+        assert!(
+            out.status.success(),
+            "args={sub_args:?} stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    for bad_uri in [
+        "usb://0",
+        "rtl_tcp://",
+        "pluto://pluto.local:0",
+        "spyserver://[::1",
+        "sigmf://",
+    ] {
+        let out = Command::new(bin_path())
+            .args(["spectrum", "--device", bad_uri, "--json"])
+            .output()
+            .expect("run bad device uri");
+        assert!(!out.status.success(), "expected failure for {bad_uri}");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("error json");
+        assert!(v["error"].as_str().is_some(), "missing error for {bad_uri}");
+    }
+
+    let conflict_dev_sigmf = Command::new(bin_path())
+        .args([
+            "spectrum",
+            "--device",
+            "sim",
+            "--sigmf",
+            "/tmp/x.sigmf-meta",
+            "--json",
+        ])
+        .output()
+        .expect("run conflict");
+    assert!(!conflict_dev_sigmf.status.success());
+
+    let conflict_input_dev = Command::new(bin_path())
+        .args([
+            "decode",
+            "--decoder",
+            "aprs",
+            "--input",
+            "/tmp/x.wav",
+            "--device",
+            "sim",
+            "--json",
+        ])
+        .output()
+        .expect("run input+device conflict");
+    assert!(!conflict_input_dev.status.success());
+}
