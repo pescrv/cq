@@ -1,0 +1,304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cqradio.dev/schemas/benchmarks/results_schema.json",
+  "title": "CQ Reference Benchmark Comparison Result",
+  "description": "Schema for reproducible reference-tool comparison runs under benchmarks/. Enforces strict separation between measured runs (measured: true) and dry_run/skipped/error runs (measured: false) so unmeasured outputs can never be mistaken for real RF benchmark measurements.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "protocol",
+    "status",
+    "measured",
+    "dry_run",
+    "skip_reason",
+    "timestamp_utc",
+    "git_commit",
+    "git_dirty",
+    "environment",
+    "fixture",
+    "reference",
+    "cq",
+    "metrics",
+    "gate",
+    "planned_commands"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Version of this result payload schema."
+    },
+    "protocol": {
+      "type": "string",
+      "enum": ["ft8", "ft4", "aprs", "adsb", "noaa_apt", "meteor_lrpt"],
+      "description": "Decoder protocol under comparison."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["measured", "skipped", "dry_run", "error"],
+      "description": "Execution outcome. Only 'measured' represents an actual side-by-side comparison run."
+    },
+    "measured": {
+      "type": "boolean",
+      "description": "True only when both reference tool and CQ decoder executed against the pinned fixture and produced real outputs."
+    },
+    "dry_run": {
+      "type": "boolean",
+      "description": "True when invoked with --dry-run (no decoders executed)."
+    },
+    "skip_reason": {
+      "type": ["string", "null"],
+      "description": "Human-readable explanation when status is 'skipped' or 'error'."
+    },
+    "timestamp_utc": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO-8601 UTC timestamp when the harness executed."
+    },
+    "git_commit": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{7,40}$",
+      "description": "HEAD git commit SHA of the repository."
+    },
+    "git_dirty": {
+      "type": "boolean",
+      "description": "True if the working tree had uncommitted changes."
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "kernel", "arch", "cpu_model", "cpu_cores", "memory_mb"],
+      "properties": {
+        "os": { "type": "string" },
+        "kernel": { "type": "string" },
+        "arch": { "type": "string" },
+        "cpu_model": { "type": ["string", "null"] },
+        "cpu_cores": { "type": ["integer", "null"], "minimum": 1 },
+        "memory_mb": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifest_id",
+        "path",
+        "exists",
+        "size_bytes",
+        "sha256",
+        "manifest_sha256",
+        "sha256_verified",
+        "sample_rate_hz",
+        "format"
+      ],
+      "properties": {
+        "manifest_id": { "type": ["string", "null"] },
+        "path": { "type": "string" },
+        "exists": { "type": "boolean" },
+        "size_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "sha256": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "manifest_sha256": { "type": ["string", "null"] },
+        "sha256_verified": { "type": "boolean" },
+        "sample_rate_hz": { "type": ["integer", "null"], "minimum": 1 },
+        "format": { "type": ["string", "null"] },
+        "duration_s": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "reference": {
+      "$ref": "#/$defs/tool_run"
+    },
+    "cq": {
+      "$ref": "#/$defs/cq_tool_run"
+    },
+    "metrics": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/metrics_payload" }
+      ]
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "passed"],
+      "properties": {
+        "description": { "type": "string" },
+        "passed": { "type": ["boolean", "null"] }
+      }
+    },
+    "planned_commands": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Exact CLI commands planned or executed for reproducibility."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "measured" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "measured": { "const": true },
+          "dry_run": { "const": false },
+          "skip_reason": { "type": "null" },
+          "fixture": {
+            "properties": {
+              "exists": { "const": true },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }
+          },
+          "reference": {
+            "properties": {
+              "available": { "const": true },
+              "exit_code": { "const": 0 }
+            }
+          },
+          "cq": {
+            "properties": {
+              "available": { "const": true },
+              "cli_ready": { "const": true },
+              "exit_code": { "const": 0 }
+            }
+          },
+          "metrics": { "type": "object" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": { "enum": ["dry_run", "skipped", "error"] }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "measured": { "const": false },
+          "gate": {
+            "properties": {
+              "passed": { "type": "null" }
+            }
+          },
+          "metrics": {
+            "anyOf": [
+              { "type": "null" },
+              {
+                "type": "object",
+                "properties": {
+                  "decoded_count": { "type": "null" },
+                  "delta_count": { "type": "null" },
+                  "snr_delta_db": { "type": "null" }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "dry_run" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "dry_run": { "const": true },
+          "metrics": { "type": "null" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "tool_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "binary_path",
+        "version",
+        "available",
+        "command",
+        "exit_code",
+        "elapsed_ms"
+      ],
+      "properties": {
+        "tool": { "type": "string" },
+        "binary_path": { "type": ["string", "null"] },
+        "version": { "type": ["string", "null"] },
+        "available": { "type": "boolean" },
+        "command": { "type": "string" },
+        "exit_code": { "type": ["integer", "null"] },
+        "elapsed_ms": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "cq_tool_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "binary_path",
+        "version",
+        "available",
+        "cli_ready",
+        "command",
+        "exit_code",
+        "elapsed_ms"
+      ],
+      "properties": {
+        "tool": { "type": "string" },
+        "binary_path": { "type": ["string", "null"] },
+        "version": { "type": ["string", "null"] },
+        "available": { "type": "boolean" },
+        "cli_ready": { "type": "boolean" },
+        "command": { "type": "string" },
+        "exit_code": { "type": ["integer", "null"] },
+        "elapsed_ms": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "snr_point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snr_db", "cq_decoded", "reference_decoded"],
+      "properties": {
+        "snr_db": { "type": "number" },
+        "cq_decoded": { "type": ["integer", "null"], "minimum": 0 },
+        "reference_decoded": { "type": ["integer", "null"], "minimum": 0 },
+        "cq_false_positives": { "type": ["integer", "null"], "minimum": 0 },
+        "reference_false_positives": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "metrics_payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decoded_count": { "type": ["integer", "null"], "minimum": 0 },
+        "reference_decoded_count": { "type": ["integer", "null"], "minimum": 0 },
+        "delta_count": { "type": ["integer", "null"] },
+        "false_positive_count": { "type": ["integer", "null"], "minimum": 0 },
+        "unique_callsigns": { "type": ["integer", "null"], "minimum": 0 },
+        "reference_unique_callsigns": { "type": ["integer", "null"], "minimum": 0 },
+        "unique_icao": { "type": ["integer", "null"], "minimum": 0 },
+        "reference_unique_icao": { "type": ["integer", "null"], "minimum": 0 },
+        "valid_crc_frames_per_min": { "type": ["number", "null"], "minimum": 0 },
+        "reference_valid_crc_frames_per_min": { "type": ["number", "null"], "minimum": 0 },
+        "single_bit_fixed_frames": { "type": ["integer", "null"], "minimum": 0 },
+        "reference_single_bit_fixed_frames": { "type": ["integer", "null"], "minimum": 0 },
+        "cpr_positions_resolved": { "type": ["integer", "null"], "minimum": 0 },
+        "df11_df4_df5_count": { "type": ["integer", "null"], "minimum": 0 },
+        "min_snr_db": { "type": ["number", "null"] },
+        "reference_min_snr_db": { "type": ["number", "null"] },
+        "snr_delta_db": { "type": ["number", "null"] },
+        "snr_sweep": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/snr_point" }
+        },
+        "notes": { "type": ["string", "null"] }
+      }
+    }
+  }
+}
