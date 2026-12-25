@@ -1,8 +1,10 @@
 //! `TxPipeline` heartbeat supervisor wired directly to `cq_hw::TxSafetyInterlock`
 //! (`ItuR1Es` / regional allocation enforcement, Time-Out Timer, and 500 ms dead-man's switch).
 
+use cq_dsp::{AmModulator, CwModulator, FmModulator, SsbModulator};
 use cq_hw::{HwError, TxSafetyInterlock};
 use cq_protocol::{ItuRegion, LeasePriority};
+use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -148,10 +150,105 @@ impl TxPipeline {
         self.last_heartbeat_ms = None;
         self.state = TxPipelineState::Disarmed;
     }
+
+    /// Guard helper for loopback-only waveform generation.
+    ///
+    /// Strictly enforces that the pipeline is actively transmitting, within legal
+    /// ITU regional allocations, within TOT, and holding a fresh 500 ms heartbeat.
+    fn require_active_loopback(&mut self, now_ms: u64) -> Result<(), TxPipelineError> {
+        let freq_hz = match self.state {
+            TxPipelineState::Transmitting { freq_hz } => freq_hz,
+            TxPipelineState::Disarmed | TxPipelineState::Aborted => {
+                return Err(TxPipelineError::NotArmed);
+            }
+            TxPipelineState::Armed { .. } => {
+                return Err(TxPipelineError::NotTransmitting);
+            }
+        };
+        self.interlock.validate_tx_frequency(freq_hz)?;
+        self.check_limits(now_ms)?;
+        Ok(())
+    }
+
+    /// Generate loopback-only CW Morse IQ samples into `out` after enforcing TX safety.
+    pub fn generate_cw_loopback(
+        &mut self,
+        now_ms: u64,
+        modulator: &mut CwModulator,
+        text: &str,
+        out: &mut [Complex32],
+    ) -> Result<usize, TxPipelineError> {
+        if let Err(err) = self.require_active_loopback(now_ms) {
+            out.fill(Complex32::new(0.0, 0.0));
+            return Err(err);
+        }
+        Ok(modulator.encode_morse_text(text, out))
+    }
+
+    /// Generate loopback-only CW key-gate IQ samples into `out` after enforcing TX safety.
+    pub fn generate_cw_key_loopback(
+        &mut self,
+        now_ms: u64,
+        modulator: &mut CwModulator,
+        key_down: bool,
+        out: &mut [Complex32],
+    ) -> Result<usize, TxPipelineError> {
+        if let Err(err) = self.require_active_loopback(now_ms) {
+            out.fill(Complex32::new(0.0, 0.0));
+            return Err(err);
+        }
+        Ok(modulator.process_key(key_down, out))
+    }
+
+    /// Generate loopback-only FM (NFM/WFM) IQ samples into `out` after enforcing TX safety.
+    pub fn generate_fm_loopback(
+        &mut self,
+        now_ms: u64,
+        modulator: &mut FmModulator,
+        audio: &[f32],
+        out: &mut [Complex32],
+    ) -> Result<usize, TxPipelineError> {
+        if let Err(err) = self.require_active_loopback(now_ms) {
+            out.fill(Complex32::new(0.0, 0.0));
+            return Err(err);
+        }
+        Ok(modulator.process(audio, out))
+    }
+
+    /// Generate loopback-only AM IQ samples into `out` after enforcing TX safety.
+    pub fn generate_am_loopback(
+        &mut self,
+        now_ms: u64,
+        modulator: &mut AmModulator,
+        audio: &[f32],
+        out: &mut [Complex32],
+    ) -> Result<usize, TxPipelineError> {
+        if let Err(err) = self.require_active_loopback(now_ms) {
+            out.fill(Complex32::new(0.0, 0.0));
+            return Err(err);
+        }
+        Ok(modulator.process(audio, out))
+    }
+
+    /// Generate loopback-only SSB (USB/LSB) IQ samples into `out` after enforcing TX safety.
+    pub fn generate_ssb_loopback(
+        &mut self,
+        now_ms: u64,
+        modulator: &mut SsbModulator,
+        audio: &[f32],
+        out: &mut [Complex32],
+    ) -> Result<usize, TxPipelineError> {
+        if let Err(err) = self.require_active_loopback(now_ms) {
+            out.fill(Complex32::new(0.0, 0.0));
+            return Err(err);
+        }
+        Ok(modulator.process(audio, out))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use cq_dsp::Sideband;
     use cq_protocol::{DeviceInfo, DeviceRole};
 
     use super::*;
@@ -231,5 +328,101 @@ mod tests {
             Err(TxPipelineError::Safety(HwError::TxTimeoutExceeded { .. }))
         ));
         assert_eq!(tx2.state(), TxPipelineState::Aborted);
+    }
+
+    #[test]
+    fn loopback_waveforms_succeed_when_armed_with_fresh_heartbeat() {
+        let sr = 12_000.0_f32;
+        let audio: Vec<f32> = (0..256)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 1_000.0 * (i as f32) / sr).sin())
+            .collect();
+        let mut out = vec![Complex32::new(0.0, 0.0); 256];
+
+        let mut tx = TxPipeline::new(ItuRegion::ItuR1Es);
+        tx.arm(145_775_000).expect("arm legal 2m freq");
+        tx.start_tx(1_000, None).expect("start tx");
+
+        let mut cw = CwModulator::standard(sr, 20.0);
+        let cw_written = tx
+            .generate_cw_key_loopback(1_100, &mut cw, true, &mut out)
+            .expect("cw key loopback");
+        assert_eq!(cw_written, 256);
+        assert!(out.iter().any(|s| s.norm() > 0.1));
+
+        let mut morse_out = vec![Complex32::new(0.0, 0.0); cw.morse_sample_len("CQ")];
+        cw.reset();
+        let morse_written = tx
+            .generate_cw_loopback(1_200, &mut cw, "CQ", &mut morse_out)
+            .expect("cw morse loopback");
+        assert_eq!(morse_written, morse_out.len());
+        assert!(morse_out.iter().any(|s| s.norm() > 0.9));
+
+        let mut fm = FmModulator::nfm(sr);
+        let fm_written = tx
+            .generate_fm_loopback(1_300, &mut fm, &audio, &mut out)
+            .expect("fm loopback");
+        assert_eq!(fm_written, 256);
+        assert!(out.iter().all(|s| s.norm() <= 1.0 + 1.0e-5));
+
+        let mut am = AmModulator::standard(sr);
+        let am_written = tx
+            .generate_am_loopback(1_400, &mut am, &audio, &mut out)
+            .expect("am loopback");
+        assert_eq!(am_written, 256);
+        assert!(out.iter().all(|s| s.norm() <= 1.0 + 1.0e-5));
+
+        let mut ssb = SsbModulator::new(Sideband::Usb);
+        let ssb_written = tx
+            .generate_ssb_loopback(1_450, &mut ssb, &audio, &mut out)
+            .expect("ssb loopback");
+        assert_eq!(ssb_written, 256);
+        assert!(out.iter().any(|s| s.norm() > 0.05));
+    }
+
+    #[test]
+    fn loopback_waveforms_reject_disarmed_armed_only_expired_and_out_of_band() {
+        let mut out = vec![Complex32::new(1.0, 1.0); 64];
+        let audio = vec![0.25_f32; 64];
+        let mut fm = FmModulator::nfm(12_000.0);
+        let mut cw = CwModulator::standard(12_000.0, 20.0);
+        let mut am = AmModulator::standard(12_000.0);
+        let mut ssb = SsbModulator::new(Sideband::Lsb);
+
+        // Disarmed rejects and clears output buffer.
+        let mut tx = TxPipeline::new(ItuRegion::ItuR1Es);
+        assert_eq!(
+            tx.generate_fm_loopback(0, &mut fm, &audio, &mut out),
+            Err(TxPipelineError::NotArmed)
+        );
+        assert!(out.iter().all(|s| *s == Complex32::new(0.0, 0.0)));
+
+        // Out-of-band arm fails (ItuR1Es rejects 147 MHz).
+        assert!(matches!(
+            tx.arm(147_000_000),
+            Err(TxPipelineError::Safety(HwError::TxOutOfBand { .. }))
+        ));
+
+        // Armed but not yet keyed rejects with NotTransmitting.
+        tx.arm(145_775_000).expect("arm");
+        assert_eq!(
+            tx.generate_am_loopback(100, &mut am, &audio, &mut out),
+            Err(TxPipelineError::NotTransmitting)
+        );
+
+        // Expired dead-man's switch (> 500 ms since last heartbeat) aborts and zeroes output.
+        tx.start_tx(1_000, None).expect("start tx");
+        out.fill(Complex32::new(0.5, 0.5));
+        assert!(matches!(
+            tx.generate_ssb_loopback(1_501, &mut ssb, &audio, &mut out),
+            Err(TxPipelineError::Safety(HwError::DeadmanExpired { .. }))
+        ));
+        assert_eq!(tx.state(), TxPipelineState::Aborted);
+        assert!(out.iter().all(|s| *s == Complex32::new(0.0, 0.0)));
+
+        // Subsequent loopback call while aborted is rejected.
+        assert_eq!(
+            tx.generate_cw_key_loopback(1_510, &mut cw, true, &mut out),
+            Err(TxPipelineError::NotArmed)
+        );
     }
 }
