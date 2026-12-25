@@ -1,0 +1,254 @@
+# CQ Bandplan: Spain (EA) — CNAF / IARU Region 1
+# Regulatory basis: Cuadro Nacional de Atribución de Frecuencias (CNAF) & IARU Region 1 Bandplan
+# Maintainer note: Verify repeater CTCSS tones and offsets against the current URE repeater directory
+# before relying on TX programming. CQ Sentinel is RX-first; TX entries are reference-only.
+
+[meta]
+id = "itu-r1-es"
+name = "Spain (CNAF / IARU Region 1)"
+region = 1
+country = "ES"
+dxcc = 281
+cq_zone = 14
+itu_zone = 37
+regulatory_authority = "Secretaría de Estado de Telecomunicaciones e Infraestructuras Digitales (CNAF)"
+updated = "2026-12-25"
+sources = [
+  "CNAF (Ministerio para la Transformación Digital y de la Función Pública, Spain)",
+  "IARU Region 1 HF/VHF/UHF Bandplans",
+  "EA4JGC IM99UF verified QSO log (2026-12-24)",
+]
+
+[[bands]]
+name = "160m"
+service = "amateur"
+start_hz = 1_810_000
+end_hz = 2_000_000
+notes = "Spain CNAF: 1810-2000 kHz primary/secondary mix; check current Notas de Utilización Nacional (UN)."
+segments = [
+  { start_hz = 1_810_000, end_hz = 1_838_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 1_838_000, end_hz = 1_840_000, mode = "DIGI", max_bw_hz = 500 },
+  { start_hz = 1_840_000, end_hz = 1_843_000, mode = "DIGI", label = "FT8 1840 kHz / narrow digi", max_bw_hz = 2700 },
+  { start_hz = 1_843_000, end_hz = 2_000_000, mode = "LSB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "80m"
+service = "amateur"
+start_hz = 3_500_000
+end_hz = 3_800_000
+segments = [
+  { start_hz = 3_500_000, end_hz = 3_570_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 3_570_000, end_hz = 3_580_000, mode = "DIGI", label = "FT8 3573 kHz", max_bw_hz = 500 },
+  { start_hz = 3_580_000, end_hz = 3_600_000, mode = "DIGI", max_bw_hz = 2700 },
+  { start_hz = 3_600_000, end_hz = 3_800_000, mode = "LSB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "60m"
+service = "amateur"
+start_hz = 5_351_500
+end_hz = 5_366_500
+notes = "WRC-15 secondary allocation in Spain (15 W EIRP max)."
+segments = [
+  { start_hz = 5_351_500, end_hz = 5_354_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 5_354_000, end_hz = 5_366_000, mode = "USB", label = "FT8 5357 kHz / USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "40m"
+service = "amateur"
+start_hz = 7_000_000
+end_hz = 7_200_000
+notes = "Strict IARU Region 1 / CNAF upper edge is 7.200 MHz (do not use US 7.200-7.300 MHz)."
+segments = [
+  { start_hz = 7_000_000, end_hz = 7_040_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 7_040_000, end_hz = 7_053_000, mode = "DIGI", label = "PSK/RTTY/WSPR", max_bw_hz = 500 },
+  { start_hz = 7_053_000, end_hz = 7_060_000, mode = "DIGI", label = "FT8 7074 kHz nearby", max_bw_hz = 2700 },
+  { start_hz = 7_060_000, end_hz = 7_200_000, mode = "LSB", label = "Voice (FT8 7074 kHz)", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "30m"
+service = "amateur"
+start_hz = 10_100_000
+end_hz = 10_150_000
+notes = "Secondary allocation; CW and narrow digital only (no SSB phone)."
+segments = [
+  { start_hz = 10_100_000, end_hz = 10_130_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 10_130_000, end_hz = 10_150_000, mode = "DIGI", label = "FT8 10136 kHz / WSPR 10138.7 kHz", max_bw_hz = 500 },
+]
+
+[[bands]]
+name = "20m"
+service = "amateur"
+start_hz = 14_000_000
+end_hz = 14_350_000
+segments = [
+  { start_hz = 14_000_000, end_hz = 14_070_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 14_070_000, end_hz = 14_099_000, mode = "DIGI", label = "FT8 14074 kHz / PSK31", max_bw_hz = 500 },
+  { start_hz = 14_099_000, end_hz = 14_101_000, mode = "CW", label = "IBP Beacons", max_bw_hz = 500 },
+  { start_hz = 14_101_000, end_hz = 14_350_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "17m"
+service = "amateur"
+start_hz = 18_068_000
+end_hz = 18_168_000
+segments = [
+  { start_hz = 18_068_000, end_hz = 18_095_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 18_095_000, end_hz = 18_111_000, mode = "DIGI", label = "FT8 18100 kHz", max_bw_hz = 2700 },
+  { start_hz = 18_111_000, end_hz = 18_168_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "15m"
+service = "amateur"
+start_hz = 21_000_000
+end_hz = 21_450_000
+segments = [
+  { start_hz = 21_000_000, end_hz = 21_070_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 21_070_000, end_hz = 21_149_000, mode = "DIGI", label = "FT8 21074 kHz", max_bw_hz = 2700 },
+  { start_hz = 21_151_000, end_hz = 21_450_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "12m"
+service = "amateur"
+start_hz = 24_890_000
+end_hz = 24_990_000
+segments = [
+  { start_hz = 24_890_000, end_hz = 24_915_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 24_915_000, end_hz = 24_929_000, mode = "DIGI", label = "FT8 24915 kHz", max_bw_hz = 2700 },
+  { start_hz = 24_931_000, end_hz = 24_990_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "10m"
+service = "amateur"
+start_hz = 28_000_000
+end_hz = 29_700_000
+segments = [
+  { start_hz = 28_000_000, end_hz = 28_070_000, mode = "CW", max_bw_hz = 200 },
+  { start_hz = 28_070_000, end_hz = 28_190_000, mode = "DIGI", label = "FT8 28074 kHz", max_bw_hz = 2700 },
+  { start_hz = 28_190_000, end_hz = 28_225_000, mode = "CW", label = "Beacons", max_bw_hz = 500 },
+  { start_hz = 28_300_000, end_hz = 29_100_000, mode = "USB", max_bw_hz = 2700 },
+  { start_hz = 29_510_000, end_hz = 29_700_000, mode = "FM", label = "10m FM repeaters / simplex", max_bw_hz = 12_500 },
+]
+
+[[bands]]
+name = "6m"
+service = "amateur"
+start_hz = 50_000_000
+end_hz = 52_000_000
+segments = [
+  { start_hz = 50_000_000, end_hz = 50_100_000, mode = "CW", max_bw_hz = 500 },
+  { start_hz = 50_100_000, end_hz = 50_500_000, mode = "USB", label = "FT8 50313 kHz / SSB calling 50150 kHz", max_bw_hz = 2700 },
+  { start_hz = 51_410_000, end_hz = 51_590_000, mode = "FM", max_bw_hz = 12_500 },
+]
+
+[[bands]]
+name = "2m"
+service = "amateur"
+start_hz = 144_000_000
+end_hz = 146_000_000
+notes = "Strict IARU Region 1 / CNAF upper edge is 146.000 MHz (do not use US 146-148 MHz)."
+segments = [
+  { start_hz = 144_000_000, end_hz = 144_150_000, mode = "CW", label = "EME / Weak signal CW", max_bw_hz = 500 },
+  { start_hz = 144_150_000, end_hz = 144_400_000, mode = "USB", label = "SSB calling 144300 kHz / FT8 144174 kHz", max_bw_hz = 2700 },
+  { start_hz = 144_400_000, end_hz = 144_490_000, mode = "CW", label = "Beacons", max_bw_hz = 500 },
+  { start_hz = 144_800_000, end_hz = 144_825_000, mode = "FM", label = "APRS Europe 144.800 MHz (1200 AFSK)", max_bw_hz = 12_500 },
+  { start_hz = 145_000_000, end_hz = 145_193_500, mode = "FM", label = "Repeater input (-600 kHz)", max_bw_hz = 12_500 },
+  { start_hz = 145_200_000, end_hz = 145_587_500, mode = "FM", label = "Simplex FM (calling 145.500 MHz)", max_bw_hz = 12_500 },
+  { start_hz = 145_600_000, end_hz = 145_793_500, mode = "FM", label = "Repeater output (R0-R7)", max_bw_hz = 12_500 },
+  { start_hz = 145_800_000, end_hz = 146_000_000, mode = "FM", label = "Amateur satellite service", max_bw_hz = 12_500 },
+]
+
+[[bands]]
+name = "70cm"
+service = "amateur"
+start_hz = 430_000_000
+end_hz = 440_000_000
+notes = "Spain CNAF: 430-440 MHz amateur secondary/primary mix per UN notes."
+segments = [
+  { start_hz = 430_000_000, end_hz = 432_000_000, mode = "FM", label = "UHF FM repeater outputs (offset -7.6 MHz where applicable)", max_bw_hz = 12_500 },
+  { start_hz = 432_000_000, end_hz = 432_400_000, mode = "USB", label = "Weak signal CW/SSB (calling 432.200 MHz)", max_bw_hz = 2700 },
+  { start_hz = 433_000_000, end_hz = 433_575_000, mode = "FM", label = "Simplex FM (calling 433.500 MHz)", max_bw_hz = 12_500 },
+  { start_hz = 435_000_000, end_hz = 438_000_000, mode = "FM", label = "Amateur satellite service", max_bw_hz = 25_000 },
+  { start_hz = 438_025_000, end_hz = 439_425_000, mode = "FM", label = "Repeater outputs / digital voice", max_bw_hz = 12_500 },
+]
+
+# Key RX utility & telemetry bands (receive-only reference)
+[[utility]]
+name = "VHF Airband (AM)"
+start_hz = 118_000_000
+end_hz = 137_000_000
+mode = "AM"
+channel_step_hz = 8_330
+notes = "Civil aviation voice (8.33 kHz spacing in Europe)."
+
+[[utility]]
+name = "Weather Satellites (NOAA APT / Meteor LRPT)"
+start_hz = 137_000_000
+end_hz = 138_000_000
+mode = "FM"
+notes = "NOAA-15 (137.620), NOAA-18 (137.9125), NOAA-19 (137.100), Meteor-M2-x (137.100 / 137.900 MHz)."
+
+[[utility]]
+name = "Marine VHF"
+start_hz = 156_000_000
+end_hz = 162_025_000
+mode = "NFM"
+notes = "CH 16 distress/calling 156.800 MHz; AIS 161.975 / 162.025 MHz."
+
+[[utility]]
+name = "EU868 LoRa / ISM"
+start_hz = 863_000_000
+end_hz = 870_000_000
+mode = "LORA"
+notes = "ETSI EN 300 220 short-range devices / LoRaWAN / Meshtastic EU_868 (869.525 MHz)."
+
+[[utility]]
+name = "ADS-B 1090ES"
+start_hz = 1_090_000_000
+end_hz = 1_090_000_000
+mode = "ADSB"
+notes = "Secondary surveillance radar Mode-S Extended Squitter."
+
+# Starter EA 2m/70cm repeaters (marked with verification status)
+[[repeaters]]
+callsign = "ED5YAQ"
+channel = "R7"
+band = "2m"
+rx_hz = 145_775_000
+tx_hz = 145_175_000
+offset_hz = -600_000
+mode = "FM"
+location = "Valencia / EA5 region"
+verified = true
+source = "EA4JGC QSO log (2026-12-24): QSOs with EB5AMG & EA5KJP via R7 ED5YAQ"
+
+[[repeaters]]
+callsign = "EA4URE"
+channel = "R0"
+band = "2m"
+rx_hz = 145_600_000
+tx_hz = 145_000_000
+offset_hz = -600_000
+mode = "FM"
+location = "Madrid / EA4 placeholder (verify current callsign & CTCSS)"
+verified = false
+source = "Placeholder template — submit verified entry via GitHub Issue template (good-first-bandplan)"
+
+[[repeaters]]
+callsign = "EA5-TBD"
+channel = "RU740"
+band = "70cm"
+rx_hz = 439_250_000
+tx_hz = 431_650_000
+offset_hz = -7_600_000
+mode = "FM"
+location = "EA 70cm standard offset template (-7.6 MHz)"
+verified = false
+source = "Placeholder template — verify against current URE repeater directory before use"

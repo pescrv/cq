@@ -1,0 +1,148 @@
+# CQ Bandplan: Japan — MIC / IARU Region 3 Reference
+# Regulatory basis: Ministry of Internal Affairs and Communications (MIC) & JARL Band Plan
+# Note: Japanese amateur allocations are strictly regulated by MIC license class (1st-4th).
+
+[meta]
+id = "itu-r3-jp"
+name = "Japan (MIC / IARU Region 3)"
+region = 3
+country = "JP"
+regulatory_authority = "Ministry of Internal Affairs and Communications (MIC) / JARL"
+updated = "2026-12-25"
+sources = [
+  "JARL Amateur Band Plan",
+  "IARU Region 3 Band Plan",
+]
+
+[[bands]]
+name = "160m"
+service = "amateur"
+start_hz = 1_800_000
+end_hz = 1_912_500
+segments = [
+  { start_hz = 1_800_000, end_hz = 1_875_000, mode = "CW", label = "CW / FT8 1840 kHz", max_bw_hz = 2700 },
+  { start_hz = 1_875_000, end_hz = 1_912_500, mode = "LSB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "80m"
+service = "amateur"
+start_hz = 3_500_000
+end_hz = 3_805_000
+segments = [
+  { start_hz = 3_500_000, end_hz = 3_575_000, mode = "CW", label = "CW / FT8 3573 kHz", max_bw_hz = 2700 },
+  { start_hz = 3_575_000, end_hz = 3_805_000, mode = "LSB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "40m"
+service = "amateur"
+start_hz = 7_000_000
+end_hz = 7_200_000
+segments = [
+  { start_hz = 7_000_000, end_hz = 7_045_000, mode = "CW", max_bw_hz = 500 },
+  { start_hz = 7_045_000, end_hz = 7_200_000, mode = "LSB", label = "Voice / FT8 7074 kHz", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "30m"
+service = "amateur"
+start_hz = 10_100_000
+end_hz = 10_150_000
+segments = [
+  { start_hz = 10_100_000, end_hz = 10_150_000, mode = "CW", label = "CW / Data (FT8 10136 kHz)", max_bw_hz = 500 },
+]
+
+[[bands]]
+name = "20m"
+service = "amateur"
+start_hz = 14_000_000
+end_hz = 14_350_000
+segments = [
+  { start_hz = 14_000_000, end_hz = 14_100_000, mode = "CW", label = "CW / FT8 14074 kHz", max_bw_hz = 2700 },
+  { start_hz = 14_100_000, end_hz = 14_350_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "17m"
+service = "amateur"
+start_hz = 18_068_000
+end_hz = 18_168_000
+segments = [
+  { start_hz = 18_068_000, end_hz = 18_110_000, mode = "CW", label = "CW / FT8 18100 kHz", max_bw_hz = 2700 },
+  { start_hz = 18_110_000, end_hz = 18_168_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "15m"
+service = "amateur"
+start_hz = 21_000_000
+end_hz = 21_450_000
+segments = [
+  { start_hz = 21_000_000, end_hz = 21_150_000, mode = "CW", label = "CW / FT8 21074 kHz", max_bw_hz = 2700 },
+  { start_hz = 21_150_000, end_hz = 21_450_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "12m"
+service = "amateur"
+start_hz = 24_890_000
+end_hz = 24_990_000
+segments = [
+  { start_hz = 24_890_000, end_hz = 24_930_000, mode = "CW", label = "CW / FT8 24915 kHz", max_bw_hz = 2700 },
+  { start_hz = 24_930_000, end_hz = 24_990_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "10m"
+service = "amateur"
+start_hz = 28_000_000
+end_hz = 29_700_000
+segments = [
+  { start_hz = 28_000_000, end_hz = 28_200_000, mode = "CW", label = "CW / FT8 28074 kHz", max_bw_hz = 2700 },
+  { start_hz = 28_200_000, end_hz = 29_700_000, mode = "USB", label = "SSB / FM", max_bw_hz = 12_500 },
+]
+
+[[bands]]
+name = "2m"
+service = "amateur"
+start_hz = 144_000_000
+end_hz = 146_000_000
+notes = "Japan MIC 2m band spans 144.000-146.000 MHz."
+segments = [
+  { start_hz = 144_000_000, end_hz = 144_100_000, mode = "CW", max_bw_hz = 500 },
+  { start_hz = 144_100_000, end_hz = 144_460_000, mode = "USB", label = "SSB / FT8 144.174 MHz", max_bw_hz = 2700 },
+  { start_hz = 144_660_000, end_hz = 144_680_000, mode = "FM", label = "APRS Japan 144.660 MHz (1200 AFSK)", max_bw_hz = 12_500 },
+  { start_hz = 145_000_000, end_hz = 145_600_000, mode = "FM", label = "FM simplex (calling 145.000 MHz)", max_bw_hz = 12_500 },
+  { start_hz = 145_800_000, end_hz = 146_000_000, mode = "FM", label = "Satellite", max_bw_hz = 12_500 },
+]
+
+[[bands]]
+name = "70cm"
+service = "amateur"
+start_hz = 430_000_000
+end_hz = 440_000_000
+segments = [
+  { start_hz = 430_000_000, end_hz = 430_700_000, mode = "USB", max_bw_hz = 2700 },
+  { start_hz = 432_000_000, end_hz = 434_000_000, mode = "FM", label = "Simplex FM (calling 433.000 MHz)", max_bw_hz = 12_500 },
+  { start_hz = 435_000_000, end_hz = 438_000_000, mode = "FM", label = "Satellite", max_bw_hz = 25_000 },
+  { start_hz = 439_000_000, end_hz = 440_000_000, mode = "FM", label = "FM repeaters", max_bw_hz = 12_500 },
+]
+
+[[utility]]
+name = "VHF Airband (AM)"
+start_hz = 118_000_000
+end_hz = 137_000_000
+mode = "AM"
+
+[[utility]]
+name = "Weather Satellites (APT / LRPT)"
+start_hz = 137_000_000
+end_hz = 138_000_000
+mode = "FM"
+
+[[utility]]
+name = "ADS-B 1090ES"
+start_hz = 1_090_000_000
+end_hz = 1_090_000_000
+mode = "ADSB"
