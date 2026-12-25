@@ -1,0 +1,307 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag override (e.g. v0.1.0-rc.1)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  BIN_NAME: cq-sentinel
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            archive_ext: tar.gz
+            bin_ext: ""
+            nfpm_arch: amd64
+            build_packages: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            archive_ext: tar.gz
+            bin_ext: ""
+            nfpm_arch: arm64
+            build_packages: true
+          - target: aarch64-apple-darwin
+            os: macos-14
+            archive_ext: tar.gz
+            bin_ext: ""
+            nfpm_arch: ""
+            build_packages: false
+          - target: x86_64-apple-darwin
+            os: macos-13
+            archive_ext: tar.gz
+            bin_ext: ""
+            nfpm_arch: ""
+            build_packages: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
+            archive_ext: zip
+            bin_ext: ".exe"
+            nfpm_arch: ""
+            build_packages: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: version
+        shell: bash
+        run: |
+          RAW_TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${RAW_TAG#v}"
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libusb-1.0-0-dev
+
+      - name: Build cq-sentinel release binary
+        shell: bash
+        run: |
+          cargo build --release --locked -p cq-sentinel --target "${{ matrix.target }}"
+
+      # Single-hash sidecar guarantee: stage the exact compiled binary once per
+      # target so standalone archives, .deb/.rpm packages, and future CQ Studio
+      # sidecar bundling (tauri-apps/tauri-action) always share the same hash.
+      - name: Stage binary
+        id: stage
+        shell: bash
+        run: |
+          mkdir -p dist
+          BIN_FILE="target/${{ matrix.target }}/release/${BIN_NAME}${{ matrix.bin_ext }}"
+          if [ ! -f "$BIN_FILE" ]; then
+            echo "::error::Expected binary not found at $BIN_FILE"
+            exit 1
+          fi
+          ARCHIVE_NAME="${BIN_NAME}-${{ steps.version.outputs.version }}-${{ matrix.target }}"
+          STAGE_DIR="dist/${ARCHIVE_NAME}"
+          mkdir -p "$STAGE_DIR"
+          cp "$BIN_FILE" "${STAGE_DIR}/${BIN_NAME}${{ matrix.bin_ext }}"
+          cp -f LICENSE README.md "$STAGE_DIR/" 2>/dev/null || true
+          echo "bin_file=${BIN_FILE}" >> "$GITHUB_OUTPUT"
+          echo "archive_name=${ARCHIVE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "stage_dir=${STAGE_DIR}" >> "$GITHUB_OUTPUT"
+
+      # --- macOS Code Signing & Notarization (Apple Developer ID) ---
+      # Gated cleanly behind repository secrets. Unsigned builds continue with
+      # a warning until APPLE_* secrets are configured.
+      - name: macOS codesign & notarize (gated by secrets)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_ID" ] || [ -z "$APPLE_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then
+            echo "::notice::Apple signing secrets not configured; skipping macOS codesign/notarization."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/cq-signing.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/cq-dev-id.p12"
+          PASS="${KEYCHAIN_PASSWORD:-$(uuidgen)}"
+
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain
+
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application/{print $2; exit}')"
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No 'Developer ID Application' identity found in imported certificate."
+            exit 1
+          fi
+
+          BIN_TO_SIGN="${{ steps.stage.outputs.stage_dir }}/${BIN_NAME}"
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BIN_TO_SIGN"
+          codesign --verify --strict --verbose=2 "$BIN_TO_SIGN"
+
+          # Notarize the signed binary inside a temporary zip
+          NOTARY_ZIP="$RUNNER_TEMP/${{ steps.stage.outputs.archive_name }}-notary.zip"
+          ditto -c -k --keepParent "$BIN_TO_SIGN" "$NOTARY_ZIP"
+          xcrun notarytool submit "$NOTARY_ZIP" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+
+          rm -f "$CERT_PATH" "$NOTARY_ZIP"
+          security delete-keychain "$KEYCHAIN_PATH" || true
+
+      # --- Windows Code Signing (SignPath Foundation OSS) ---
+      # Gated cleanly behind SIGNPATH_* secrets. See docs/launch/signing-checklist.md.
+      - name: Windows SignPath signing stub (gated by secrets)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+        run: |
+          if [ -z "$SIGNPATH_API_TOKEN" ] || [ -z "$SIGNPATH_ORGANIZATION_ID" ]; then
+            echo "::notice::SignPath secrets not configured; skipping Windows code signing."
+            exit 0
+          fi
+          echo "::notice::SignPath Foundation secrets detected for project '${SIGNPATH_PROJECT_SLUG:-cq}'."
+          echo "TODO(signing): wire SignPath/github-action-submit-signing-request once SignPath Foundation approves pescrv/cq."
+
+      - name: Package archive
+        shell: bash
+        run: |
+          mkdir -p out
+          ARCHIVE="${{ steps.stage.outputs.archive_name }}"
+          if [ "${{ matrix.archive_ext }}" = "tar.gz" ]; then
+            tar -C dist -czf "out/${ARCHIVE}.tar.gz" "$ARCHIVE"
+          else
+            (cd dist && 7z a -tzip "../out/${ARCHIVE}.zip" "$ARCHIVE")
+          fi
+
+      - name: Install nfpm
+        if: matrix.build_packages
+        uses: goreleaser/nfpm-action@v2
+        with:
+          version: latest
+
+      - name: Build .deb and .rpm packages with nfpm
+        if: matrix.build_packages
+        shell: bash
+        env:
+          NFPM_ARCH: ${{ matrix.nfpm_arch }}
+          NFPM_VERSION: ${{ steps.version.outputs.version }}
+          CQ_BIN_PATH: ${{ steps.stage.outputs.stage_dir }}/${{ env.BIN_NAME }}
+        run: |
+          nfpm package --config packaging/linux/nfpm.yaml --packager deb \
+            --target "out/${BIN_NAME}_${NFPM_VERSION}_${NFPM_ARCH}.deb"
+          nfpm package --config packaging/linux/nfpm.yaml --packager rpm \
+            --target "out/${BIN_NAME}-${NFPM_VERSION}.${NFPM_ARCH}.rpm"
+
+      - name: Upload target artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Checksums, Attestation & Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            artifacts/*
+
+      - name: Build static APT repository bundle (cqradio.dev)
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_KEY_ID: ${{ secrets.APT_GPG_KEY_ID }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          mkdir -p apt-repo
+          if ls artifacts/*.deb >/dev/null 2>&1; then
+            bash packaging/linux/publish-apt-repo.sh \
+              --deb-dir artifacts \
+              --out-dir apt-repo
+          else
+            echo "::notice::No .deb artifacts found; skipping APT repo generation."
+          fi
+
+      - name: Upload APT repository artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apt-repo-bundle
+          path: apt-repo/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+      # Stub for deploying apt-repo/ to Cloudflare Pages (cqradio.dev/apt).
+      # Gated cleanly behind CLOUDFLARE_* secrets.
+      - name: Deploy APT repo to cqradio.dev (stub, gated by secrets)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Cloudflare Pages secrets not configured; download apt-repo-bundle artifact or run packaging/linux/publish-apt-repo.sh manually."
+            exit 0
+          fi
+          echo "::notice::Cloudflare credentials detected. Wire wrangler pages deploy apt-repo/ --project-name=cqradio-apt once provisioned."

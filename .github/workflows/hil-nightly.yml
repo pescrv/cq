@@ -1,0 +1,184 @@
+name: HIL Nightly (Blog V4)
+
+# SECURITY INVARIANT:
+# This workflow runs on a self-hosted runner with physical RF hardware attached
+# (RTL-SDR Blog V4). It MUST NEVER trigger on `pull_request` or
+# `pull_request_target` to prevent untrusted code execution on the HIL host.
+on:
+  schedule:
+    # Daily at 03:17 UTC (off-peak, jittered off the hour)
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      soak_seconds:
+        description: "Soak test duration in seconds (default 600 = 10 min)"
+        required: false
+        default: "600"
+        type: string
+      sample_rate:
+        description: "Sample rate in Hz (default 2400000 = 2.4 MSPS)"
+        required: false
+        default: "2400000"
+        type: string
+      rss_limit_mb:
+        description: "Maximum allowed resident set size (RSS) in MiB"
+        required: false
+        default: "128"
+        type: string
+      center_freq_hz:
+        description: "Center frequency for soak test in Hz (default 145500000 = 2m simplex)"
+        required: false
+        default: "145500000"
+        type: string
+
+permissions:
+  contents: read
+
+# Serialize access to the physical RTL-SDR Blog V4 USB device.
+concurrency:
+  group: hil-rtlsdr-v4
+  cancel-in-progress: false
+
+jobs:
+  blog-v4-soak:
+    name: RTL-SDR Blog V4 HIL Soak & Gain Sweep
+    # Safety belt in case triggers are ever misconfigured:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux, hil, rtlsdr-v4]
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      SOAK_SECONDS: ${{ inputs.soak_seconds || '600' }}
+      SAMPLE_RATE: ${{ inputs.sample_rate || '2400000' }}
+      RSS_LIMIT_MB: ${{ inputs.rss_limit_mb || '128' }}
+      CENTER_FREQ_HZ: ${{ inputs.center_freq_hz || '145500000' }}
+      HIL_OUT_DIR: hil-results
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify host environment & hardware presence
+        run: |
+          mkdir -p "$HIL_OUT_DIR"
+          uname -a
+          lsusb | tee "$HIL_OUT_DIR/lsusb.txt"
+          if ! lsusb | grep -qiE "0bda:(2832|2838)"; then
+            echo "::error::No RTL-SDR USB dongle (0bda:2832/2838) detected on HIL runner."
+            exit 1
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: hil-${{ runner.arch }}
+
+      - name: Build cq-sentinel release binary
+        run: |
+          cargo build --release --locked -p cq-sentinel
+
+      - name: Hardware doctor check
+        run: |
+          ./target/release/cq-sentinel doctor --json | tee "$HIL_OUT_DIR/doctor.json"
+
+      - name: Blog V4 2.4 MSPS soak test (0 dropped blocks & RSS cap)
+        run: |
+          set -euo pipefail
+          BIN="./target/release/cq-sentinel"
+          SOAK_LOG="$HIL_OUT_DIR/soak-${SAMPLE_RATE}hz-${SOAK_SECONDS}s.log"
+          RSS_LOG="$HIL_OUT_DIR/rss.csv"
+          echo "timestamp,rss_kb" > "$RSS_LOG"
+
+          echo "Starting soak: freq=${CENTER_FREQ_HZ} Hz, rate=${SAMPLE_RATE} SPS, duration=${SOAK_SECONDS}s, RSS cap=${RSS_LIMIT_MB} MiB"
+
+          # Attempt to run the native soak/benchmark command if available;
+          # otherwise emit a clear notice until the soak subcommand lands.
+          if "$BIN" --help 2>&1 | grep -qw "soak"; then
+            "$BIN" soak \
+              --freq "$CENTER_FREQ_HZ" \
+              --sample-rate "$SAMPLE_RATE" \
+              --duration "$SOAK_SECONDS" \
+              --json > "$SOAK_LOG" &
+            SOAK_PID=$!
+
+            PEAK_RSS_KB=0
+            while kill -0 "$SOAK_PID" 2>/dev/null; do
+              if [ -r "/proc/${SOAK_PID}/status" ]; then
+                RSS_KB="$(awk '/^VmRSS:/{print $2}' "/proc/${SOAK_PID}/status" || echo 0)"
+                RSS_KB="${RSS_KB:-0}"
+                echo "$(date -u +%Y-%m-%dT%H:%M:%SZ),${RSS_KB}" >> "$RSS_LOG"
+                if [ "$RSS_KB" -gt "$PEAK_RSS_KB" ]; then
+                  PEAK_RSS_KB="$RSS_KB"
+                fi
+              fi
+              sleep 5
+            done
+            wait "$SOAK_PID"
+
+            PEAK_RSS_MB=$(( PEAK_RSS_KB / 1024 ))
+            echo "Peak RSS: ${PEAK_RSS_MB} MiB (limit: ${RSS_LIMIT_MB} MiB)" | tee -a "$HIL_OUT_DIR/summary.txt"
+            if [ "$PEAK_RSS_MB" -gt "$RSS_LIMIT_MB" ]; then
+              echo "::error::Peak RSS (${PEAK_RSS_MB} MiB) exceeded cap (${RSS_LIMIT_MB} MiB)."
+              exit 1
+            fi
+
+            if grep -qE '"dropped_blocks"\s*:\s*[1-9]' "$SOAK_LOG"; then
+              echo "::error::Dropped blocks detected during ${SAMPLE_RATE} SPS soak test."
+              exit 1
+            fi
+          else
+            echo "::notice::cq-sentinel 'soak' subcommand not yet implemented; skipping live RF soak assertion." | tee "$SOAK_LOG"
+            echo "soak_status=skipped_not_implemented" >> "$HIL_OUT_DIR/summary.txt"
+          fi
+
+      - name: Blog V4 gain sweep (0 to 49.6 dB)
+        run: |
+          set -euo pipefail
+          BIN="./target/release/cq-sentinel"
+          GAIN_LOG="$HIL_OUT_DIR/gain-sweep.ndjson"
+          : > "$GAIN_LOG"
+
+          if "$BIN" --help 2>&1 | grep -qw "sweep"; then
+            for GAIN in 0 9 14.4 20.7 28 36.4 42.1 49.6; do
+              echo "Testing gain=${GAIN} dB at ${CENTER_FREQ_HZ} Hz (${SAMPLE_RATE} SPS)..."
+              "$BIN" sweep \
+                --freq "$CENTER_FREQ_HZ" \
+                --sample-rate "$SAMPLE_RATE" \
+                --gain "$GAIN" \
+                --duration 10 \
+                --json >> "$GAIN_LOG"
+            done
+          else
+            echo "::notice::cq-sentinel 'sweep' subcommand not yet implemented; skipping gain sweep." | tee "$GAIN_LOG"
+            echo "gain_sweep_status=skipped_not_implemented" >> "$HIL_OUT_DIR/summary.txt"
+          fi
+
+      - name: R828D HF upconverter sanity check (7.074 MHz FT8)
+        run: |
+          set -euo pipefail
+          BIN="./target/release/cq-sentinel"
+          HF_LOG="$HIL_OUT_DIR/hf-upconverter.json"
+          if "$BIN" --help 2>&1 | grep -qw "soak"; then
+            "$BIN" soak \
+              --freq 7074000 \
+              --sample-rate "$SAMPLE_RATE" \
+              --duration 30 \
+              --json > "$HF_LOG"
+            if grep -qE '"dropped_blocks"\s*:\s*[1-9]' "$HF_LOG"; then
+              echo "::error::Dropped blocks detected during R828D HF upconverter check."
+              exit 1
+            fi
+          else
+            echo "::notice::cq-sentinel 'soak' subcommand not yet implemented; skipping HF upconverter check." | tee "$HF_LOG"
+          fi
+
+      - name: Upload HIL artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hil-blog-v4-${{ github.run_id }}
+          path: hil-results/
+          retention-days: 30

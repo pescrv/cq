@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: pescrv.CqSentinel
+PackageVersion: __VERSION__
+PackageLocale: en-US
+Publisher: CQ Project
+PublisherUrl: https://cqradio.dev
+PublisherSupportUrl: https://github.com/pescrv/cq/issues
+Author: Pablo Escrivá
+PackageName: CQ Sentinel
+PackageUrl: https://cqradio.dev
+License: AGPL-3.0-or-later
+LicenseUrl: https://github.com/pescrv/cq/blob/main/LICENSE
+ShortDescription: Single-binary Rust SDR CLI, MCP server, autonomous watch daemon, and CQ Studio backend
+Description: >-
+  CQ Sentinel is a lightweight, single-binary Rust SDR CLI, RX-only MCP server,
+  and autonomous watch daemon supporting RTL-SDR Blog V4 (R828D + HF upconverter),
+  SigMF v1.0.0, rtl_tcp, and SoapySDR.
+Tags:
+  - sdr
+  - radio
+  - amateur-radio
+  - rtl-sdr
+  - hamradio
+  - cli
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
