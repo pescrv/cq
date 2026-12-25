@@ -28,3 +28,7 @@ Thumbs.db
 .idea/
 .env
 .env.*
+
+# Python
+__pycache__/
+*.py[cod]
