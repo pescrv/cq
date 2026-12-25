@@ -14,4 +14,6 @@ workspace = true
 
 [dependencies]
 num-complex.workspace = true
+pulp = "0.22"
 rtrb.workspace = true
+rustfft = "6"
