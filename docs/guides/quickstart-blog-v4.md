@@ -2,7 +2,7 @@
 
 This guide prepares a host for the **RTL-SDR Blog V4** (R828D tuner + integrated HF upconverter) and runs `cq-sentinel doctor --json` to verify host readiness and engine self-tests.
 
-> **Current release note (Phase 0 bootstrap):** `cq-sentinel doctor [--json] [--fix]` is active today and runs host USB/udev/kernel checks plus an in-process `SimDevice` + `IqRing` + `DeviceArbiter` + `TxSafetyInterlock` self-test. Live `rtl-sdr-blog` capture (`hw-rtlsdr-c`) and automated `--fix` remediation ship in Phase 1 (`v0.1`).
+> **Current release note (Wave 3 — `origin/main` `d9738c1`):** `cq-sentinel` now ships `doctor [--json] [--fix]`, `spectrum`, `tune`, `scan`, `decode`, `record`, `sat`, `watch`, RX-only `mcp` (stdio JSON-RPC 2.0, async `JobId`, ~4 KB cap, `session.json`), and `serve` (pure-Rust RFC 6455 Bridge WebSocket emitting `SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames + `rigctl` TCP `:4532`). Note that `doctor --fix` currently emits a non-destructive dry-run remediation plan without modifying system files, and live `rtl-sdr-blog` capture (`hw-rtlsdr-c`) remains pending physical HIL (`B-03`).
 
 ---
 
@@ -10,7 +10,7 @@ This guide prepares a host for the **RTL-SDR Blog V4** (R828D tuner + integrated
 
 The RTL-SDR Blog V4 uses an **R828D** tuner and built-in upconverter for HF reception. Older system packages of `librtlsdr` (Osmocom) do not include the V4 R828D initialization sequences or HF bias-tee/upconverter switching.
 
-In Phase 1 (`v0.1`), `cq-sentinel` statically links `rtl-sdr-blog` behind the `hw-rtlsdr-c` Cargo feature so there is no `LD_PRELOAD` workaround and no conflict with outdated system `librtlsdr` packages.
+`cq-sentinel` isolates `rtl-sdr-blog` behind the `hw-rtlsdr-c` Cargo feature (static linking when enabled; physical HIL soak pending `B-03`) so there is no `LD_PRELOAD` workaround and no conflict with outdated system `librtlsdr` packages.
 
 ---
 
@@ -63,10 +63,10 @@ Follow the Linux steps above, plus two Pi-specific hardware checks:
 
 - **USB power & heat:** The Blog V4 draws steady current during continuous `2.048` / `2.4 MSPS` sampling. Use an official power supply or a powered USB hub, and keep the dongle away from the Pi SoC/Wi-Fi antenna to reduce local RFI.
 - **USB 2.0 vs USB 3.0 interference:** USB 3.0 ports and unshielded SSD cables emit broadband noise across VHF/UHF. A short shielded USB extension cable lowers the noise floor measurably.
-- **Optional headless service (Phase 1+):** A hardened systemd unit is provided at [`packaging/linux/cq-sentinel.service`](../../packaging/linux/cq-sentinel.service) with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=read-only`, and `SupplementaryGroups=plugdev`. Note that `watch` activates in Phase 1 (`v0.1`).
+- **Optional headless service:** A hardened systemd unit is provided at [`packaging/linux/cq-sentinel.service`](../../packaging/linux/cq-sentinel.service) with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=read-only`, and `SupplementaryGroups=plugdev`. Note that `cq-sentinel watch` now ships in Wave 3 (simulation / state-machine mode until live `hw-rtlsdr-c` HIL is verified under `B-03`).
 
 ```bash
-# Phase 1+ only, once /etc/cq/sentinel.toml is configured:
+# Once /etc/cq/sentinel.toml is configured for your environment:
 sudo install -m 0644 packaging/linux/cq-sentinel.service /etc/systemd/system/cq-sentinel.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now cq-sentinel.service
@@ -84,7 +84,7 @@ macOS does not load a conflicting DVB kernel extension for RTL2832U dongles, so 
 system_profiler SPUSBDataType | grep -i -A 6 "RTL"
 ```
 
-2. When building from source during Phase 0/1, ensure Xcode Command Line Tools are installed:
+2. When building from source, ensure Xcode Command Line Tools are installed:
 
 ```bash
 xcode-select --install
@@ -117,7 +117,7 @@ Run the diagnostic check from source (or installed binary once released):
 cq-sentinel doctor --json
 ```
 
-During the Phase 0 bootstrap, build and run it with Cargo:
+When running from source, build and run it with Cargo:
 
 ```bash
 cargo run -p cq-sentinel -- doctor --json
@@ -135,14 +135,14 @@ cargo run -p cq-sentinel -- doctor --json
 | `healthy` | `bool` | `true` if no check returned `fail` |
 | `checks[]` | `array` | Ordered list of `{ id, status, summary, remediation }` entries |
 
-Current checks executed in Phase 0:
+Current checks executed by `cq-sentinel doctor`:
 
 - `host` (`info`): OS and CPU architecture.
 - `linux_udev_rules` (`pass` / `warn`, Linux only): checks `/etc/udev/rules.d` and `/lib/udev/rules.d` for SDR/RTL rules (`60-cq-sdr.rules`).
 - `linux_dvb_blacklist` (`pass` / `warn` / `info`, Linux only): inspects `/proc/modules` for active `dvb_usb_rtl28xxu` or `rtl2832` modules.
 - `os_usb_notes` (`info`, non-Linux): notes that automated udev/DVB checks are skipped on macOS/Windows.
 - `engine_selftest` (`pass` / `fail`): runs `SimDevice` + `IqRing` + `DeviceArbiter` lease acquisition/release, verifies `dropped_blocks == 0`, checks `TxSafetyInterlock` blocks out-of-band `146.500 MHz` under `ItuR1Es`, and confirms the `DecoderRegistry` loads.
-- `doctor_fix` (`info`, only with `--fix`): reports that automated remediation is scheduled for Phase 1.
+- `fix_plan_<check_id>` / `doctor_fix_plan` (`info` / `pass`, only with `--fix`): emits a non-destructive dry-run remediation plan listing manual commands; no system files are modified automatically.
 
 Exit codes: `0` when `healthy == true`, non-zero on failure.
 

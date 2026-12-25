@@ -44,8 +44,8 @@
     <article class="doc-article">
       <h1>MCP Safety &amp; Threat Model</h1>
       <p>
-        <code>cq-sentinel mcp</code> (scheduled for Phase 2 / <code>v0.2</code>) is <strong>deterministic, RX-only RPC</strong>
-        in the lineage of Hamlib&rsquo;s <code>rigctld</code> &mdash; not an unconstrained &ldquo;AI radio&rdquo;.
+        <code>cq-sentinel mcp</code> (merged in Wave 3 on <code>origin/main</code> <code>d9738c1</code>) is <strong>deterministic, RX-only RPC</strong>
+        over stdio JSON-RPC 2.0 in the lineage of Hamlib&rsquo;s <code>rigctld</code> &mdash; not an unconstrained &ldquo;AI radio&rdquo;.
       </p>
 
       <h2>Defaults: RX-Only + Loopback-TX</h2>
@@ -57,7 +57,7 @@
           <tbody>
             <tr><td>Spectrum, demod, decode</td><td><span class="badge badge-ok">Enabled</span></td><td>Read-only RF observation.</td></tr>
             <tr><td>Satellite prediction / capture</td><td><span class="badge badge-ok">Enabled</span></td><td>Async <code>JobId</code> with <code>DeviceArbiter</code> lease.</td></tr>
-            <tr><td><code>rf_tx_loopback</code></td><td><span class="badge badge-warn">Loopback only</span></td><td>Zero RF emitted; SigMF / loopback test only.</td></tr>
+            <tr><td><code>rf_tx_loopback</code></td><td><span class="badge badge-warn">Opt-in loopback</span></td><td>Requires <code>--allow-loopback-tx</code>; zero RF emitted (SigMF / loopback only).</td></tr>
             <tr><td>Real RF transmission</td><td><span class="badge badge-muted">Disabled</span></td><td>Never triggerable over MCP by default.</td></tr>
           </tbody>
         </table>
@@ -79,7 +79,9 @@
       <h2>Lineage from <code>rigctld</code></h2>
       <p>
         Amateur radio has used scriptable local control daemons like <code>rigctld</code> (TCP <code>:4532</code>) for decades.
-        CQ preserves <code>rigctl</code> compatibility while adding ~12 typed MCP tools over stdio/HTTP with zero Node.js or Python wrappers.
+        <code>cq-sentinel serve</code> ships a pure-Rust RFC 6455 Bridge WebSocket (<code>SFFT</code>/<code>SAUD</code>/<code>SMTR</code>/<code>SCON</code>/<code>SIMG</code> frames on <code>:5259</code>)
+        plus <code>rigctl</code> TCP compatibility on <code>:4532</code>, while <code>cq-sentinel mcp</code> auto-attaches via
+        <code>$XDG_RUNTIME_DIR/cq-sentinel/session.json</code> and exposes 12 curated capabilities (14 registered tool names) over stdio JSON-RPC 2.0 with zero Node.js or Python wrappers.
       </p>
     </article>
   </main>

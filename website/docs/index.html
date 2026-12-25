@@ -57,8 +57,12 @@
       </p>
 
       <div class="callout">
-        <strong>Phase 0 bootstrap:</strong> Only <code>cq-sentinel doctor [--json] [--fix]</code> is active today.
-        Live RF capture, decoders, MCP, and the CQ Studio desktop bridge land sequentially across Phases 1&ndash;4.
+        <strong>Wave 3 status (<code>origin/main</code> <code>d9738c1</code>):</strong> <code>cq-sentinel</code> now ships
+        <code>doctor [--json] [--fix]</code>, <code>spectrum</code>, <code>tune</code>, <code>scan</code>,
+        <code>decode</code>, <code>record</code>, <code>sat</code>, <code>watch</code>, RX-only <code>mcp</code>
+        (stdio JSON-RPC 2.0, async <code>JobId</code>, ~4 KB cap, <code>session.json</code>), and <code>serve</code>
+        (pure-Rust RFC 6455 Bridge WebSocket + <code>rigctl</code> TCP <code>:4532</code>). Physical hardware HIL (<code>B-03</code>)
+        and external reference benchmark measurements remain pending.
       </div>
 
       <h2>Operator Guides</h2>
@@ -77,17 +81,17 @@
         </a>
       </div>
 
-      <h2>Intended CLI Surface</h2>
-      <pre><code>cq-sentinel doctor --json                   # active in Phase 0
-cq-sentinel spectrum 144M..146M --peaks     # Phase 1
-cq-sentinel tune 145.775M --mode nfm        # Phase 1
-cq-sentinel scan --band 2m-repeaters        # Phase 1
-cq-sentinel watch --config sentinel.toml    # Phase 1
-cq-sentinel decode adsb --json              # Phase 2
-cq-sentinel record 144.8M --sigmf           # Phase 2
-cq-sentinel mcp                             # Phase 2
-cq-sentinel serve --port 5259               # Phase 2
-cq-sentinel sat predict --hours 24          # Phase 1-4</code></pre>
+      <h2>Active CLI Surface (<code>origin/main</code> <code>d9738c1</code>)</h2>
+      <pre><code>cq-sentinel doctor --json --fix                          # host checks + dry-run plan
+cq-sentinel spectrum --freq 145775000 --json             # FFT sweep &amp; peak detection
+cq-sentinel tune --freq 145775000 --mode nfm --json      # demod to audio / WAV
+cq-sentinel scan --start 144000000 --end 146000000       # thresholded band scan (NDJSON)
+cq-sentinel decode --protocol adsb --json                # clean-room decoders (--list)
+cq-sentinel record --freq 144800000 --output capture     # SigMF v1.0.0 + replay window
+cq-sentinel sat --hours 24 --json                        # SGP4 + Doppler prediction
+cq-sentinel watch --ticks 3 --json                       # autonomous watch state machine
+cq-sentinel mcp [--allow-loopback-tx]                    # RX-only stdio JSON-RPC 2.0 MCP
+cq-sentinel serve --port 5259 --rigctl-port 4532         # RFC 6455 WS + rigctl TCP</code></pre>
     </article>
   </main>
 

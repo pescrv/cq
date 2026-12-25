@@ -51,9 +51,12 @@
       </p>
 
       <div class="callout">
-        <strong>Phase 0 bootstrap note:</strong> <code>doctor [--json] [--fix]</code> runs host checks plus an in-process
-        <code>SimDevice</code> self-test today. Static <code>rtl-sdr-blog</code> capture (<code>hw-rtlsdr-c</code>) and
-        automated <code>--fix</code> remediation ship in Phase 1 (<code>v0.1</code>).
+        <strong>Wave 3 note (<code>origin/main</code> <code>d9738c1</code>):</strong> <code>cq-sentinel</code> now ships
+        <code>doctor [--json] [--fix]</code>, <code>spectrum</code>, <code>tune</code>, <code>scan</code>, <code>decode</code>,
+        <code>record</code>, <code>sat</code>, <code>watch</code>, RX-only <code>mcp</code>, and <code>serve</code>
+        (RFC 6455 Bridge WS + <code>rigctl</code> TCP <code>:4532</code>). <code>doctor --fix</code> emits a non-destructive
+        dry-run remediation plan without modifying system files. Live <code>rtl-sdr-blog</code> capture (<code>hw-rtlsdr-c</code>)
+        remains pending physical HIL (<code>B-03</code>).
       </div>
 
       <h2>Linux (Debian / Ubuntu / Fedora / Arch)</h2>
@@ -75,7 +78,7 @@ sudo update-initramfs -u   # Debian/Ubuntu</code></pre>
       <ul>
         <li><strong>Power &amp; thermals:</strong> Use an official PSU or powered USB hub for steady 2.048&ndash;2.4 MSPS sampling.</li>
         <li><strong>USB 3.0 noise:</strong> Keep the dongle on a short shielded extension away from USB 3.0 SSD cables and Wi-Fi antennas.</li>
-        <li><strong>Systemd (Phase 1+):</strong> Install <code>packaging/linux/cq-sentinel.service</code> (<code>NoNewPrivileges=true</code>, <code>ProtectSystem=strict</code>, <code>SupplementaryGroups=plugdev</code>).</li>
+        <li><strong>Systemd (optional):</strong> Install <code>packaging/linux/cq-sentinel.service</code> (<code>NoNewPrivileges=true</code>, <code>ProtectSystem=strict</code>, <code>SupplementaryGroups=plugdev</code>); live USB capture remains pending <code>B-03</code>.</li>
       </ul>
 
       <h2>macOS (Apple Silicon &amp; Intel)</h2>
@@ -103,6 +106,7 @@ xcode-select --install</code></pre>
             <tr><td><code>linux_udev_rules</code></td><td>pass / warn</td><td>Detects SDR/RTL rules in <code>/etc/udev/rules.d</code> and <code>/lib/udev/rules.d</code>.</td></tr>
             <tr><td><code>linux_dvb_blacklist</code></td><td>pass / warn / info</td><td>Checks <code>/proc/modules</code> for <code>dvb_usb_rtl28xxu</code> or <code>rtl2832</code>.</td></tr>
             <tr><td><code>engine_selftest</code></td><td>pass / fail</td><td>Runs <code>SimDevice</code> + <code>IqRing</code> + <code>DeviceArbiter</code> + <code>TxSafetyInterlock</code>.</td></tr>
+            <tr><td><code>fix_plan_*</code> / <code>doctor_fix_plan</code></td><td>info / pass</td><td>Only with <code>--fix</code>: non-destructive dry-run remediation plan (no files modified).</td></tr>
           </tbody>
         </table>
       </div>
