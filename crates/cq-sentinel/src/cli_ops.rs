@@ -11,11 +11,11 @@ use cq_dsp::{
     SpectrumConfig, SpectrumEngine, WindowType,
 };
 use cq_engine::{
-    generate_doppler_schedule, predict_passes, AudioFormat, DeviceArbiter, InstantReplayBuffer,
-    InstantReplayConfig, JsonlEventLog, MemoryEventLog, MultiVfoChannelizer, ObserverLocation, Tle,
-    VfoChannelConfig, VfoDemodKind, WatchConfig, WatchMachine, WavWriter,
+    generate_doppler_schedule, predict_passes, AudioFormat, Bandplan, DeviceArbiter,
+    InstantReplayBuffer, InstantReplayConfig, JsonlEventLog, MemoryEventLog, MultiVfoChannelizer,
+    ObserverLocation, Tle, VfoChannelConfig, VfoDemodKind, WatchConfig, WatchMachine, WavWriter,
 };
-use cq_hw::{SdrBackend, SigMfDataType, SigMfSink, SimDevice};
+use cq_hw::{SdrBackend, SigMfDataType, SigMfSink, SimDevice, TxSafetyInterlock};
 use cq_protocol::{ItuRegion, LeasePriority};
 use serde_json::{json, Map, Value};
 
@@ -137,6 +137,108 @@ pub fn auto_id_to_json(report: &AutoIdReport) -> Value {
     })
 }
 
+/// Parse an optional JSON value (string or integer `1`/`2`/`3`) into an [`ItuRegion`].
+pub fn parse_itu_region_value(val: Option<&Value>, default: ItuRegion) -> ItuRegion {
+    let Some(v) = val else {
+        return default;
+    };
+    if let Some(n) = v.as_u64() {
+        return match n {
+            1 => ItuRegion::ItuR1Es,
+            2 => ItuRegion::ItuR2Us,
+            3 => ItuRegion::ItuR3Jp,
+            _ => default,
+        };
+    }
+    if let Some(s) = v.as_str() {
+        match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "1" | "r1" | "itu-r1" | "itu-r1-es" | "es" | "eu" => ItuRegion::ItuR1Es,
+            "2" | "r2" | "itu-r2" | "itu-r2-us" | "us" => ItuRegion::ItuR2Us,
+            "3" | "r3" | "itu-r3" | "itu-r3-jp" | "jp" => ItuRegion::ItuR3Jp,
+            _ => default,
+        }
+    } else {
+        default
+    }
+}
+
+/// Build a concise ITU bandplan annotation for `freq_hz`.
+///
+/// Returns `None` when `freq_hz` does not match any band, utility service, or nearby
+/// repeater in `region`. `txAllowed` is derived directly from [`TxSafetyInterlock`]
+/// so regulatory annotations never contradict the hardware safety interlock.
+pub fn bandplan_annotation_for_freq(freq_hz: u64, region: ItuRegion) -> Option<Value> {
+    let plan = Bandplan::for_region(region);
+    let lookup = plan.lookup(freq_hz);
+    if lookup.is_empty() {
+        return None;
+    }
+
+    let tx_allowed = TxSafetyInterlock::new(region)
+        .validate_tx_frequency(freq_hz)
+        .is_ok();
+
+    if let Some(band) = &lookup.band {
+        let mut allowed_modes: Vec<String> = Vec::new();
+        if let Some(seg) = &lookup.segment {
+            allowed_modes.push(seg.mode.clone());
+        } else {
+            for seg in &band.segments {
+                if !allowed_modes
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(&seg.mode))
+                {
+                    allowed_modes.push(seg.mode.clone());
+                }
+            }
+        }
+        let primary_use = lookup
+            .segment
+            .as_ref()
+            .and_then(|s| s.label.clone())
+            .or_else(|| {
+                lookup.nearby_repeaters.first().map(|r| {
+                    let ch = r.repeater.channel.as_deref().unwrap_or("RPT");
+                    format!("{ch} {} ({})", r.repeater.callsign, r.repeater.mode)
+                })
+            })
+            .unwrap_or_else(|| band.service.clone());
+        return Some(json!({
+            "region": plan.meta.region,
+            "bandName": band.name,
+            "primaryUse": primary_use,
+            "allowedModes": allowed_modes,
+            "txAllowed": tx_allowed,
+        }));
+    }
+
+    if let Some(util) = lookup.utilities.first() {
+        return Some(json!({
+            "region": plan.meta.region,
+            "bandName": util.name,
+            "primaryUse": "utility",
+            "allowedModes": [util.mode],
+            "txAllowed": false,
+        }));
+    }
+
+    lookup.nearby_repeaters.first().map(|r| {
+        let band_name = r
+            .repeater
+            .band
+            .clone()
+            .unwrap_or_else(|| r.repeater.callsign.clone());
+        let ch = r.repeater.channel.as_deref().unwrap_or("RPT");
+        json!({
+            "region": plan.meta.region,
+            "bandName": band_name,
+            "primaryUse": format!("{ch} {}", r.repeater.callsign),
+            "allowedModes": [r.repeater.mode],
+            "txAllowed": tx_allowed,
+        })
+    })
+}
+
 pub fn now_unix_s() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -194,16 +296,34 @@ pub fn cmd_spectrum(
     let auto_id = auto_id_to_json(&report);
 
     if json_out {
-        let payload = json!({
-            "command": "spectrum",
-            "device": source.info().id,
-            "centerFreqHz": freq_hz,
-            "sampleRateHz": sample_rate_hz,
-            "fftSize": fft_size,
-            "noiseFloorDbfs": (noise_floor * 100.0).round() / 100.0,
-            "peaks": peaks,
-            "autoId": auto_id,
-        });
+        let mut peaks_annotated = peaks;
+        for peak in &mut peaks_annotated {
+            if let Some(pf) = peak.get("freqHz").and_then(Value::as_f64) {
+                if let Some(bp) =
+                    bandplan_annotation_for_freq(pf.round().max(0.0) as u64, ItuRegion::ItuR1Es)
+                {
+                    if let Some(obj) = peak.as_object_mut() {
+                        obj.insert("bandplan".to_string(), bp);
+                    }
+                }
+            }
+        }
+        let mut obj = Map::new();
+        obj.insert("command".to_string(), json!("spectrum"));
+        obj.insert("device".to_string(), json!(source.info().id));
+        obj.insert("centerFreqHz".to_string(), json!(freq_hz));
+        obj.insert("sampleRateHz".to_string(), json!(sample_rate_hz));
+        obj.insert("fftSize".to_string(), json!(fft_size));
+        obj.insert(
+            "noiseFloorDbfs".to_string(),
+            json!((noise_floor * 100.0).round() / 100.0),
+        );
+        if let Some(bp) = bandplan_annotation_for_freq(freq_hz, ItuRegion::ItuR1Es) {
+            obj.insert("bandplan".to_string(), bp);
+        }
+        obj.insert("peaks".to_string(), json!(peaks_annotated));
+        obj.insert("autoId".to_string(), auto_id);
+        let payload = Value::Object(obj);
         println!("{payload}");
     } else {
         let top = report.top_candidate();
@@ -396,14 +516,27 @@ pub fn cmd_scan(
         if peak_db >= floor + threshold_db {
             let peak_freq =
                 bin_to_freq_hz(peak_bin, fft_size, freq as f64, f64::from(sample_rate_hz));
-            let hit = json!({
-                "centerFreqHz": freq,
-                "peakFreqHz": peak_freq.round(),
-                "powerDbfs": (peak_db * 100.0).round() / 100.0,
-                "noiseFloorDbfs": (floor * 100.0).round() / 100.0,
-                "snrDb": ((peak_db - floor) * 100.0).round() / 100.0,
-                "autoId": auto_id_to_json(&report),
-            });
+            let peak_freq_u64 = peak_freq.round().max(0.0) as u64;
+            let mut hit_obj = Map::new();
+            hit_obj.insert("centerFreqHz".to_string(), json!(freq));
+            hit_obj.insert("peakFreqHz".to_string(), json!(peak_freq.round()));
+            hit_obj.insert(
+                "powerDbfs".to_string(),
+                json!((peak_db * 100.0).round() / 100.0),
+            );
+            hit_obj.insert(
+                "noiseFloorDbfs".to_string(),
+                json!((floor * 100.0).round() / 100.0),
+            );
+            hit_obj.insert(
+                "snrDb".to_string(),
+                json!(((peak_db - floor) * 100.0).round() / 100.0),
+            );
+            if let Some(bp) = bandplan_annotation_for_freq(peak_freq_u64, ItuRegion::ItuR1Es) {
+                hit_obj.insert("bandplan".to_string(), bp);
+            }
+            hit_obj.insert("autoId".to_string(), auto_id_to_json(&report));
+            let hit = Value::Object(hit_obj);
             if json_out {
                 println!("{hit}");
             } else {
