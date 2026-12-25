@@ -4,13 +4,19 @@ use std::f32::consts::TAU;
 
 use num_complex::Complex32;
 
+pub mod auto_id;
 pub mod decimator;
 pub mod demod;
 pub mod dnr;
 pub mod pool;
 pub mod resampler;
 pub mod spectrum;
+pub mod tx_mod;
 
+pub use auto_id::{
+    classify_features, classify_signal, extract_features, identify_with_spectrum, AutoIdReport,
+    ModeCandidate, SignalFeatures, SignalMode, AUTO_ID_MODE_COUNT,
+};
 pub use decimator::{design_half_band_taps, HalfBandCascade, HalfBandOrder, HalfBandStage};
 pub use demod::{
     AmDemod, AmMode, BiquadLpf, CtcssDetector, CwDemod, DcBlocker, DeEmphasis, DeEmphasisFilter,
@@ -24,6 +30,7 @@ pub use resampler::{
     farrow_cubic_c32, farrow_cubic_f32, ClockDriftLoop, FarrowResamplerC32, FarrowResamplerF32,
 };
 pub use spectrum::{bin_to_freq_hz, SpectrumConfig, SpectrumEngine, WindowType};
+pub use tx_mod::{AmModulator, CwModulator, FmModulator, SsbModulator};
 
 /// Floor value returned for zero-energy buffers in dBFS.
 pub const DBFS_FLOOR: f32 = -120.0;
