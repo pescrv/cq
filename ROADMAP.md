@@ -4,7 +4,13 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Phase 0 — Foundations, Golden Oracle & CI (`v0.0.1`, Complete Bootstrap)
+### Wave 4 Status (Current — `117` Workspace Tests Passing)
+- **Local CI (`B-06`)**: `117` workspace tests passing without hardware (`SimDevice` + synthetic RF verification).
+- **Decoders**: Wave 1 synthetic oracle suite (ADS-B, APRS, AIS, ACARS, CW, POCSAG, FT8/FT4, NOAA APT) plus Wave 2 **Meteor-M2 LRPT** pipeline landed on `main`.
+- **Engine & CLI**: Multi-SDR integration tests and `cq-sentinel bench` CLI wiring landed on `main`.
+- **Benchmarks harness**: Static validator (`benchmarks/validate_harness.py`) confirms `golden_manifest.json`, `results_schema.json`, executable shell scripts, `--help`, and `--dry-run` invariants without external RF binaries. Real comparisons against `jt9`, `direwolf`, `readsb`, and `satdump` remain gated on `B-03` pinned fixtures.
+
+### Phase 0 — Foundations, Golden Oracle & CI (`v0.0.1`, Complete)
 - 6-crate Rust workspace (`cq-protocol`, `cq-dsp`, `cq-hw`, `cq-decoders`, `cq-engine`, `cq-sentinel`).
 - Licenses (`AGPL-3.0-or-later` + `cq-protocol` `MIT OR Apache-2.0`), `TRADEMARK.md`, `GOVERNANCE.md`, `AI_POLICY.md`, `SECURITY.md`, `VOUCHED.td`, DCO CI, `cargo-deny`.
 - Hardware-free `SimDevice`, `DeviceArbiter` lease/VfoSlice invariants, ITU regional `TxSafetyInterlock`, and `cq-sentinel doctor --json`.
