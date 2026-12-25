@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "description": "Pinned golden RF verification manifest for CQ (aligned with docs/RF_VERIFICATION.md)",
+  "reference_baseline": {
+    "source": "SDRStudio/tests/rf_verification/rf_decoder_verify.cpp",
+    "regression_gate_db": 0.0,
+    "suites": [
+      "adsb_1090es",
+      "aprs_bell202_1200",
+      "ais_gmsk_9600",
+      "ft8_ldpc_awgn_collision",
+      "acars_am_msk_2400",
+      "dmr_4fsk_c4fm",
+      "cw_skimmer_multichannel",
+      "ota_stress_watterson_qrm",
+      "noaa_apt_2400",
+      "lora_css_sf11",
+      "aprs_igate_tnc2"
+    ]
+  },
+  "tier1_gates": {
+    "hot_path_heap_allocations": 0,
+    "max_fixture_size_bytes": 1048576,
+    "dsp_checks": [
+      "iq_pool_zero_alloc",
+      "spectrum_fft_shift_dbfs",
+      "halfband_simd_decimation",
+      "farrow_pi_clock_drift_50ppm",
+      "nfm_ctcss_squelch_burst_reject",
+      "wfm_deemphasis_50us_75us",
+      "am_sam_pll_lock",
+      "ssb_hilbert_sideband_rejection",
+      "cw_narrowband_selectivity",
+      "wiener_dnr_noise_reduction"
+    ]
+  },
+  "tier2_hil_fixtures": [
+    {
+      "id": "wa8lmf_tnc_test_cd",
+      "protocol": "aprs_1200",
+      "reference_tool": "direwolf",
+      "sha256": "TBD_PIN_BEFORE_CI",
+      "gate": "decoded_frames >= reference"
+    },
+    {
+      "id": "ft8_awgn_watterson_suite",
+      "protocol": "ft8",
+      "reference_tool": "wsjtx_jt9",
+      "snr_points_db": [-15.0, -18.0, -19.0, -21.0],
+      "sha256": "TBD_PIN_BEFORE_CI",
+      "gate": "0.0 dB sensitivity regression"
+    },
+    {
+      "id": "adsb_1090_sample_cf32",
+      "protocol": "adsb",
+      "reference_tool": "readsb",
+      "sample_rate_hz": 2048000,
+      "datatype": "cf32_le",
+      "sha256": "TBD_PIN_BEFORE_CI",
+      "gate": "valid_crc_frames_per_min >= reference"
+    },
+    {
+      "id": "meteor_m2_lrpt_passes",
+      "protocol": "meteor_lrpt",
+      "reference_tool": "satdump",
+      "min_passes": 5,
+      "sha256": "TBD_PIN_BEFORE_CI",
+      "gate": "cadu_count >= 0.95 * reference"
+    }
+  ]
+}

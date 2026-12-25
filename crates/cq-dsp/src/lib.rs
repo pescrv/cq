@@ -1,104 +1,32 @@
 //! Zero-alloc real-time DSP primitives and lock-free IQ ring buffers for CQ.
 
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 use num_complex::Complex32;
-use rtrb::{Consumer, Producer, RingBuffer};
+
+pub mod decimator;
+pub mod demod;
+pub mod dnr;
+pub mod pool;
+pub mod resampler;
+pub mod spectrum;
+
+pub use decimator::{design_half_band_taps, HalfBandCascade, HalfBandOrder, HalfBandStage};
+pub use demod::{
+    AmDemod, AmMode, BiquadLpf, CtcssDetector, CwDemod, DcBlocker, DeEmphasis, DeEmphasisFilter,
+    FmDiscriminator, NfmConfig, NfmDemod, NfmStats, Sideband, SsbDemod, WfmDemod, CTCSS_TONES_HZ,
+};
+pub use dnr::{WienerDnr, WienerDnrConfig};
+pub use pool::{
+    iq_pool, iq_ring, IqBlock, IqPoolConsumer, IqPoolProducer, IqRingConsumer, IqRingProducer,
+};
+pub use resampler::{
+    farrow_cubic_c32, farrow_cubic_f32, ClockDriftLoop, FarrowResamplerC32, FarrowResamplerF32,
+};
+pub use spectrum::{bin_to_freq_hz, SpectrumConfig, SpectrumEngine, WindowType};
 
 /// Floor value returned for zero-energy buffers in dBFS.
 pub const DBFS_FLOOR: f32 = -120.0;
-
-/// Cache-line-aligned IQ sample block passed between OS DSP threads.
-#[repr(C, align(64))]
-#[derive(Debug, Clone)]
-pub struct IqBlock {
-    pub samples: Vec<Complex32>,
-    pub center_freq_hz: u64,
-    pub sample_rate_hz: u32,
-    pub timestamp_ns: u64,
-    pub sequence: u64,
-    pub discontinuity: bool,
-}
-
-impl IqBlock {
-    pub fn new(
-        samples: Vec<Complex32>,
-        center_freq_hz: u64,
-        sample_rate_hz: u32,
-        timestamp_ns: u64,
-        sequence: u64,
-        discontinuity: bool,
-    ) -> Self {
-        Self {
-            samples,
-            center_freq_hz,
-            sample_rate_hz,
-            timestamp_ns,
-            sequence,
-            discontinuity,
-        }
-    }
-}
-
-/// Producer side of a lock-free SPSC `IqBlock` ring buffer with drop accounting.
-pub struct IqRingProducer {
-    inner: Producer<IqBlock>,
-    dropped: Arc<AtomicU64>,
-    sent: u64,
-}
-
-impl IqRingProducer {
-    /// Push a block without blocking. Returns `false` and increments the drop counter if full.
-    pub fn try_push(&mut self, block: IqBlock) -> bool {
-        if self.inner.push(block).is_ok() {
-            self.sent += 1;
-            true
-        } else {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-            false
-        }
-    }
-
-    pub fn dropped_blocks(&self) -> u64 {
-        self.dropped.load(Ordering::Relaxed)
-    }
-
-    pub fn sent_blocks(&self) -> u64 {
-        self.sent
-    }
-}
-
-/// Consumer side of a lock-free SPSC `IqBlock` ring buffer.
-pub struct IqRingConsumer {
-    inner: Consumer<IqBlock>,
-    dropped: Arc<AtomicU64>,
-}
-
-impl IqRingConsumer {
-    pub fn try_pop(&mut self) -> Option<IqBlock> {
-        self.inner.pop().ok()
-    }
-
-    pub fn dropped_blocks(&self) -> u64 {
-        self.dropped.load(Ordering::Relaxed)
-    }
-}
-
-/// Create a bounded, lock-free SPSC IQ ring buffer.
-pub fn iq_ring(capacity: usize) -> (IqRingProducer, IqRingConsumer) {
-    let (tx, rx) = RingBuffer::new(capacity);
-    let dropped = Arc::new(AtomicU64::new(0));
-    (
-        IqRingProducer {
-            inner: tx,
-            dropped: Arc::clone(&dropped),
-            sent: 0,
-        },
-        IqRingConsumer { inner: rx, dropped },
-    )
-}
 
 /// Compute average power in dBFS for a slice of complex IQ samples.
 pub fn mean_power_dbfs(samples: &[Complex32]) -> f32 {
@@ -120,7 +48,7 @@ pub fn peak_power_dbfs(samples: &[Complex32]) -> f32 {
 }
 
 #[inline]
-fn power_to_dbfs(power: f32) -> f32 {
+pub(crate) fn power_to_dbfs(power: f32) -> f32 {
     if power <= 1.0e-12 {
         DBFS_FLOOR
     } else {
@@ -199,35 +127,6 @@ impl Nco {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn iq_block_is_64_byte_aligned() {
-        assert_eq!(std::mem::align_of::<IqBlock>(), 64);
-    }
-
-    #[test]
-    fn ring_buffer_tracks_pushes_pops_and_drops() {
-        let (mut tx, mut rx) = iq_ring(2);
-        let mk = |seq| {
-            IqBlock::new(
-                vec![Complex32::new(1.0, 0.0)],
-                145_775_000,
-                2_048_000,
-                0,
-                seq,
-                false,
-            )
-        };
-        assert!(tx.try_push(mk(0)));
-        assert!(tx.try_push(mk(1)));
-        assert!(!tx.try_push(mk(2)));
-        assert_eq!(tx.sent_blocks(), 2);
-        assert_eq!(tx.dropped_blocks(), 1);
-        assert_eq!(rx.dropped_blocks(), 1);
-        assert_eq!(rx.try_pop().expect("seq 0").sequence, 0);
-        assert_eq!(rx.try_pop().expect("seq 1").sequence, 1);
-        assert!(rx.try_pop().is_none());
-    }
 
     #[test]
     fn dbfs_and_squelch_behave_as_expected() {
