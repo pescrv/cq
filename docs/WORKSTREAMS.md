@@ -1,8 +1,11 @@
 # Workstreams & Parallel Sprint Plan (24h Google AI Pro Budget)
 
-To maximize 24-hour progress within a shared Google AI Pro quota (80% starting pool, 5-hour refresh windows) and limited disk on `oracle-server` (`5.9 GiB` free after Rust install):
+To maximize 24-hour progress within a shared Google AI Pro quota (80% starting pool, 5-hour refresh windows) and keep the root disk healthy on `oracle-server` (heavy build/cache storage lives on the 147 GiB secondary volume `/mnt/data`):
 
-- **Shared Cargo Cache**: `/home/ubuntu/.cargo/config.toml` points all worktrees to `/home/ubuntu/.cache/cq-cargo-target` with `jobs = 2`.
+- **Shared Storage on `/mnt/data`**:
+  - `/home/ubuntu/.cargo/config.toml` points all worktrees to **`/mnt/data/cq/cargo-target`** (with compatibility symlink `/home/ubuntu/.cache/cq-cargo-target -> /mnt/data/cq/cargo-target`) and `jobs = 2`.
+  - RF fixtures: `/mnt/data/cq/fixtures`; release/benchmark artifacts: `/mnt/data/cq/artifacts`; CQ worktree target directory: `/mnt/data/cq/worktrees`.
+  - Toolchain/package caches live on `/mnt/data/rust/{rustup,cargo-registry}` and `/mnt/data/caches/npm` (symlinked from `~/.rustup`, `~/.cargo/registry`, and `~/.npm`).
 - **Model Discipline**: All worker threads use **`Gemini Helium`** (`low` for non-tech markdown/TOML, `medium` for protocol/engine/web/DevOps, `high` only for `cq-dsp`, `cq-hw`, and `cq-decoders`). Never spawn `Gemini Neon` or `Claude Opus` for routine worker threads.
 - **Wave Control**: Run Wave 1 (5 parallel threads with **strictly disjoint file ownership**) first. Wave 2 threads are created **idle (0 tokens)** until Wave 1 merges cleanly into `main`.
 
