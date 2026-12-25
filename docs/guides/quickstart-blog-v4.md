@@ -2,7 +2,7 @@
 
 This guide prepares a host for the **RTL-SDR Blog V4** (R828D tuner + integrated HF upconverter) and runs `cq-sentinel doctor --json` to verify host readiness and engine self-tests.
 
-> **Current release note (Wave 9 — `origin/main` `245b532`, `198` workspace tests):** `cq-sentinel` ships `doctor [--json] [--fix]`, `spectrum`, `tune`, `scan`, `decode`, `record`, `sat`, `watch`, RX-only `mcp` (stdio JSON-RPC 2.0, async `JobId`, ~4 KB cap, `session.json`), and `serve` (pure-Rust RFC 6455 Bridge WebSocket emitting `SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames with exhaustive `41/41` `BridgeRpcCall` dispatch + `rigctl` TCP `:4532`). Note that `doctor --fix` currently emits a non-destructive dry-run remediation plan without modifying system files, and live `rtl-sdr-blog` capture (`hw-rtlsdr-c`) remains pending physical HIL (`B-03`).
+> **Current release note (Wave 10 — `origin/main` `403afa7`, `208` workspace tests):** `cq-sentinel` ships `doctor [--json] [--fix]`, `spectrum`, `tune`, `scan`, `decode`, `record`, `sat`, `watch`, RX-only `mcp` (stdio JSON-RPC 2.0, async `JobId`, ~4 KB cap, `session.json`), and `serve` (pure-Rust RFC 6455 Bridge WebSocket emitting `SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames with exhaustive `41/41` `BridgeRpcCall` dispatch + `rigctl` TCP `:4532`). Wave 10 adds the embedded ITU bandplan registry and `TxPipeline` loopback modulators (`cq-engine`), plus deterministic `cq_dsp::auto_id` wiring into MCP `rf_identify_signal` / `rf_survey_band` and CLI `spectrum --json` / `scan --json`. Note that `doctor --fix` currently emits a non-destructive dry-run remediation plan without modifying system files, and live `rtl-sdr-blog` capture (`hw-rtlsdr-c`) remains pending physical HIL (`B-03`).
 
 ---
 

@@ -8,14 +8,14 @@
 
 ---
 
-## Wave 9 Implementation Status (`origin/main` `245b532`)
+## Wave 10 Implementation Status (`origin/main` `403afa7`)
 
 | Component | Status on `main` | Verification |
 | :--- | :--- | :--- |
 | **`cq-sentinel serve`** (RFC 6455 WS `:5259` + `rigctl` TCP `:4532` + `--thin-stream` + `--json`) | **Implemented (Wave 3+, hardened Wave 6–9)** | Verified hardware-free against `SimDevice` in `crates/cq-sentinel/tests/integration.rs` (handshake, `bridge.ping`, `engine.getState`, `source.start` pushing all 5 binary frame tags, `rigctl` round-trip, Thin-Stream edge cases). **`41/41` `BridgeRpcCall` variants exhaustively handled in `serve.rs`** (compiler-enforced, zero catch-all fallthrough stubs left) with RX-only default + `check_tx_loopback_ready` enforcement (see [`BRIDGE_PROTOCOL_VECTORS.md` §4.2](./BRIDGE_PROTOCOL_VECTORS.md#42-wave-9-servers-dispatch-coverage-41-bridgerpccall-variants)). |
 | **`cq-sentinel mcp`** (stdio JSON-RPC 2.0, 14 tools, `JobId`, ~4 KB cap, RX-only default) | **Implemented (Wave 3+, hardened Wave 8–9)** | Verified in `integration.rs` and `mcp.rs` unit tests (`initialize`, `tools/list`, RX-only guard blocking `rf_tx_loopback arm`, async `rf_satellite` + `rf_job_cancel`, JSON-RPC `-32600` & async cancel-race fixes in W8-2 `672a960`). |
 | **`session.json` discovery descriptor** (`SessionInfo`, camelCase) | **Implemented (Wave 3)** | Written by `cq-sentinel serve` at `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (fallback temp dir) and auto-loaded by `cq-sentinel mcp`. |
-| **`cq-protocol`** (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG`, `ThinStreamPacket`, `BridgeRpcCall`, `rigctl`) | **Implemented (Wave 1+, docs aligned Wave 6)** | Unit tests passing in `cq-protocol` (26 tests). `cq-sentinel` has 32 tests (15 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 11 `integration`). Workspace suite (Wave 9): **198/198 passing**. |
+| **`cq-protocol`** (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG`, `ThinStreamPacket`, `BridgeRpcCall`, `rigctl`) | **Implemented (Wave 1+, docs aligned Wave 6)** | Unit tests passing in `cq-protocol` (26 tests). `cq-sentinel` has 36 tests (17 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 13 `integration`). Workspace suite (Wave 10): **208/208 passing**. |
 | **Physical SDR HIL (`B-03`)** (RTL-SDR Blog V4 60-min soak, PlutoSDR `iiod`, SpyServer, real M2-3/M2-4 LRPT passes) | **Pending (`B-03`)** | Tracked in [`docs/USER_BLOCKERS.md`](../USER_BLOCKERS.md). `serve` currently binds `SimDevice` (`sim:0`); live hardware backends remain behind loopback mocks / `hw-rtlsdr-c` scaffolding until `B-03` executes. |
 
 ---
