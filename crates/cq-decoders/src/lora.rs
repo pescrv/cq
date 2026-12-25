@@ -142,8 +142,11 @@ fn dechirp_fft(
             best_bin = k;
         }
     }
+    if !total_pow.is_finite() || !best_pow.is_finite() || best_pow <= 1e-12 {
+        return (0, 0.0, 0.0);
+    }
     let noise_pow = ((total_pow - best_pow).max(1e-12)) / ((n.saturating_sub(1)).max(1) as f32);
-    let snr_db = 10.0 * (best_pow.max(1e-12) / noise_pow).log10();
+    let snr_db = 10.0 * (best_pow / noise_pow).log10();
     let mag = best_pow.sqrt() / n as f32;
     (best_bin, mag, snr_db.clamp(0.0, 60.0))
 }
@@ -613,7 +616,7 @@ impl LoraDecoder {
                 sfd_start -= n;
             }
         }
-        if sfd_start < 2 * n {
+        if sfd_start < 2 * n || sfd_start > self.iq_buf.len() {
             return None;
         }
 
@@ -917,5 +920,140 @@ mod tests {
             assert_eq!(pkts[0].sync_word, 0x12);
             assert_eq!(pkts[0].cr, 4);
         }
+    }
+
+    fn simple_iq_noise(seed: u64, pairs: usize, scale: f32) -> Vec<f32> {
+        let mut s = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        (0..pairs * 2)
+            .map(|_| {
+                s ^= s >> 12;
+                s ^= s << 25;
+                s ^= s >> 27;
+                let u =
+                    ((s.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as f32) / (1u32 << 24) as f32;
+                (u * 2.0 - 1.0) * scale
+            })
+            .collect()
+    }
+
+    #[test]
+    fn corrupted_header_crc_and_preamble_rejected() {
+        let spec = crate::DecoderRegistry.get("lora").expect("lora").clone();
+        let cfg = LoraConfig {
+            spreading_factor: 7,
+            bandwidth_hz: 125_000,
+            sync_word: Some(0x12),
+            ..LoraConfig::default()
+        };
+        let n = cfg.symbol_bins();
+        let full = encode_lora_iq(b"VALID-PAYLOAD", cfg, 4, true, 8);
+
+        // Truncated packet (preamble + sync + SFD + partial header only).
+        let trunc_len = (8 + 2 + 4) * n * 2;
+        let mut dec_trunc = LoraDecoder::with_config(spec.clone(), cfg);
+        assert_eq!(dec_trunc.process_iq(&full[..trunc_len], 125_000), []);
+
+        // Short preamble (< min_preamble_symbols = 4) rejected.
+        let short_pre = encode_lora_iq(b"SHORT-PRE", cfg, 4, true, 2);
+        let mut dec_short = LoraDecoder::with_config(spec.clone(), cfg);
+        assert_eq!(dec_short.process_iq(&short_pre, 125_000), []);
+
+        // Corrupted payload symbols (overwrite trailing payload with downchirps) fail CRC-16.
+        let mut bad_crc = full.clone();
+        let down = generate_chirp(7, false);
+        let pay_start_pair = bad_crc.len() / 2 - 4 * n;
+        for i in 0..4 * n {
+            let (re, im) = down[i % n];
+            bad_crc[(pay_start_pair + i) * 2] = re;
+            bad_crc[(pay_start_pair + i) * 2 + 1] = im;
+        }
+        let mut dec_crc = LoraDecoder::with_config(spec.clone(), cfg);
+        assert_eq!(dec_crc.process_iq(&bad_crc, 125_000), []);
+
+        // Corrupted explicit header (overwrite first 4 header symbols after 2.25 SFD).
+        let mut bad_hdr = full;
+        let hdr_start_pair = (8 + 2 + 2) * n + n / 4;
+        for i in 0..4 * n {
+            let (re, im) = down[i % n];
+            bad_hdr[(hdr_start_pair + i) * 2] = re;
+            bad_hdr[(hdr_start_pair + i) * 2 + 1] = im;
+        }
+        let mut dec_hdr = LoraDecoder::with_config(spec.clone(), cfg);
+        assert_eq!(dec_hdr.process_iq(&bad_hdr, 125_000), []);
+
+        // Wrong sync word rejected even when header and CRC are valid.
+        let cfg_tx = LoraConfig {
+            sync_word: Some(0x34),
+            ..cfg
+        };
+        let wrong_sw = encode_lora_iq(b"WRONG-SW", cfg_tx, 4, true, 8);
+        let mut dec_sw = LoraDecoder::with_config(spec, cfg);
+        assert_eq!(dec_sw.process_iq(&wrong_sw, 125_000), []);
+    }
+
+    #[test]
+    fn noise_silence_non_finite_and_low_snr_stability() {
+        let spec = crate::DecoderRegistry.get("lora").expect("lora").clone();
+        let cfg = LoraConfig {
+            spreading_factor: 7,
+            bandwidth_hz: 125_000,
+            sync_word: None,
+            ..LoraConfig::default()
+        };
+        let n = cfg.symbol_bins();
+        let down = generate_chirp(7, false);
+        let mut fft = FftPlan::new(n);
+        let mut buf = vec![C32::default(); n];
+
+        // Digital silence, NaN, Inf, and overflow-magnitude IQ must report 0.0 dB SNR.
+        for sym in [
+            vec![(0.0f32, 0.0f32); n],
+            vec![(f32::NAN, 0.0f32); n],
+            vec![(f32::INFINITY, f32::NEG_INFINITY); n],
+            vec![(1e20f32, 1e20f32); n],
+        ] {
+            let (bin, mag, snr) = dechirp_fft(&sym, &down, &mut fft, &mut buf);
+            assert_eq!(bin, 0);
+            assert_eq!(mag.to_bits(), 0.0f32.to_bits());
+            assert_eq!(snr.to_bits(), 0.0f32.to_bits());
+        }
+
+        // Streaming stability across degenerate and heavy-noise buffers.
+        for iq in [
+            vec![0.0f32; n * 40 * 2],
+            vec![f32::NAN; n * 40 * 2],
+            vec![f32::INFINITY; n * 40 * 2],
+            vec![1e20f32; n * 40 * 2],
+            simple_iq_noise(0xABCD_0001, n * 100, 1.0),
+        ] {
+            let mut dec = LoraDecoder::with_config(spec.clone(), cfg);
+            let pkts = dec.process_iq(&iq, 125_000);
+            assert!(pkts.is_empty(), "unexpected LoRa false-positive packet");
+        }
+    }
+
+    #[test]
+    fn deterministic_repeatability_fixed_seed() {
+        let spec = crate::DecoderRegistry.get("lora").expect("lora").clone();
+        let cfg = LoraConfig {
+            spreading_factor: 7,
+            bandwidth_hz: 125_000,
+            sync_word: Some(0x12),
+            ..LoraConfig::default()
+        };
+        let mut iq = vec![0.0f32; 50];
+        iq.extend(encode_lora_iq(b"REPEAT-OK", cfg, 4, true, 8));
+        iq.extend(std::iter::repeat_n(0.0f32, 128 * 4 * 2));
+        let noise = simple_iq_noise(0x5EED_CAFE, iq.len() / 2, 0.25);
+        for (s, n) in iq.iter_mut().zip(noise) {
+            *s += n;
+        }
+
+        let mut d1 = LoraDecoder::with_config(spec.clone(), cfg);
+        let mut d2 = LoraDecoder::with_config(spec, cfg);
+        assert_eq!(
+            d1.push_audio_or_iq(&iq, 125_000),
+            d2.push_audio_or_iq(&iq, 125_000)
+        );
     }
 }

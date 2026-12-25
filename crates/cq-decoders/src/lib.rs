@@ -317,4 +317,74 @@ mod tests {
             assert_eq!(dec.spec().status, DecoderStatus::Experimental);
         }
     }
+
+    #[test]
+    fn wave5_registry_metadata_is_accurate_and_experimental() {
+        let reg = DecoderRegistry;
+        let all = reg.all();
+
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for spec in all {
+            assert!(
+                seen_ids.insert(spec.id),
+                "duplicate decoder id: {}",
+                spec.id
+            );
+            assert!(
+                !spec.display_name.trim().is_empty(),
+                "empty display name for {}",
+                spec.id
+            );
+            assert!(spec.bandwidth_hz > 0, "zero bandwidth for {}", spec.id);
+            assert_eq!(
+                spec.status,
+                DecoderStatus::Experimental,
+                "decoder {} must remain Experimental until external parity",
+                spec.id
+            );
+            let lower = spec.display_name.to_ascii_lowercase();
+            for forbidden in [
+                "verified",
+                "certified",
+                "production",
+                "field-tested",
+                "hardware",
+            ] {
+                assert!(
+                    !lower.contains(forbidden),
+                    "overstated claim '{forbidden}' in display_name for {}",
+                    spec.id
+                );
+            }
+        }
+
+        let dmr = reg.get("dmr").expect("dmr");
+        assert_eq!(dmr.display_name, "DMR (Tier II)");
+        assert_eq!(dmr.kind, DecoderKind::Streaming);
+        assert_eq!(dmr.default_freq_hz(ItuRegion::ItuR1Es), 438_800_000);
+        assert_eq!(dmr.default_freq_hz(ItuRegion::ItuR2Us), 444_000_000);
+        assert_eq!(dmr.default_freq_hz(ItuRegion::ItuR3Jp), 438_800_000);
+        assert_eq!(dmr.bandwidth_hz, 12_500);
+        assert!(reg.create_streaming("dmr").is_some());
+        assert!(reg.create_utc_windowed("dmr").is_none());
+
+        let lora = reg.get("lora").expect("lora");
+        assert_eq!(lora.display_name, "LoRa CSS (ISM)");
+        assert_eq!(lora.kind, DecoderKind::Streaming);
+        assert_eq!(lora.default_freq_hz(ItuRegion::ItuR1Es), 868_100_000);
+        assert_eq!(lora.default_freq_hz(ItuRegion::ItuR2Us), 906_875_000);
+        assert_eq!(lora.default_freq_hz(ItuRegion::ItuR3Jp), 868_100_000);
+        assert_eq!(lora.bandwidth_hz, 125_000);
+        assert!(reg.create_streaming("lora").is_some());
+        assert!(reg.create_utc_windowed("lora").is_none());
+
+        let vor = reg.get("vor").expect("vor");
+        assert_eq!(vor.display_name, "VHF Omnidirectional Range (VOR)");
+        assert_eq!(vor.kind, DecoderKind::Streaming);
+        assert_eq!(vor.default_freq_hz(ItuRegion::ItuR1Es), 112_000_000);
+        assert_eq!(vor.default_freq_hz(ItuRegion::ItuR2Us), 112_000_000);
+        assert_eq!(vor.bandwidth_hz, 25_000);
+        assert!(reg.create_streaming("vor").is_some());
+        assert!(reg.create_utc_windowed("vor").is_none());
+    }
 }
