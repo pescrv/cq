@@ -155,6 +155,8 @@ dependencies = [
  "cq-dsp",
  "cq-protocol",
  "num-complex",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 

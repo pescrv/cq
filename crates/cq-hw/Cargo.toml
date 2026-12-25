@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-description = "Hardware backends, SimDevice, and mandatory ITU TX safety interlock for CQ"
+description = "Hardware backends, SimDevice, SigMF v1.0.0, rtl_tcp, host diagnostics, and mandatory ITU TX safety interlock for CQ"
 
 [lints]
 workspace = true
@@ -24,4 +24,6 @@ hw-soapy-dlopen = []
 cq-dsp.workspace = true
 cq-protocol.workspace = true
 num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true

@@ -1,10 +1,37 @@
-//! SDR hardware abstraction, deterministic `SimDevice`, and mandatory ITU `TxSafetyInterlock`.
+//! SDR hardware abstraction, deterministic `SimDevice`, `SigMF` v1.0.0 streaming,
+//! `rtl_tcp` client, cross-platform host diagnostics, feature-gated C/dlopen backends,
+//! and mandatory ITU `TxSafetyInterlock`.
+
+pub mod doctor;
+pub mod rtl_tcp;
+pub mod sigmf;
+pub mod sim;
+
+#[cfg(feature = "hw-rtlsdr-c")]
+pub mod rtlsdr_c;
+
+#[cfg(feature = "hw-soapy-dlopen")]
+pub mod soapy_dlopen;
 
 use cq_dsp::IqBlock;
-use cq_protocol::{DeviceInfo, DeviceRole, ItuRegion};
-use num_complex::Complex32;
-use std::f32::consts::TAU;
+use cq_protocol::{DeviceInfo, ItuRegion};
 use thiserror::Error;
+
+pub use doctor::{
+    check_backend_capabilities, check_linux_dvb_modules, check_linux_udev_rules, check_macos_host,
+    check_usb_sdr_devices, check_windows_host, classify_usb_sdr, detect_known_usb_devices,
+    parse_proc_modules_dvb, parse_sysfs_usb_entry, run_host_diagnostics, UsbSdrDevice, UsbSdrKind,
+};
+pub use rtl_tcp::{
+    RtlTcpCommand, RtlTcpDongleInfo, RtlTcpSource, RtlTcpTunerType, DEFAULT_RTL_TCP_TIMEOUT,
+    RTL_TCP_HEADER_LEN, RTL_TCP_MAGIC,
+};
+pub use sigmf::{
+    ci16_le_to_complex, complex_to_ci16_le, complex_to_cu8, cu8_to_complex, SigMfAnnotation,
+    SigMfCapture, SigMfDataType, SigMfGlobal, SigMfMeta, SigMfPathPair, SigMfSink, SigMfSource,
+    SIGMF_VERSION,
+};
+pub use sim::{SimCarrier, SimDevice, DEFAULT_SIM_SEED};
 
 /// Hardware layer errors.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -19,9 +46,20 @@ pub enum HwError {
     InvalidSampleRate(u32),
     #[error("device unavailable: {0}")]
     Unavailable(String),
+    #[error("I/O error: {0}")]
+    Io(String),
+    #[error("invalid SigMF recording: {0}")]
+    InvalidSigMf(String),
+    #[error("protocol error: {0}")]
+    Protocol(String),
+    #[error("end of IQ stream")]
+    EndOfStream,
+    #[error("hardware device error: {0}")]
+    DeviceError(String),
 }
 
-/// Unified trait isolating hardware drivers (including GPL `rtl-sdr-blog` behind `hw-rtlsdr-c`).
+/// Unified trait isolating hardware drivers (including GPL `rtl-sdr-blog` behind `hw-rtlsdr-c`
+/// and runtime-loaded `libSoapySDR` behind `hw-soapy-dlopen`).
 pub trait SdrBackend: Send {
     fn info(&self) -> &DeviceInfo;
     fn tune(&mut self, center_freq_hz: u64) -> Result<(), HwError>;
@@ -147,104 +185,6 @@ impl TxSafetyInterlock {
             });
         }
         Ok(())
-    }
-}
-
-/// Deterministic synthetic IQ device for hardware-free CI and `cq-sentinel doctor` self-tests.
-pub struct SimDevice {
-    info: DeviceInfo,
-    center_freq_hz: u64,
-    sample_rate_hz: u32,
-    tone_offset_hz: f32,
-    tone_amp: f32,
-    noise_amp: f32,
-    phase: f32,
-    rng_state: u64,
-    sequence: u64,
-}
-
-impl SimDevice {
-    pub fn new(center_freq_hz: u64, sample_rate_hz: u32) -> Self {
-        Self {
-            info: DeviceInfo {
-                id: "sim:0".to_string(),
-                label: "CQ Deterministic SimDevice".to_string(),
-                driver: "sim".to_string(),
-                min_freq_hz: 100_000,
-                max_freq_hz: 6_000_000_000,
-                max_sample_rate_hz: 20_000_000,
-                role: DeviceRole::Shared,
-                can_tx: false,
-            },
-            center_freq_hz,
-            sample_rate_hz,
-            tone_offset_hz: 12_500.0,
-            tone_amp: 0.25,
-            noise_amp: 0.01,
-            phase: 0.0,
-            rng_state: 0x00EA_416C_2026_1225,
-            sequence: 0,
-        }
-    }
-
-    fn next_noise(&mut self) -> f32 {
-        // Deterministic xorshift64* mapped to [-1.0, 1.0].
-        let mut x = self.rng_state;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.rng_state = x;
-        let v = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
-        let unit = ((v >> 40) as f32) / ((1u32 << 24) as f32);
-        (unit * 2.0 - 1.0) * self.noise_amp
-    }
-}
-
-impl SdrBackend for SimDevice {
-    fn info(&self) -> &DeviceInfo {
-        &self.info
-    }
-
-    fn tune(&mut self, center_freq_hz: u64) -> Result<(), HwError> {
-        self.center_freq_hz = center_freq_hz;
-        Ok(())
-    }
-
-    fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), HwError> {
-        if sample_rate_hz == 0 {
-            return Err(HwError::InvalidSampleRate(sample_rate_hz));
-        }
-        self.sample_rate_hz = sample_rate_hz;
-        Ok(())
-    }
-
-    fn set_gain(&mut self, _gain_db: Option<f32>) -> Result<(), HwError> {
-        Ok(())
-    }
-
-    fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
-        let mut samples = Vec::with_capacity(num_samples);
-        let phase_inc = TAU * self.tone_offset_hz / (self.sample_rate_hz as f32);
-        for _ in 0..num_samples {
-            let (sin_p, cos_p) = self.phase.sin_cos();
-            let re = self.tone_amp * cos_p + self.next_noise();
-            let im = self.tone_amp * sin_p + self.next_noise();
-            samples.push(Complex32::new(re, im));
-            self.phase += phase_inc;
-            if self.phase >= TAU {
-                self.phase -= TAU;
-            }
-        }
-        let seq = self.sequence;
-        self.sequence += 1;
-        Ok(IqBlock::new(
-            samples,
-            self.center_freq_hz,
-            self.sample_rate_hz,
-            seq.saturating_mul(1_000_000),
-            seq,
-            false,
-        ))
     }
 }
 
