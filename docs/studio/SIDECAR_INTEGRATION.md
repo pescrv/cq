@@ -1,6 +1,22 @@
 # CQ Studio Sidecar Integration Guide (`cq-sentinel serve`)
 
 > Drop-in migration guide for wiring the **Tauri v2 + React 19 CQ Studio** desktop application to **`cq-sentinel serve`** as its single native sidecar — replacing legacy `sdrpp --studio-headless` and the Node.js `mcp_sdrstudio` wrapper.
+>
+> **Companion specs:**
+> - [`BRIDGE_PROTOCOL_VECTORS.md`](./BRIDGE_PROTOCOL_VECTORS.md) — Exact binary layouts, verified hex vectors (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`, Thin-Stream), `BridgeRpcCall` JSON examples & dispatch matrix, `rigctl` `:4532` smoke commands, and `session.json` schema.
+> - [`tauri-sidecar-capabilities.example.json`](./tauri-sidecar-capabilities.example.json) — Least-privilege Tauri v2 capability template (RX-only, `127.0.0.1` loopback-bound, no network exposure).
+
+---
+
+## Wave 3 Implementation Status (`origin/main` `4d3be40`)
+
+| Component | Status on `main` | Verification |
+| :--- | :--- | :--- |
+| **`cq-sentinel serve`** (RFC 6455 WS `:5259` + `rigctl` TCP `:4532` + `--thin-stream` + `--json`) | **Implemented (Wave 3)** | Verified hardware-free against `SimDevice` in `crates/cq-sentinel/tests/integration.rs` (handshake, `bridge.ping`, `engine.getState`, `source.start` pushing all 5 binary frame tags, `rigctl` round-trip). 24/41 `BridgeRpcCall` variants explicitly handled; 17 return schema-accepted `{"ok": true}` stubs (see [`BRIDGE_PROTOCOL_VECTORS.md` §4.2](./BRIDGE_PROTOCOL_VECTORS.md#42-wave-3-servers-dispatch-coverage-41-bridgerpccall-variants)). |
+| **`cq-sentinel mcp`** (stdio JSON-RPC 2.0, 14 tools, `JobId`, ~4 KB cap, RX-only default) | **Implemented (Wave 3)** | Verified in `integration.rs` (`initialize`, `tools/list`, RX-only guard blocking `rf_tx_loopback arm`, async `rf_satellite` + `rf_job_cancel`). |
+| **`session.json` discovery descriptor** (`SessionInfo`, camelCase) | **Implemented (Wave 3)** | Written by `cq-sentinel serve` at `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (fallback temp dir) and auto-loaded by `cq-sentinel mcp`. |
+| **`cq-protocol`** (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG`, `ThinStreamPacket`, `BridgeRpcCall`, `rigctl`) | **Implemented (Wave 1+)** | Unit tests passing in `cq-protocol` (25 tests). Workspace suite: **100/100 passing**. |
+| **Physical SDR HIL (`B-03`)** (RTL-SDR Blog V4 60-min soak, PlutoSDR `iiod`, SpyServer, real M2-3/M2-4 LRPT passes) | **Pending (`B-03`)** | Tracked in [`docs/USER_BLOCKERS.md`](../USER_BLOCKERS.md). `serve` currently binds `SimDevice` (`sim:0`); live hardware backends remain behind loopback mocks / `hw-rtlsdr-c` scaffolding until `B-03` executes. |
 
 ---
 
@@ -16,17 +32,17 @@ Modeled on `mpv` / `dockerd`, **CQ Studio** never embeds the DSP engine inside t
 ```mermaid
 flowchart LR
     CLI["cq-sentinel CLI"] -->|"in-process or session.json"| S["cq-sentinel serve (native sidecar)"]
-    MCP["cq-sentinel mcp (stdio/HTTP)"] -->|"session.json"| S
+    MCP["cq-sentinel mcp (stdio)"] -->|"session.json"| S
     UI["CQ Studio (Tauri v2 + React 19)"] -->|"WS :5259 (JSON-RPC + binary frames)"| S
     RIG["Hamlib / rigctl clients"] -->|"TCP :4532"| S
-    S --> HW["DeviceArbiter + SdrBackend (Blog V4 / Pluto / HackRF / Airspy / Sim)"]
+    S --> HW["DeviceArbiter + SdrBackend (SimDevice today; physical Blog V4 / Pluto / SpyServer pending B-03)"]
 ```
 
 ---
 
 ## 2. Sidecar Lifecycle
 
-### 2.1 Tauri v2 Configuration (`tauri.conf.json`)
+### 2.1 Tauri v2 Configuration (`tauri.conf.json` & Capabilities)
 
 Bundle the single native `cq-sentinel` binary as an external sidecar (`externalBin`) per target triple:
 
@@ -37,6 +53,11 @@ Bundle the single native `cq-sentinel` binary as an external sidecar (`externalB
   }
 }
 ```
+
+Copy [`tauri-sidecar-capabilities.example.json`](./tauri-sidecar-capabilities.example.json) into `src-tauri/capabilities/cq-sentinel.json` to grant least-privilege `tauri-plugin-shell` permissions:
+- **Loopback-only by default:** locks `--host` and `--rigctl-host` to `127.0.0.1` (no LAN/WAN exposure unless the user explicitly opts in).
+- **RX-only by default:** omits `--allow-loopback-tx` from sidecar rules; `cq-sentinel serve` records `"safetyMode": "rx_only"` and `mcp` blocks `rf_tx_loopback arm`.
+- **No extra network capabilities:** avoid adding `http:default` or broad remote `connect-src` CSP rules; connect strictly to `ws://127.0.0.1:<wsPort>`.
 
 ### 2.2 Single-Hash Release Guarantee (`tauri-apps/tauri-action`)
 
@@ -51,22 +72,28 @@ To guarantee that the standalone CLI binary and the sidecar bundled inside CQ St
 
 On launch, the Tauri Rust host performs **attach-or-spawn**:
 
-1. **Discover existing daemon:** Read `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (see §4). Verify the PID is alive and send `bridge.ping` over `ws_url`.
-2. **Spawn if absent/stale:** Launch the sidecar via `tauri-plugin-shell` with `cq-sentinel serve --port 5259 --rigctl-port 4532` (never pass `--studio-headless`; that flag belonged to legacy `sdrpp`).
-3. **Wait for readiness:** Poll `bridge.ping` (exponential backoff: `50 ms`, `100 ms`, `200 ms`, `400 ms`, timeout `5 s`) until `{ "ok": true, "result": { "pong": true, "port": 5259, ... } }` is returned.
-4. **Hydrate UI state:** Call `engine.getState` once on WebSocket connect to receive the full `BridgeRemoteState` snapshot (`running`, `centerFreq`, `sampleRate`, `vfos`, `radio`, `decoders`, `replay`, `sigmf`, `rigctl`, `recorder`, `tx`, `hardwareSchema`).
+1. **Discover existing daemon:** Read `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (see §4). Verify the PID is alive and send `bridge.ping` over `wsUrl`.
+2. **Spawn if absent/stale:** Launch the sidecar via `tauri-plugin-shell` using the actual Wave 3 flags (never pass legacy `--studio-headless`):
+   ```text
+   cq-sentinel serve --host 127.0.0.1 --port 5259 --rigctl-host 127.0.0.1 --rigctl-port 4532 --json
+   ```
+   Optional flags supported by `cq-sentinel serve` (`crates/cq-sentinel/src/main.rs`): `--no-rigctl`, `--thin-stream`, `--session <path>`. Passing `--json` emits one `SessionInfo` JSON line on stdout as soon as both sockets are bound (supports `--port 0` / `--rigctl-port 0` ephemeral ports).
+3. **Wait for readiness:** Poll `bridge.ping` (exponential backoff: `50 ms`, `100 ms`, `200 ms`, `400 ms`, timeout `5 s`) until `{ "id": 1, "ok": true, "result": { "pong": true, "clients": 1, "uptimeMs": ..., "port": 5259 } }` is returned.
+4. **Hydrate UI state:** Call `engine.getState` once on WebSocket connect to receive the full `BridgeRemoteState` snapshot (`running`, `centerFreq`, `sampleRate`, `viewBandwidth`, `viewOffset`, `fftMin`, `fftMax`, `selectedVfo`, `sources`, `selectedSource`, `audioStreaming`, `audioVfo`, `vfos`, `radio`, `decoders`, `replay`, `sigmf`, `rigctl`, `recorder`, `tx`; `hardwareSchema` is optional and currently omitted in `SimDevice` serve mode).
 
 ### 2.4 Graceful Shutdown (`SIGTERM`)
 
 - **Default window close (daemon detached):** Simply close the WebSocket connection. `cq-sentinel serve` continues running so background `watch`, `SatPass`, SigMF recording, and MCP sessions are unaffected.
 - **Explicit "Quit Engine" or sidecar-owned teardown:**
   1. Send `SIGTERM` (Unix) / console close signal (Windows) to the sidecar process.
-  2. `cq-sentinel` disarms TX via `TxSafetyInterlock`, flushes open SigMF/WAV/OGG buffers, releases `HardwareLease`, removes `session.json`, and exits cleanly within `3 s`.
+  2. Target contract: disarm TX via `TxSafetyInterlock`, flush open SigMF/WAV/OGG buffers, release `HardwareLease`, remove `session.json`, and exit cleanly within `3 s`. *(Wave 3 note: `serve.rs` removes `session.json` when the accept loop returns; explicit `SIGTERM` signal handling will land alongside live hardware shutdown work under `B-03`.)*
   3. Only escalate to `SIGKILL` after a `5 s` grace timeout.
 
 ---
 
 ## 3. WebSocket Bridge Mapping Table
+
+See [`BRIDGE_PROTOCOL_VECTORS.md`](./BRIDGE_PROTOCOL_VECTORS.md) for byte-level offsets, verified hex test vectors, Thin-Stream byte-budget math, JSON-RPC examples, and `rigctl` smoke commands.
 
 ### 3.1 Binary Frames (Little-Endian, `crates/cq-protocol/src/frames.rs`)
 
@@ -80,22 +107,24 @@ Wire-compatible drop-in replacement for `SdrppBridgeClient.ts`. All multi-byte n
 | **`SCON`** | 16 B | `[magic:4][count:u32][snr_db:f32][flags:u32]` + `count * 2 * f32` (`i`, `q`) | Constellation / symbol scatter plot |
 | **`SIMG`** | 32 B | `[magic:4][width:u32][row_index:u32][row_count:u32][channels:u16][flags:u16][seq:u32][timestamp_ms:u64]` + `width * row_count * channels * u8` (`channels`: `1` APT gray, `3` LRPT RGB, `4` RGBA; `flags & 0x0001` = final tile) | Progressive NOAA APT & Meteor-M2 LRPT canvas |
 
-### 3.2 Thin-Stream Framing (80–300 KB/s Default)
+### 3.2 Thin-Stream Framing (80–300 KiB/s Budget)
 
-For remote `cq-sentinel serve` deployments (LAN / Tailscale / Raspberry Pi / Bazzite), CQ applies **"compute where the antenna is"** (`crates/cq-protocol/src/thin_stream.rs`):
+For remote `cq-sentinel serve --thin-stream` deployments (LAN / Tailscale / Raspberry Pi / Bazzite), CQ applies **"compute where the antenna is"** (`crates/cq-protocol/src/thin_stream.rs`):
 
 - **16-byte envelope (`BinaryFrameHeader`):** `[tag:4B][version:u16][flags:u16][sequence:u32][payload_len:u32]` (current version `1`).
-- **Bandwidth budget:** Clamped between **80 KB/s** (`THIN_STREAM_MIN_BYTES_PER_SEC`) and **300 KB/s** (`THIN_STREAM_MAX_BYTES_PER_SEC`), defaulting to **150 KB/s** (`THIN_STREAM_DEFAULT_BYTES_PER_SEC`).
-- **Default `ThinStreamConfig` profile:** `fft_fps: 20`, `fft_bins: 1024`, `audio_bitrate_kbps: 32` (`Opus` via static `libopus`; `Pcm16` optional), `allow_raw_iq_on_lan: false`.
+- **Bandwidth budget:** Clamped between **80 KiB/s** (`81920`) and **300 KiB/s** (`307200`), defaulting to **150 KiB/s** (`153600`).
+- **Default `ThinStreamConfig` profile:** `fft_fps: 20`, `fft_bins: 1024`, `audio_bitrate_kbps: 32`, `allow_raw_iq_on_lan: false` (`86960 B/s` estimated including `SMTR` at 20 Hz).
 - **Budget presets (`ThinStreamConfig::for_budget`):**
-  - `< 120 KB/s`: 15 FPS, 1024 bins, 24 kbps audio.
-  - `120–219 KB/s`: 20 FPS, 1024 bins, 32 kbps audio (default).
-  - `>= 220 KB/s`: 30 FPS, 1536 bins, 64 kbps audio.
-- **Meter cadence:** `SMTR` sent at 20 Hz (`400 B/s`). Raw IQ streaming over the network is strictly opt-in (`allow_raw_iq_on_lan: true`).
+  - `< 120 KiB/s`: 15 FPS, 1024 bins, 24 kbps audio (`65320 B/s`).
+  - `120–219 KiB/s`: 20 FPS, 1024 bins, 32 kbps audio (`86960 B/s`, default).
+  - `>= 220 KiB/s`: 30 FPS, 1536 bins, 64 kbps audio (`193680 B/s`).
+- **Raw IQ opt-in:** Raw IQ streaming over the network is strictly opt-in (`allow_raw_iq_on_lan: true`).
 
 ### 3.3 JSON-RPC Dispatch (`crates/cq-protocol/src/rpc.rs`)
 
-Requests use `{ "id": <u64>, "method": "<name>", "params": { ... } }` (camelCase fields); responses return `{ "id": <u64|null>, "ok": <bool>, "result"?: ..., "error"?: "<msg>" }`; unsolicited server pushes use `{ "event": "<name>", "data": ... }` (e.g., `DecoderFrameEvent`).
+Requests use `{ "id": <u64>, "method": "<name>", "params"?: { ... } }` (camelCase fields); responses return `{ "id": <u64|null>, "ok": <bool>, "result"?: ..., "error"?: "<msg>" }`; unsolicited server pushes use `{ "event": "<name>", "data": ... }` (e.g., `DecoderFrameEvent`).
+
+`BridgeRpcCall` defines **41 typed methods** (24 explicitly handled in Wave 3 `serve.rs`, 17 schema-accepted fallthrough returning `{"ok": true}` — exact list in [`BRIDGE_PROTOCOL_VECTORS.md` §4.2](./BRIDGE_PROTOCOL_VECTORS.md#42-wave-3-servers-dispatch-coverage-41-bridgerpccall-variants)):
 
 | Domain | RPC Methods | Legacy Owner → V2 Owner |
 | :--- | :--- | :--- |
@@ -114,36 +143,37 @@ Requests use `{ "id": <u64>, "method": "<name>", "params": { ... } }` (camelCase
 | **APRS iGate** | `aprs.igate.getStatus`, `aprs.igate.configure` | `studio_bridge` → `cq-decoders` (`aprs`) |
 
 > [!NOTE]
-> `tx.*` calls over CQ Studio respect `TxSafetyInterlock` (mandatory ITU region bounds such as `ITU-R1` 144–146 MHz / 7.0–7.2 MHz, TOT, and 500 ms dead-man's switch). MCP (`cq-sentinel mcp`) remains strictly **RX-only + Loopback-TX** by default regardless of CQ Studio UI state.
+> `tx.*` calls over CQ Studio respect `TxSafetyInterlock` (mandatory ITU region bounds such as `ITU-R1` 144–146 MHz / 7.0–7.2 MHz, `totSec: 180` default). In Wave 3 `SimDevice` serve mode, `tx.configure` always enforces `backend: "loopback"`. MCP (`cq-sentinel mcp`) remains strictly **RX-only** by default regardless of CQ Studio UI state.
 
 ---
 
 ## 4. `session.json` Discovery & Shared `DeviceArbiter`
 
-`cq-sentinel serve` writes an atomic discovery descriptor on startup and removes it on graceful exit:
+`cq-sentinel serve` writes a discovery descriptor (`SessionInfo` in [`crates/cq-sentinel/src/mcp.rs`](../../crates/cq-sentinel/src/mcp.rs)) on startup and removes it on graceful exit:
 
-- **Linux / BSD:** `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (fallback `/run/user/$UID/cq-sentinel/session.json` or temp dir with `0600` perms)
-- **macOS:** `$TMPDIR/cq-sentinel/session.json`
-- **Windows:** `%LOCALAPPDATA%\cq-sentinel\session.json`
+- **Default path (`default_session_path`):** `$XDG_RUNTIME_DIR/cq-sentinel/session.json`
+- **Fallback (when `XDG_RUNTIME_DIR` is unset):** `<std::env::temp_dir()>/cq-sentinel/session.json`
+- **Override:** `--session <path>` on both `serve` and `mcp`.
 
-### Example Schema
+### Exact Wave 3 Schema (`camelCase`)
 
 ```json
 {
-  "version": 1,
+  "version": "0.0.1",
   "pid": 4182,
-  "ws_url": "ws://127.0.0.1:5259",
-  "rigctl_addr": "127.0.0.1:4532",
-  "itu_region": "itu-r1-es",
-  "started_at_ms": 1735150000000
+  "wsUrl": "ws://127.0.0.1:5259",
+  "wsPort": 5259,
+  "rigctlPort": 4532,
+  "thinStream": false,
+  "safetyMode": "rx_only"
 }
 ```
 
 ### How Clients Share One `DeviceArbiter`
 
-1. **CQ Studio** attaches to `ws_url` and holds a **`Ui` (priority `2`)** lease when tuning interactively.
-2. **`cq-sentinel mcp`** auto-attaches to `session.json` instead of opening a conflicting USB handle, submitting requests at **`Mcp` (priority `1`)**.
-3. **One-shot CLI commands** (`tune`, `spectrum`, `decode`, `record`) detect `session.json` and route through the running daemon when present.
+1. **CQ Studio** attaches to `wsUrl` and holds a **`Ui` (priority `2`)** lease when tuning interactively.
+2. **`cq-sentinel mcp`** auto-loads `session.json` (`load_session_info`) and reports `"attached": true` in `initialize.result.serverInfo`, submitting requests at **`Mcp` (priority `1`)**.
+3. **One-shot CLI commands** (`tune`, `spectrum`, `decode`, `record`) are designed to detect `session.json` and route through the running daemon when present.
 4. **Zero-retune sharing:** Any number of `VfoSlice` consumers fit inside one dongle's LO passband simultaneously whenever `|freq - center_freq| + bw/2 <= 0.42 * sample_rate`.
 5. **Preemption order:** `Tx (4) > SatPass (3) > Ui (2) > Mcp (1) > IdleScan (0)`, with a 30 s UI warning hook emitted before a scheduled `SatPass` preempts an active `Ui` lease.
 
@@ -156,7 +186,7 @@ Remove all legacy V1 runtime dependencies and launch paths from the CQ Studio re
 - [ ] **`sdrpp` / `sdrpp --studio-headless` / `studio_bridge` / `studio_tx`:** Remove binary bundling, C++ build steps, and `--studio-headless` spawn flags. Replace with `binaries/cq-sentinel`.
 - [ ] **Node.js `mcp_sdrstudio`:** Remove sidecar launch config and npm/node runtime requirements from Tauri packaging. Direct users to native `cq-sentinel mcp` (zero-config stdio: `["cq-sentinel", "mcp"]`).
 - [ ] **`ffmpeg`:** Remove audio transcode/recording shell-outs. Audio clips and recordings use native `cq-engine` WAV and static `libopus` OGG-Opus.
-- [ ] **`satdump`:** Remove from default installation and NOAA APT / Meteor-M2 LRPT pipelines (native Rust `SIMG` streaming lands in Phase 4). *(Optional: CQ Studio may still coordinate a user-installed external SatDump via `DeviceArbiter` strictly for niche L-band satellites such as GOES, Inmarsat, HRPT, or Orbcomm — never `kill -9`.)*
+- [ ] **`satdump`:** Remove from default installation and NOAA APT / Meteor-M2 LRPT pipelines (native Rust `SIMG` streaming is tracked in [`docs/rfcs/0001-meteor-m2-lrpt.md`](../rfcs/0001-meteor-m2-lrpt.md); real-pass parity pending `B-03`). *(Optional: CQ Studio may still coordinate a user-installed external SatDump via `DeviceArbiter` strictly for niche L-band satellites such as GOES, Inmarsat, HRPT, or Orbcomm — never `kill -9`.)*
 - [ ] **`python`:** Remove Python helper scripts, PIL image post-processing, and venv setup. PNG output is handled natively via the Rust `png` crate.
 - [ ] **Legacy `SDRStudio` TX band limits:** Verify no UI presets allow 146–148 MHz or 7.2–7.3 MHz in `ITU-R1`; let `hardwareSchema` / `TxSafetyInterlock` (`bandAllowed`) drive UI gating.
 - [ ] **Brand / updater endpoints:** Point Tauri updater configs and docs links to `cqradio.dev` (see `docs/OSS_STRATEGY.md`).
