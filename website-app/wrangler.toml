@@ -16,9 +16,9 @@ RELEASES_BASE_URL = ""
 # Optional privacy-safe aggregate download counter (zero IP / zero PII).
 # Create with: npx wrangler kv namespace create CQ_STATS
 # Then uncomment and replace the id below (or bind in Cloudflare Dashboard -> Settings -> Functions -> KV):
-# [[kv_namespaces]]
-# binding = "CQ_STATS"
-# id = "REPLACE_WITH_KV_NAMESPACE_ID"
+[[kv_namespaces]]
+binding = "CQ_STATS"
+id = "aac5eee42d4741069c3e108e10d6f958"
 
 # Optional fallback Basic Auth password gate (if not using Cloudflare Access Zero Trust).
 # NEVER commit a real password here — set it via Dashboard or:
