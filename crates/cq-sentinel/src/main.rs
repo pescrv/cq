@@ -2,6 +2,7 @@
 
 mod cli_ops;
 mod doctor;
+mod input;
 mod mcp;
 mod serve;
 mod ws;
@@ -48,6 +49,9 @@ enum Commands {
         /// Number of top peaks to emit.
         #[arg(long, default_value_t = 8)]
         top_k: usize,
+        /// SDR backend URI (`sim`, `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        #[arg(long)]
+        device: Option<String>,
         /// Optional `SigMF` recording to replay instead of `SimDevice`.
         #[arg(long)]
         sigmf: Option<String>,
@@ -72,6 +76,9 @@ enum Commands {
         /// Optional output WAV path.
         #[arg(long)]
         output: Option<String>,
+        /// SDR backend URI (`sim`, `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        #[arg(long)]
+        device: Option<String>,
         /// Optional `SigMF` recording to replay instead of `SimDevice`.
         #[arg(long)]
         sigmf: Option<String>,
@@ -93,6 +100,9 @@ enum Commands {
         /// Detection threshold above noise floor in dB.
         #[arg(long, default_value_t = 6.0)]
         threshold_db: f32,
+        /// SDR backend URI (`sim`, `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        #[arg(long)]
+        device: Option<String>,
         /// Optional `SigMF` recording to replay instead of `SimDevice`.
         #[arg(long)]
         sigmf: Option<String>,
@@ -103,17 +113,26 @@ enum Commands {
     /// Run a clean-room digital protocol decoder.
     Decode {
         /// Decoder ID (e.g., aprs, adsb, ais, acars, cw, pocsag, ft8, ft4, noaa-apt).
-        #[arg(long, default_value = "aprs")]
-        protocol: String,
+        #[arg(long, alias = "protocol", default_value = "aprs")]
+        decoder: String,
+        /// Offline input file path (WAV PCM16/F32, `SigMF` `.sigmf-meta`/`.sigmf-data`, or raw `cu8`/`cf32`/`ci16`).
+        #[arg(long)]
+        input: Option<String>,
+        /// Sample rate in Hz (overrides input metadata or decoder default).
+        #[arg(long)]
+        sample_rate: Option<u32>,
         /// Optional override frequency in Hz.
         #[arg(long)]
         freq: Option<u64>,
-        /// Observation window in ms.
+        /// Observation window in ms (used when reading from `--device`).
         #[arg(long, default_value_t = 500)]
         duration_ms: u64,
         /// List available decoders and their implementation status.
         #[arg(long)]
         list: bool,
+        /// SDR backend URI (`sim`, `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        #[arg(long)]
+        device: Option<String>,
         /// Optional `SigMF` recording to replay instead of `SimDevice`.
         #[arg(long)]
         sigmf: Option<String>,
@@ -264,15 +283,25 @@ fn main() -> ExitCode {
             sample_rate,
             fft_size,
             top_k,
+            device,
             sigmf,
             json,
-        } => cli_ops::cmd_spectrum(freq, sample_rate, fft_size, top_k, sigmf.as_deref(), json),
+        } => cli_ops::cmd_spectrum(
+            freq,
+            sample_rate,
+            fft_size,
+            top_k,
+            device.as_deref(),
+            sigmf.as_deref(),
+            json,
+        ),
         Commands::Tune {
             freq,
             mode,
             sample_rate,
             duration,
             output,
+            device,
             sigmf,
             json,
         } => cli_ops::cmd_tune(
@@ -281,6 +310,7 @@ fn main() -> ExitCode {
             sample_rate,
             duration,
             output.as_deref(),
+            device.as_deref(),
             sigmf.as_deref(),
             json,
         ),
@@ -289,6 +319,7 @@ fn main() -> ExitCode {
             end,
             sample_rate,
             threshold_db,
+            device,
             sigmf,
             json,
         } => cli_ops::cmd_scan(
@@ -296,17 +327,31 @@ fn main() -> ExitCode {
             end,
             sample_rate,
             threshold_db,
+            device.as_deref(),
             sigmf.as_deref(),
             json,
         ),
         Commands::Decode {
-            protocol,
+            decoder,
+            input,
+            sample_rate,
             freq,
             duration_ms,
             list,
+            device,
             sigmf,
             json,
-        } => cli_ops::cmd_decode(&protocol, freq, duration_ms, list, sigmf.as_deref(), json),
+        } => cli_ops::cmd_decode(&cli_ops::DecodeArgs {
+            decoder: &decoder,
+            input: input.as_deref(),
+            sample_rate,
+            freq_hz: freq,
+            duration_ms,
+            list,
+            device: device.as_deref(),
+            sigmf: sigmf.as_deref(),
+            json_out: json,
+        }),
         Commands::Sat {
             tle,
             lat,
