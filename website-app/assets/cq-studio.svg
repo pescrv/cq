@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 64" width="360" height="64" role="img" aria-label="CQ Studio">
+  <title>CQ Studio</title>
+  <style>
+    .word-primary { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 26px; font-weight: 700; letter-spacing: -0.02em; fill: #f0f2f5; }
+    .word-secondary { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 26px; font-weight: 400; letter-spacing: -0.01em; fill: #9ca3af; }
+    .meta { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 500; letter-spacing: 0.12em; fill: #7c8594; }
+    .frame { stroke: #6b7280; }
+    @media (prefers-color-scheme: dark) {
+      .word-primary { fill: #f0f2f5; }
+      .word-secondary { fill: #9ca3af; }
+      .meta { fill: #7c8594; }
+      .frame { stroke: #6b7280; }
+    }
+  </style>
+  <!-- CQ Mark -->
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="#0d1014" stroke="#262c36" stroke-width="2"/>
+  <path d="M 31 20.5 A 12.5 12.5 0 1 0 31 43.5" fill="none" stroke="#f0f2f5" stroke-width="4.2" stroke-linecap="square"/>
+  <circle cx="24" cy="32" r="2.6" fill="#e89c30"/>
+  <circle cx="42" cy="32" r="10.5" fill="none" stroke="#f0f2f5" stroke-width="4.2"/>
+  <line x1="47.2" y1="37.2" x2="53.5" y2="43.5" stroke="#e89c30" stroke-width="4.2" stroke-linecap="square"/>
+  <!-- Hairline divider -->
+  <line x1="78" y1="14" x2="78" y2="50" stroke="#30363d" stroke-opacity="0.4" stroke-width="1"/>
+  <!-- Wordmark -->
+  <text x="94" y="34" class="word-primary">CQ <tspan class="word-secondary">Studio</tspan></text>
+  <text x="95" y="50" class="meta">DESKTOP WORKSTATION</text>
+  <!-- Minimalist dual-pane workstation glyph -->
+  <rect x="298" y="19" width="44" height="26" rx="3" fill="none" class="frame" stroke-width="1.8"/>
+  <line x1="326" y1="19" x2="326" y2="45" class="frame" stroke-width="1.4"/>
+  <line x1="298" y1="31" x2="326" y2="31" class="frame" stroke-width="1.4"/>
+  <polyline points="302,28 307,28 310,23 313,29 316,25 322,28" fill="none" stroke="#e89c30" stroke-width="1.8" stroke-linecap="square"/>
+  <rect x="302" y="35" width="20" height="2.2" fill="#e89c30" fill-opacity="0.8"/>
+  <rect x="302" y="39" width="20" height="2.2" fill="#e89c30" fill-opacity="0.35"/>
+</svg>
