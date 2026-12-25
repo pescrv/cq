@@ -152,7 +152,7 @@ pub fn detect_known_usb_devices() -> Vec<UsbSdrDevice> {
 
 /// Check compiled hardware backend feature flags for diagnostic reporting.
 pub fn check_backend_capabilities() -> DoctorCheck {
-    let mut backends = vec!["sigmf", "rtl_tcp"];
+    let mut backends = vec!["sigmf", "rtl_tcp", "pluto_iiod", "spyserver"];
     if cfg!(feature = "sim") {
         backends.push("sim");
     }
@@ -167,6 +167,9 @@ pub fn check_backend_capabilities() -> DoctorCheck {
     }
     if cfg!(feature = "hw-airspy") {
         backends.push("hw-airspy");
+    }
+    if cfg!(feature = "hw-airspyhf") {
+        backends.push("hw-airspyhf");
     }
     DoctorCheck {
         id: "hw_backends".to_string(),
