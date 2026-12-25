@@ -1,6 +1,6 @@
 {
-  "schema_version": 1,
-  "description": "Pinned golden RF verification manifest for CQ (aligned with docs/RF_VERIFICATION.md)",
+  "schema_version": 2,
+  "description": "Pinned golden RF verification manifest for CQ (aligned with docs/RF_VERIFICATION.md and benchmarks/COMPARE_REFERENCES.md)",
   "reference_baseline": {
     "source": "SDRStudio/tests/rf_verification/rf_decoder_verify.cpp",
     "regression_gate_db": 0.0,
@@ -32,13 +32,31 @@
       "ssb_hilbert_sideband_rejection",
       "cw_narrowband_selectivity",
       "wiener_dnr_noise_reduction"
-    ]
+    ],
+    "decoder_synthetic_oracle": {
+      "test_file": "crates/cq-decoders/tests/rf_verification.rs",
+      "status": "verified_synthetic_only",
+      "test_count": 9,
+      "tests": [
+        "adsb_1090es_golden_oracle_with_cfo_and_short_frames",
+        "aprs_1200_afsk_golden_oracle",
+        "ais_gmsk_9600_golden_oracle_types_1_and_5",
+        "acars_am_msk_golden_oracle",
+        "cw_skimmer_multichannel_and_qrm_stress",
+        "pocsag_bch31_21_and_512_1200_2400_golden_oracle",
+        "ft8_ldpc_awgn_collision_and_watterson_fading",
+        "ft4_ldpc_costas_golden_oracle",
+        "noaa_apt_sync_a_and_b_scanline_assembly"
+      ],
+      "notes": "Synthetic FT8/FT4 tests hard-assert decode at -10.0 dB AWGN. Parity at -15/-18/-19/-21 dB vs WSJT-X jt9 awaits Tier 2 / B-03 fixtures."
+    }
   },
   "tier2_hil_fixtures": [
     {
       "id": "wa8lmf_tnc_test_cd",
       "protocol": "aprs_1200",
       "reference_tool": "direwolf",
+      "status": "pending_b03",
       "sha256": "TBD_PIN_BEFORE_CI",
       "gate": "decoded_frames >= reference"
     },
@@ -46,6 +64,7 @@
       "id": "ft8_awgn_watterson_suite",
       "protocol": "ft8",
       "reference_tool": "wsjtx_jt9",
+      "status": "pending_b03",
       "snr_points_db": [-15.0, -18.0, -19.0, -21.0],
       "sha256": "TBD_PIN_BEFORE_CI",
       "gate": "0.0 dB sensitivity regression"
@@ -54,15 +73,25 @@
       "id": "adsb_1090_sample_cf32",
       "protocol": "adsb",
       "reference_tool": "readsb",
+      "status": "pending_b03",
       "sample_rate_hz": 2048000,
       "datatype": "cf32_le",
       "sha256": "TBD_PIN_BEFORE_CI",
       "gate": "valid_crc_frames_per_min >= reference"
     },
     {
+      "id": "noaa_apt_pass_sigmf",
+      "protocol": "noaa_apt",
+      "reference_tool": "satdump",
+      "status": "pending_b03",
+      "sha256": "TBD_PIN_BEFORE_CI",
+      "gate": "sync_lock_and_calibrated_png"
+    },
+    {
       "id": "meteor_m2_lrpt_passes",
       "protocol": "meteor_lrpt",
       "reference_tool": "satdump",
+      "status": "pending_b03",
       "min_passes": 5,
       "sha256": "TBD_PIN_BEFORE_CI",
       "gate": "cadu_count >= 0.95 * reference"
