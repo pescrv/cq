@@ -56,7 +56,26 @@ cargo test -p cq-decoders --test rf_verification
 
 # Tier 2 (self-hosted HIL runner with RTL-SDR Blog V4)
 ./benchmarks/run_benchmarks.sh --tier 2
+
+# Reference tool comparison harnesses (dry-run; emits JSON per results_schema.json)
+./benchmarks/run_benchmarks.sh --compare --dry-run
 ```
+
+## Reference Comparison Scripts
+
+Individual comparison scripts under `benchmarks/` implement the CLI protocols in
+[`COMPARE_REFERENCES.md`](./COMPARE_REFERENCES.md) and emit JSON validated against
+[`results_schema.json`](./results_schema.json) (JSON Schema draft 2020-12). Every run
+explicitly records `measured: true|false` and `status: "measured"|"skipped"|"dry_run"|"error"`
+so dry-run or skipped outputs can never be mistaken for real RF measurements.
+
+- [`compare_wsjtx.sh`](./compare_wsjtx.sh) — FT8 / FT4 vs `WSJT-X` (`jt9`), supports `--mode ft8|ft4`, `--input`, `--snr-points`, `--output`, `--dry-run`.
+- [`compare_direwolf.sh`](./compare_direwolf.sh) — APRS 1200 AFSK (WA8LMF TNC Test CD) vs `direwolf`, supports `--input`, `--sample-rate`, `--output`, `--dry-run`.
+- [`compare_readsb.sh`](./compare_readsb.sh) — ADS-B 1090ES (Mode S DF17) vs `readsb` / `dump1090`, supports `--input`, `--cq-input`, `--ifile-type`, `--sample-rate`, `--output`, `--dry-run`.
+
+When a reference binary, input fixture, or the `cq-sentinel decode --decoder/--input` CLI
+is absent, scripts print `SKIP: <reason>` to stderr, emit `status: "skipped"` with
+`measured: false` to stdout (or `--output`), and exit `0`.
 
 ## Fixture Integrity
 
