@@ -4,11 +4,14 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Wave 9 Status (Current — `198` Workspace Tests Passing)
-- **Local CI (`B-06`)**: `198` workspace tests passing without hardware (`cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 34 [16 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 32 [15 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 11 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification).
+### Wave 10 Status (Current — `208` Workspace Tests Passing)
+- **Local CI (`B-06`)**: `208` workspace tests passing without hardware (`cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 36 [17 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 13 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification).
+- **Wave 10 Bandplan Registry, TX Loopback Wiring & Auto-ID Integration**:
+  - **W10-1 (`48407a7` → `c34eff1`)**: `crates/cq-engine/` embedded ITU bandplan registry (`bandplan.rs`, pure-Rust TOML subset parser, zero new deps) and `TxPipeline` loopback modulators wired to `cq_dsp::tx_mod` (40 `cq-engine` tests).
+  - **W10-2 (`171775b` → `403afa7`)**: `crates/cq-sentinel/` wired deterministic `cq_dsp::auto_id` (`identify_with_spectrum`) into MCP `rf_identify_signal` / `rf_survey_band` and CLI `spectrum --json` / `scan --json` (36 `cq-sentinel` tests).
 - **Wave 9 Auto-ID, Clean-Room TX Modulators & Exhaustive RPC Dispatch**:
   - **W9-1 (`8a21c41`)**: `crates/cq-dsp/` zero-alloc deterministic `auto_id` and clean-room `tx_mod` modulators covered by `zero_alloc.rs` (36 `cq-dsp` tests).
-  - **W9-2 (`75e1e81`)**: `crates/cq-sentinel/` exhaustive compiler-enforced `41/41` `BridgeRpcCall` dispatch in `serve.rs` with RX-only default and loopback-only `TxSafetyInterlock` (`check_tx_loopback_ready` enforcement; 32 `cq-sentinel` tests).
+  - **W9-2 (`75e1e81`)**: `crates/cq-sentinel/` exhaustive compiler-enforced `41/41` `BridgeRpcCall` dispatch in `serve.rs` with RX-only default and loopback-only `TxSafetyInterlock` (`check_tx_loopback_ready` enforcement; 32 `cq-sentinel` tests at merge).
 - **Prior Wave 8 Hardening & Edge-Case Tests**:
   - **W8-1 (`47348ef`)**: `cq-decoders` experimental oracle and edge-case tests (`rf_verification` expanded to 22 tests), plus LoRa chunked streaming and Meteor-M2 LRPT non-finite IQ handling fixes.
   - **W8-2 (`672a960`)**: `cq-sentinel` MCP JSON-RPC `-32600` (invalid request) and async job cancel-race fixes, plus CLI error and Thin-Stream edge-case tests (`cq-sentinel` expanded to 30 tests).

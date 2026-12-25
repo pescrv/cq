@@ -1,6 +1,6 @@
 # CQ Studio Bridge Protocol Vectors (`cq-sentinel serve` & `cq-protocol`)
 
-> Deterministic wire-format reference generated directly from `origin/main` (`245b532`, Wave 9):
+> Deterministic wire-format reference generated directly from `origin/main` (`403afa7`, Wave 10):
 > [`crates/cq-protocol/src/frames.rs`](../../crates/cq-protocol/src/frames.rs),
 > [`crates/cq-protocol/src/thin_stream.rs`](../../crates/cq-protocol/src/thin_stream.rs),
 > [`crates/cq-protocol/src/rpc.rs`](../../crates/cq-protocol/src/rpc.rs),
@@ -319,7 +319,7 @@ Envelope types (`crates/cq-protocol/src/rpc.rs`):
 | :--- | :--- |
 | **Exhaustively handled (41/41)** *(compiler-enforced, zero catch-all fallthrough stubs)* | `bridge.ping`, `engine.getState`, `tuner.setFrequency`, `source.select`, `source.start`, `source.stop`, `source.getSchema`, `source.setParams`, `source.refreshDevices`, `audio.configure`, `frontend.configure`, `fft.setRange`, `decoders.list`, `decoders.setEnabled`, `decoders.activate`, `rigctl.getStatus`, `rigctl.setEnabled`, `tx.getStatus`, `tx.setArmed`, `tx.configure`, `tx.setPtt`, `tx.sendCw`, `vfo.create`, `vfo.remove`, `vfo.select`, `vfo.setOffset`, `vfo.setBandwidth`, `radio.setMode`, `radio.setBandwidth`, `radio.setSquelch`, `radio.setDeemphasis`, `radio.setDsp`, `recorder.start`, `recorder.stop`, `replay.configure`, `replay.dumpLast`, `sigmf.start`, `sigmf.stop`, `sigmf.load`, `aprs.igate.getStatus`, `aprs.igate.configure` |
 
-> Note: `tx.*` enforces RX-only default and loopback-only `TxSafetyInterlock` (`check_tx_loopback_ready`) in `SimDevice` serve mode (`backend` is pinned to `"loopback"`). `decoders.list` returns the 13 registered IDs from `DecoderRegistry`: `adsb`, `ais`, `aprs`, `acars`, `cw`, `dmr`, `ft8`, `ft4`, `lora`, `pocsag`, `vor`, `noaa-apt`, `meteor-lrpt`. Workspace tests: **198/198 passing** (`cq-sentinel` 32 tests).
+> Note: `tx.*` enforces RX-only default and loopback-only `TxSafetyInterlock` (`check_tx_loopback_ready`) in `SimDevice` serve mode (`backend` is pinned to `"loopback"`). `decoders.list` returns the 13 registered IDs from `DecoderRegistry`: `adsb`, `ais`, `aprs`, `acars`, `cw`, `dmr`, `ft8`, `ft4`, `lora`, `pocsag`, `vor`, `noaa-apt`, `meteor-lrpt`. Workspace tests: **208/208 passing** (`cq-sentinel` 36 tests).
 
 ---
 

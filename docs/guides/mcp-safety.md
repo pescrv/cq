@@ -1,6 +1,6 @@
 # MCP Safety & Threat Model
 
-`cq-sentinel mcp` ships a native **Model Context Protocol (MCP)** server over stdio JSON-RPC 2.0 (Wave 9 on `origin/main` `245b532`, `198` workspace tests passing). Rather than marketing "AI-powered radio", CQ treats MCP as **deterministic, RX-only RPC** in the lineage of Hamlib's `rigctld`.
+`cq-sentinel mcp` ships a native **Model Context Protocol (MCP)** server over stdio JSON-RPC 2.0 (Wave 10 on `origin/main` `403afa7`, `208` workspace tests passing). Rather than marketing "AI-powered radio", CQ treats MCP as **deterministic, RX-only RPC** in the lineage of Hamlib's `rigctld`.
 
 ---
 
