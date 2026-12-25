@@ -20,3 +20,4 @@ The CQ Autopilot handles all coding, review, merges, linting, testing, thread se
   - Enroll **Apple Developer Program (`$99/yr`)** for macOS `Developer ID Application` + `notarytool`.
   - Submit **SignPath Foundation** OSS application for free Windows HSM signing once the repo goes public.
 - **`B-05` — Explicit Go-Public Approval**: Only the user decides when to flip `pescrv/cq` from private to public and post launch announcements.
+- **`B-06` — GitHub Actions Billing / Spending Limit (private repo)**: Hosted runners on `pescrv/cq` failed in 2s with *"recent account payments have failed or your spending limit needs to be increased"*. Both `ci.yml` and `vouch-check.yml` have been **disabled** via `gh workflow disable` to stop email spam; all checks (`cargo fmt`, `clippy -D warnings`, `cargo test --workspace`) run locally on `oracle-server` before every push to `main`. Re-enable once billing is resolved or when the repo goes public (free Actions minutes).
