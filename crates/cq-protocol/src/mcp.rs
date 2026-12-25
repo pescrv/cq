@@ -1,0 +1,468 @@
+//! Curated MCP tool schemas, async job lifecycle types, and ~4 KB response budgeting.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// Maximum serialized MCP tool response size (~4 KB) to protect agent token budgets.
+pub const MCP_RESPONSE_BUDGET_BYTES: usize = 4096;
+
+/// MCP App UI resource URI for the interactive `CQ Studio` panel.
+pub const UI_PANEL_URI: &str = "ui://cq-studio/panel";
+
+/// MCP App UI MIME type.
+pub const UI_PANEL_MIME: &str = "text/html;profile=mcp-app";
+
+/// Safety boundary enforced on the native MCP server.
+///
+/// Defaults strictly to [`Self::RxOnly`]: real RF transmission can never be triggered
+/// by an LLM or untrusted decoded RF payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpSafetyMode {
+    #[default]
+    RxOnly,
+    LoopbackTx,
+}
+
+/// Opaque identifier for long-running async MCP jobs (>5 s) so stdio never times out.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct JobId(pub String);
+
+impl JobId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Execution state of an async MCP job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Queued,
+    Running,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// Status snapshot returned by `rf_job_status` / `rf_job_cancel`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobStatus {
+    pub job_id: JobId,
+    pub state: JobState,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// MCP tool definition compatible with `tools/list`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+/// MCP resource definition compatible with `resources/list`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpResourceDefinition {
+    pub uri: String,
+    pub name: String,
+    pub description: String,
+    pub mime_type: String,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+/// Returns the curated MCP resource catalog (`ui://cq-studio/panel`).
+pub fn curated_mcp_resources() -> Vec<McpResourceDefinition> {
+    vec![McpResourceDefinition {
+        uri: UI_PANEL_URI.to_string(),
+        name: "CQ Studio Live Control Panel".to_string(),
+        description: "Compact interactive spectrum/waterfall, tuning/gain controls, decoder toggles, and decoded target plot.".to_string(),
+        mime_type: UI_PANEL_MIME.to_string(),
+        meta: Some(json!({
+            "ui": {
+                "csp": { "resourceDomains": [], "connectDomains": [] },
+                "prefersBorder": true
+            }
+        })),
+    }]
+}
+
+/// Returns the curated CQ MCP tool schemas.
+#[allow(clippy::too_many_lines)]
+pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
+    vec![
+        McpToolDefinition {
+            name: "rf_status_and_hardware".to_string(),
+            description: "Inspect devices, active DeviceArbiter leases, RTL-SDR Blog V4/USB health, and active ITU region.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "includeHealth": { "type": "boolean", "description": "Include detailed USB/driver health checks." }
+                }
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_survey_band".to_string(),
+            description: "Sweep a frequency range, estimate noise floor, and return top-K peaks with bandplan labels and deterministic Auto-ID.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "startHz": { "type": "number", "description": "Range start frequency in Hz." },
+                    "endHz": { "type": "number", "description": "Range end frequency in Hz." },
+                    "topK": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Max peaks to return (default 8)." }
+                },
+                "required": ["startHz", "endHz"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_identify_signal".to_string(),
+            description: "Measure OBW, PAPR, CTCSS/RDS, and run deterministic Auto-ID with candidate decoder suggestions.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "freqHz": { "type": "number", "description": "Target frequency in Hz." },
+                    "dwellMs": { "type": "integer", "minimum": 200, "maximum": 10000, "description": "Observation window in ms." }
+                },
+                "required": ["freqHz"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_decode".to_string(),
+            description: "Activate a native decoder (auto-tunes standard protocol frequency if freqHz omitted) and return deduplicated frames (<=4 KB).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "protocol": { "type": "string", "description": "Decoder id (adsb, ais, aprs, acars, cw, dmr, lora, pocsag, vor, ft8, ft4, noaa-apt, meteor-lrpt)." },
+                    "freqHz": { "type": "number", "description": "Optional override frequency in Hz." },
+                    "durationMs": { "type": "integer", "minimum": 200, "maximum": 15000, "description": "Listen window in ms." }
+                },
+                "required": ["protocol"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_listen".to_string(),
+            description: "Squelched demodulation to a local WAV/OGG-Opus clip path with SNR, CTCSS, and RDS metrics.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "freqHz": { "type": "number", "description": "Target frequency in Hz." },
+                    "mode": { "type": "string", "enum": ["wfm", "nfm", "am", "sam", "usb", "lsb", "cw", "raw"] },
+                    "durationSec": { "type": "number", "minimum": 0.5, "maximum": 60.0 },
+                    "format": { "type": "string", "enum": ["wav", "opus"] }
+                },
+                "required": ["freqHz"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_satellite".to_string(),
+            description: "Compute SGP4 pass predictions or launch an async Doppler-tracked capture returning a job_id.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["predict", "capture"] },
+                    "satellite": { "type": "string", "description": "Satellite name or NORAD ID (e.g. METEOR-M2 3, NOAA 19)." },
+                    "minElevationDeg": { "type": "number", "minimum": 0, "maximum": 90 }
+                },
+                "required": ["action"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_job_status".to_string(),
+            description: "Poll status and progress of an async RF job without blocking stdio.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "jobId": { "type": "string", "description": "Async job identifier returned by a long-running tool." }
+                },
+                "required": ["jobId"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_job_cancel".to_string(),
+            description: "Cancel a running or queued async RF job cleanly and release its HardwareLease.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "jobId": { "type": "string", "description": "Async job identifier to cancel." }
+                },
+                "required": ["jobId"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_tune".to_string(),
+            description: "Tune center frequency, demodulator mode, and filter bandwidth subject to DeviceArbiter lease priority.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "freqHz": { "type": "number", "description": "Target frequency in Hz." },
+                    "mode": { "type": "string", "enum": ["wfm", "nfm", "am", "sam", "usb", "lsb", "cw", "raw"] },
+                    "bandwidthHz": { "type": "number", "description": "Channel filter bandwidth in Hz." },
+                    "vfo": { "type": "string", "description": "Optional VFO slice name." }
+                },
+                "required": ["freqHz"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_vfo".to_string(),
+            description: "Create, select, update, or remove a shared zero-retune VfoSlice within the active LO passband.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "select", "update", "remove"] },
+                    "name": { "type": "string" },
+                    "offsetHz": { "type": "number" },
+                    "bandwidthHz": { "type": "number" },
+                    "mode": { "type": "string" }
+                },
+                "required": ["action"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_record_replay".to_string(),
+            description: "Start/stop SigMF v1.0.0 streaming recording or dump the last N seconds from the pre-trigger Instant Replay buffer.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["sigmf_start", "sigmf_stop", "replay_dump"] },
+                    "seconds": { "type": "integer", "minimum": 1, "maximum": 60 }
+                },
+                "required": ["action"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_sentinel".to_string(),
+            description: "Query or toggle autonomous watch/sentinel profiles and recent event log entries.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "start", "stop", "events"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                },
+                "required": ["action"]
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_panel".to_string(),
+            description: "Open the interactive CQ Studio MCP App panel (live spectrum/waterfall, tune controls, decoder toggles, target plot).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "wsUrl": { "type": "string", "description": "Optional WebSocket URL for CQ Studio / cq-sentinel." }
+                }
+            }),
+            meta: Some(json!({
+                "ui": { "resourceUri": UI_PANEL_URI }
+            })),
+        },
+        McpToolDefinition {
+            name: "rf_tx_loopback".to_string(),
+            description: "Safety-gated loopback/SigMF-only TX control (real RF TX is blocked in MCP by TxSafetyInterlock).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "arm", "disarm", "send_cw"] },
+                    "text": { "type": "string", "description": "CW text for loopback send_cw." }
+                },
+                "required": ["action"]
+            }),
+            meta: None,
+        },
+    ]
+}
+
+/// Result of applying [`enforce_response_budget`] to a JSON payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetedJson {
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// Serialize `value` as compact JSON strictly within `max_bytes` (~4 KB default).
+///
+/// If the serialized payload exceeds `max_bytes`, arrays are progressively trimmed
+/// and long strings shortened while attaching `"truncated": true` when possible.
+pub fn enforce_response_budget(value: &Value, max_bytes: usize) -> BudgetedJson {
+    if let Ok(compact) = serde_json::to_string(value) {
+        if compact.len() <= max_bytes {
+            return BudgetedJson {
+                text: compact,
+                truncated: false,
+            };
+        }
+    }
+
+    let mut current = value.clone();
+    for limit in [32usize, 16, 8, 4, 2, 1, 0] {
+        shrink_arrays(&mut current, limit);
+        mark_truncated(&mut current);
+        if let Ok(compact) = serde_json::to_string(&current) {
+            if compact.len() <= max_bytes {
+                return BudgetedJson {
+                    text: compact,
+                    truncated: true,
+                };
+            }
+        }
+    }
+
+    for str_limit in [256usize, 128, 64, 32] {
+        shrink_strings(&mut current, str_limit);
+        mark_truncated(&mut current);
+        if let Ok(compact) = serde_json::to_string(&current) {
+            if compact.len() <= max_bytes {
+                return BudgetedJson {
+                    text: compact,
+                    truncated: true,
+                };
+            }
+        }
+    }
+
+    let fallback = r#"{"truncated":true,"error":"response exceeded MCP byte budget"}"#;
+    let text = if fallback.len() <= max_bytes {
+        fallback.to_string()
+    } else {
+        fallback[..max_bytes].to_string()
+    };
+    BudgetedJson {
+        text,
+        truncated: true,
+    }
+}
+
+fn shrink_arrays(val: &mut Value, max_items: usize) {
+    match val {
+        Value::Array(items) => {
+            if items.len() > max_items {
+                items.truncate(max_items);
+            }
+            for item in items.iter_mut() {
+                shrink_arrays(item, max_items);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                shrink_arrays(v, max_items);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn shrink_strings(val: &mut Value, max_chars: usize) {
+    match val {
+        Value::String(s) => {
+            if s.chars().count() > max_chars {
+                let mut shortened: String = s.chars().take(max_chars).collect();
+                shortened.push('…');
+                *s = shortened;
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                shrink_strings(item, max_chars);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                shrink_strings(v, max_chars);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn mark_truncated(val: &mut Value) {
+    if let Value::Object(map) = val {
+        map.insert("truncated".to_string(), Value::Bool(true));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safety_mode_defaults_to_rx_only() {
+        assert_eq!(McpSafetyMode::default(), McpSafetyMode::RxOnly);
+    }
+
+    #[test]
+    fn curated_tools_contain_expected_surface() {
+        let tools = curated_mcp_tools();
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        for expected in [
+            "rf_status_and_hardware",
+            "rf_survey_band",
+            "rf_identify_signal",
+            "rf_decode",
+            "rf_listen",
+            "rf_satellite",
+            "rf_job_status",
+            "rf_job_cancel",
+            "rf_tune",
+            "rf_vfo",
+            "rf_record_replay",
+            "rf_sentinel",
+            "rf_panel",
+            "rf_tx_loopback",
+        ] {
+            assert!(names.contains(&expected), "missing MCP tool {expected}");
+        }
+    }
+
+    #[test]
+    fn response_budget_truncates_oversized_payloads() {
+        let big_rows: Vec<Value> = (0..120)
+            .map(|i| json!({ "idx": i, "call": "EA4URE", "msg": "0123456789abcdef0123456789" }))
+            .collect();
+        let payload = json!({ "protocol": "aprs", "events": big_rows });
+        let out = enforce_response_budget(&payload, MCP_RESPONSE_BUDGET_BYTES);
+        assert!(out.truncated);
+        assert!(out.text.len() <= MCP_RESPONSE_BUDGET_BYTES);
+        let parsed: Value = serde_json::from_str(&out.text).expect("valid json");
+        assert_eq!(parsed["truncated"], Value::Bool(true));
+    }
+
+    #[test]
+    fn job_status_serializes_cleanly() {
+        let status = JobStatus {
+            job_id: JobId("sat-42".to_string()),
+            state: JobState::Running,
+            kind: "satellite_capture".to_string(),
+            progress: Some(0.45),
+            summary: Some("METEOR-M2 3 at 38 deg".to_string()),
+            artifact_path: None,
+            error: None,
+        };
+        let json = serde_json::to_string(&status).expect("serialize");
+        let parsed: JobStatus = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed, status);
+    }
+}

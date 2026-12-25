@@ -1,9 +1,48 @@
-//! Shared wire protocol, hardware lease types, Thin-Stream config, and MCP schemas for CQ.
+//! Shared wire protocol, hardware lease types, Thin-Stream framing, `rigctl`, Bridge RPC,
+//! and curated MCP schemas for CQ.
 //!
 //! Licensed under `MIT OR Apache-2.0` to encourage ecosystem integrations.
 
+pub mod frames;
+pub mod mcp;
+pub mod rigctl;
+pub mod rpc;
+pub mod thin_stream;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use frames::{
+    IqPoint, SaudFrame, SconFrame, SfftFrame, SimgFrame, SmtrFrame, WireFrame, SAUD_HEADER_LEN,
+    SCON_HEADER_LEN, SFFT_HEADER_LEN, SIMG_HEADER_LEN, SMTR_PACKET_LEN,
+};
+pub use mcp::{
+    curated_mcp_resources, curated_mcp_tools, enforce_response_budget, BudgetedJson, JobId,
+    JobState, JobStatus, McpResourceDefinition, McpSafetyMode, McpToolDefinition,
+    MCP_RESPONSE_BUDGET_BYTES, UI_PANEL_MIME, UI_PANEL_URI,
+};
+pub use rigctl::{
+    parse_rigctl_command, RigctlCommand, RigctlParseError, RigctlResponse, DEFAULT_RIGCTL_PORT,
+};
+pub use rpc::{
+    AprsIgateConfigureParams, AprsIgateStatus, AudioConfigureParams, BridgePingResult,
+    BridgeRemoteState, BridgeRpcCall, BridgeRpcEvent, BridgeRpcRequest, BridgeRpcResponse,
+    DecoderActivateParams, DecoderFrameEvent, DecoderSetEnabledParams, DecoderStatus,
+    DecodersListResult, FftSetRangeParams, FftWindow, FrontendConfigureParams,
+    HardwareControlOption, HardwareControlSchema, HardwareSourceSchema, RadioSetBandwidthParams,
+    RadioSetDeemphasisParams, RadioSetDspParams, RadioSetModeParams, RadioSetSquelchParams,
+    RadioState, RecorderControlParams, RecorderState, ReplayConfigureParams, ReplayDumpLastParams,
+    ReplayDumpResult, ReplayState, RigctlSetEnabledParams, RigctlState, SigmfAnnotation,
+    SigmfLoadParams, SigmfState, SourceQueryParams, SourceSelectParams, SourceSetParams,
+    TunerSetFrequencyParams, TxBackend, TxConfigureParams, TxModMode, TxSendCwParams,
+    TxSetArmedParams, TxSetPttParams, TxState, VfoCreateParams, VfoRemoveParams, VfoSelectParams,
+    VfoSetBandwidthParams, VfoSetOffsetParams, VfoSummary,
+};
+pub use thin_stream::{
+    ThinStreamAudioCodec, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket,
+    THIN_STREAM_DEFAULT_BYTES_PER_SEC, THIN_STREAM_MAX_BYTES_PER_SEC,
+    THIN_STREAM_MIN_BYTES_PER_SEC,
+};
 
 /// Length in bytes of the fixed binary frame header.
 pub const FRAME_HEADER_LEN: usize = 16;
@@ -11,12 +50,19 @@ pub const FRAME_HEADER_LEN: usize = 16;
 /// Errors returned while decoding binary frames.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ProtocolError {
-    #[error("frame too short: expected at least {FRAME_HEADER_LEN} bytes, got {0}")]
-    TooShort(usize),
+    #[error("frame too short: expected at least {expected} bytes, got {actual}")]
+    TooShort { expected: usize, actual: usize },
     #[error("unknown frame tag: {0:?}")]
     UnknownTag([u8; 4]),
     #[error("payload length mismatch: header declares {declared} bytes, buffer has {actual}")]
     LengthMismatch { declared: usize, actual: usize },
+    #[error("empty payload for frame tag {0}")]
+    EmptyPayload(&'static str),
+    #[error("invalid field `{field}` in frame tag {tag}")]
+    InvalidField {
+        tag: &'static str,
+        field: &'static str,
+    },
 }
 
 /// Four-byte magic tags shared across `CQ Sentinel` and `CQ Studio`.
@@ -94,7 +140,10 @@ impl BinaryFrameHeader {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
         if bytes.len() < FRAME_HEADER_LEN {
-            return Err(ProtocolError::TooShort(bytes.len()));
+            return Err(ProtocolError::TooShort {
+                expected: FRAME_HEADER_LEN,
+                actual: bytes.len(),
+            });
         }
         let tag = BinaryFrameTag::from_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])?;
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
@@ -222,35 +271,6 @@ pub struct DoctorReport {
     pub checks: Vec<DoctorCheck>,
 }
 
-/// Remote Thin-Stream bandwidth profile (compute where the antenna is).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThinStreamConfig {
-    pub fft_fps: u8,
-    pub fft_bins: u16,
-    pub audio_bitrate_kbps: u16,
-    pub allow_raw_iq_on_lan: bool,
-}
-
-impl Default for ThinStreamConfig {
-    fn default() -> Self {
-        Self {
-            fft_fps: 20,
-            fft_bins: 1024,
-            audio_bitrate_kbps: 32,
-            allow_raw_iq_on_lan: false,
-        }
-    }
-}
-
-/// Safety boundary enforced on the native MCP server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum McpSafetyMode {
-    #[default]
-    RxOnly,
-    LoopbackTx,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,7 +289,10 @@ mod tests {
     fn binary_frame_rejects_bad_tag_and_short_buffer() {
         assert_eq!(
             BinaryFrameHeader::decode(&[0u8; 4]),
-            Err(ProtocolError::TooShort(4))
+            Err(ProtocolError::TooShort {
+                expected: FRAME_HEADER_LEN,
+                actual: 4,
+            })
         );
         let mut bad = [0u8; FRAME_HEADER_LEN];
         bad[0..4].copy_from_slice(b"NOPE");
