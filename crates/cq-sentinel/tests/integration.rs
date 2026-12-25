@@ -910,3 +910,161 @@ fn device_flag_supports_sim_and_rejects_bad_uris_or_conflicts() {
         .expect("run input+device conflict");
     assert!(!conflict_input_dev.status.success());
 }
+
+#[test]
+fn cli_json_error_formatting_for_decoder_missing_files_and_bad_uris() {
+    // Unsupported decoder name emits structured JSON error with non-zero exit.
+    let bad_dec = Command::new(bin_path())
+        .args(["decode", "--decoder", "nonexistent-proto", "--json"])
+        .output()
+        .expect("decode unknown");
+    assert!(!bad_dec.status.success());
+    let v: Value = serde_json::from_slice(&bad_dec.stdout).expect("bad decoder json");
+    assert_eq!(v["command"], "decode");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("nonexistent-proto"),
+        "expected decoder name in error: {v}"
+    );
+
+    // Missing input files across known and unknown extensions emit JSON errors.
+    for ext in ["wav", "sigmf-meta", "cu8", "xyz"] {
+        let missing = temp_path(&format!("does-not-exist.{ext}"));
+        let out = Command::new(bin_path())
+            .args([
+                "decode",
+                "--decoder",
+                "aprs",
+                "--input",
+                missing.to_str().expect("utf8"),
+                "--json",
+            ])
+            .output()
+            .expect("decode missing file");
+        assert!(!out.status.success(), "expected failure for .{ext}");
+        let err: Value = serde_json::from_slice(&out.stdout).expect("missing file json");
+        assert_eq!(err["command"], "decode");
+        assert!(
+            err["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("failed to open"),
+            "unexpected error for .{ext}: {err}"
+        );
+    }
+
+    // Zero sample rate with --input emits JSON error.
+    let zero_sr = Command::new(bin_path())
+        .args([
+            "decode",
+            "--decoder",
+            "aprs",
+            "--input",
+            temp_path("zero.wav").to_str().expect("utf8"),
+            "--sample-rate",
+            "0",
+            "--json",
+        ])
+        .output()
+        .expect("decode zero sample rate");
+    assert!(!zero_sr.status.success());
+    let err: Value = serde_json::from_slice(&zero_sr.stdout).expect("zero sr json");
+    assert_eq!(err["command"], "decode");
+    assert!(err["error"].as_str().unwrap_or("").contains("sample-rate"));
+
+    // Additional malformed --device URIs emit structured JSON errors.
+    for bad_uri in [
+        "",
+        "rtlsdr",
+        "rtl_tcp://host:99999",
+        "pluto://host:30431/path",
+        "spyserver://:5555",
+        "sigmf://   ",
+    ] {
+        let out = Command::new(bin_path())
+            .args(["spectrum", "--device", bad_uri, "--json"])
+            .output()
+            .expect("spectrum bad uri");
+        assert!(!out.status.success(), "expected failure for '{bad_uri}'");
+        let err: Value = serde_json::from_slice(&out.stdout).expect("bad uri json");
+        assert_eq!(err["command"], "spectrum");
+        assert!(
+            err["error"].as_str().is_some_and(|s| !s.is_empty()),
+            "missing error message for '{bad_uri}': {err}"
+        );
+    }
+
+    // Inverted scan range emits structured JSON error.
+    let bad_scan = Command::new(bin_path())
+        .args([
+            "scan",
+            "--start",
+            "146000000",
+            "--end",
+            "144000000",
+            "--json",
+        ])
+        .output()
+        .expect("scan inverted range");
+    assert!(!bad_scan.status.success());
+    let err: Value = serde_json::from_slice(&bad_scan.stdout).expect("bad scan json");
+    assert_eq!(err["command"], "scan");
+    assert!(err["error"].as_str().is_some());
+}
+
+#[test]
+fn mcp_stdio_recovers_from_malformed_and_invalid_requests() {
+    let mut child = Command::new(bin_path())
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp");
+
+    let mut stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut reader = BufReader::new(stdout);
+
+    let lines = [
+        "{bad json",
+        r#"{"jsonrpc":"2.0","id":1}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"unknown/op"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rf_missing"}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"rf_job_status","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#,
+    ];
+    for line in &lines {
+        writeln!(stdin, "{line}").expect("write line");
+    }
+    stdin.flush().expect("flush");
+    drop(stdin);
+
+    let mut read_reply = || -> Value {
+        let mut buf = String::new();
+        reader.read_line(&mut buf).expect("read reply");
+        serde_json::from_str(&buf).expect("valid json reply")
+    };
+
+    assert_eq!(read_reply()["error"]["code"], -32700);
+    let r1 = read_reply();
+    assert_eq!(r1["id"], 1);
+    assert_eq!(r1["error"]["code"], -32600);
+    let r2 = read_reply();
+    assert_eq!(r2["id"], 2);
+    assert_eq!(r2["error"]["code"], -32601);
+    let r3 = read_reply();
+    assert_eq!(r3["id"], 3);
+    assert_eq!(r3["result"]["isError"], true);
+    let r4 = read_reply();
+    assert_eq!(r4["id"], 4);
+    assert_eq!(r4["result"]["isError"], true);
+    let r5 = read_reply();
+    assert_eq!(r5["id"], 5);
+    assert!(r5.get("result").is_some());
+
+    let status = child.wait().expect("wait mcp");
+    assert!(status.success());
+}
