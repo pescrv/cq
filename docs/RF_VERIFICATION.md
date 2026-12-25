@@ -2,6 +2,12 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
+## Current Verification Status (Wave 6)
+
+- **Local CI (`B-06`)**: **`145` workspace tests passing** (`cq-decoders` 37, `cq-dsp` 20, `cq-engine` 20, `cq-hw` 21, `cq-protocol` 26, `cq-sentinel` 21) via `SimDevice` and synthetic RF vectors only. No physical SDR / HIL soak claims are made yet (`B-03`).
+- **Experimental Decoders (`dmr`, `lora`, `vor`)**: Wave 6 hardened edge-case handling — wrong-sync and corrupted-burst rejection, bounded finite 4FSK SNR estimation (`dmr`), corrupted header/CRC/preamble rejection (`lora`), invalid subcarrier deviation and short-input rejection (`vor`), plus noise/silence/non-finite input stability and fixed-seed repeatability tests. All three remain **Experimental (synthetic RF only)** pending real RF captures under `B-03`.
+- **Protocol & Thin-Stream Cleanup**: Wave 6 aligned `cq-protocol` RPC documentation (`41` typed methods) and `ThinStreamConfig::is_within_budget` upper-bound documentation (`<= 300 KB/s`), and wired unit-tested per-second wire budget accounting (`encode_frame_with_budget`) into `cq-sentinel serve`.
+
 ## Legacy Reference Suite (C++ Baseline)
 
 During Phases 0–3, the existing C++ verification harness from V1 serves as the sensitivity floor:
@@ -18,7 +24,8 @@ During Phases 0–3, the existing C++ verification harness from V1 serves as the
 | **APRS (1200 AFSK)** | `Dire Wolf` on **WA8LMF TNC Test CD** | Equal or greater decoded frame count |
 | **ADS-B (1090 MHz)** | `readsb` / `dump1090` | Valid CRC frames/min on identical IQ fixture |
 | **CW Skimmer** | Synthetic QRM (+12 dB) + real EA beacons | Exact WPM/callsign recovery |
-| **DMR** | Standard test burst | `0% BER` on clean vector |
+| **DMR** | Standard test burst | `0% BER` on clean vector (**Experimental** — synthetic RF only pending `B-03`) |
+| **LoRa / VOR** | Clean synthetic vectors | Deterministic edge-case hardened (**Experimental** — synthetic RF only pending `B-03`) |
 | **NOAA APT** | `SatDump` | Clean sync lock + calibrated PNG output |
 | **Meteor-M2 LRPT** | `SatDump` | **≥95% CADU count** on ≥5 real M2-3 / M2-4 passes |
 
