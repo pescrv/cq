@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation &mdash; CQ</title>
+  <meta name="description" content="Practical operator guides and technical references for CQ Sentinel and CQ Studio.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/">
+        <img src="/assets/cq-mark.svg" alt="CQ">
+        <span>CQ</span>
+        <span class="brand-domain">cqradio.dev</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="/#architecture">Architecture</a>
+        <a href="/#hardware">Hardware</a>
+        <a href="/#benchmarks">Benchmarks</a>
+        <a href="/docs/" aria-current="page">Docs</a>
+        <a href="https://github.com/pescrv/cq">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container docs-layout">
+    <aside class="docs-sidebar" aria-label="Docs navigation">
+      <h4>Guides</h4>
+      <ul>
+        <li><a href="/docs/" aria-current="page">Overview</a></li>
+        <li><a href="/docs/quickstart-blog-v4.html">Quickstart: Blog V4</a></li>
+        <li><a href="/docs/hardware-matrix.html">Hardware Matrix</a></li>
+        <li><a href="/docs/mcp-safety.html">MCP Safety</a></li>
+      </ul>
+      <h4>Repository</h4>
+      <ul>
+        <li><a href="https://github.com/pescrv/cq/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
+        <li><a href="https://github.com/pescrv/cq/blob/main/docs/RF_VERIFICATION.md">RF Verification</a></li>
+        <li><a href="https://github.com/pescrv/cq/blob/main/ROADMAP.md">Roadmap</a></li>
+        <li><a href="https://github.com/pescrv/cq/blob/main/TRADEMARK.md">Trademark Policy</a></li>
+      </ul>
+    </aside>
+
+    <article class="doc-article">
+      <h1>CQ Documentation</h1>
+      <p>
+        Practical setup, hardware transparency, and automation safety guides for <strong>CQ Sentinel</strong> (<code>cq-sentinel</code>) and <strong>CQ Studio</strong>.
+        Canonical Markdown sources live under <code>docs/guides/</code> in the repository.
+      </p>
+
+      <div class="callout">
+        <strong>Phase 0 bootstrap:</strong> Only <code>cq-sentinel doctor [--json] [--fix]</code> is active today.
+        Live RF capture, decoders, MCP, and the CQ Studio desktop bridge land sequentially across Phases 1&ndash;4.
+      </div>
+
+      <h2>Operator Guides</h2>
+      <div class="family-grid">
+        <a class="card" href="/docs/quickstart-blog-v4.html" style="text-decoration:none">
+          <h3>Quickstart: RTL-SDR Blog V4</h3>
+          <p>Linux udev rules, DVB kernel module blacklisting, Raspberry Pi tips, macOS, Windows WinUSB/Zadig, and <code>cq-sentinel doctor --json</code>.</p>
+        </a>
+        <a class="card" href="/docs/hardware-matrix.html" style="text-decoration:none">
+          <h3>Hardware Support Matrix</h3>
+          <p>Tested vs scaffolding vs planned vs untested SDRs, Tier 1/2 driver boundaries, and how to submit a hardware report.</p>
+        </a>
+        <a class="card" href="/docs/mcp-safety.html" style="text-decoration:none">
+          <h3>MCP Safety &amp; Threat Model</h3>
+          <p>RX-only + loopback-TX defaults, prompt-injection risks from untrusted RF payloads, ITU band interlock, and <code>rigctld</code> lineage.</p>
+        </a>
+      </div>
+
+      <h2>Intended CLI Surface</h2>
+      <pre><code>cq-sentinel doctor --json                   # active in Phase 0
+cq-sentinel spectrum 144M..146M --peaks     # Phase 1
+cq-sentinel tune 145.775M --mode nfm        # Phase 1
+cq-sentinel scan --band 2m-repeaters        # Phase 1
+cq-sentinel watch --config sentinel.toml    # Phase 1
+cq-sentinel decode adsb --json              # Phase 2
+cq-sentinel record 144.8M --sigmf           # Phase 2
+cq-sentinel mcp                             # Phase 2
+cq-sentinel serve --port 5259               # Phase 2
+cq-sentinel sat predict --hours 24          # Phase 1-4</code></pre>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; 73 de <strong>EA4JGC</strong></div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="https://github.com/pescrv/cq">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

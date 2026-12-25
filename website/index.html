@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CQ — Single-binary Rust SDR engine &amp; workstation</title>
+  <meta name="description" content="CQ Sentinel is a single-binary Rust SDR engine and CLI daemon; CQ Studio is its cross-platform desktop workstation. Zero external media pipelines, honest hardware matrix, RX-only MCP.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/">
+        <img src="/assets/cq-mark.svg" alt="CQ">
+        <span>CQ</span>
+        <span class="brand-domain">cqradio.dev</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#architecture">Architecture</a>
+        <a href="#hardware">Hardware</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="/docs/">Docs</a>
+        <a href="https://github.com/pescrv/cq">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="status-line">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>Phase 0 bootstrap &middot; private pre-release &middot; AGPL-3.0-or-later</span>
+        </div>
+        <h1>One Rust binary for real radio hardware.</h1>
+        <p class="pitch">
+          <strong>CQ Sentinel</strong> replaces fragile chains of <code>rtl_sdr</code>, <code>ffmpeg</code>,
+          <code>satdump</code>, and Python glue with a single native engine for CLI pipelines,
+          autonomous <code>watch</code> monitoring, safe RX-only MCP, and the <strong>CQ Studio</strong> desktop UI.
+        </p>
+
+        <div class="actions">
+          <a class="btn btn-primary" href="/docs/quickstart-blog-v4.html">Quickstart: Blog V4</a>
+          <a class="btn" href="/docs/">Read Docs</a>
+          <a class="btn" href="https://github.com/pescrv/cq">github.com/pescrv/cq</a>
+        </div>
+
+        <div class="terminal" aria-label="Phase 0 doctor CLI output">
+          <div class="terminal-bar">
+            <span>cq-sentinel &mdash; Phase 0 bootstrap (active subcommand)</span>
+            <span>exit 0</span>
+          </div>
+          <pre><code><span class="t-prompt">$</span> cargo run -p cq-sentinel -- doctor --json
+{
+  <span class="t-key">"version"</span>: "0.0.1",
+  <span class="t-key">"os"</span>: "linux",
+  <span class="t-key">"arch"</span>: "aarch64",
+  <span class="t-key">"healthy"</span>: <span class="t-pass">true</span>,
+  <span class="t-key">"checks"</span>: [
+    { <span class="t-key">"id"</span>: "host",              <span class="t-key">"status"</span>: "info", <span class="t-key">"summary"</span>: "linux aarch64" },
+    { <span class="t-key">"id"</span>: "linux_udev_rules",  <span class="t-key">"status"</span>: <span class="t-pass">"pass"</span>, <span class="t-key">"summary"</span>: "Found 1 SDR udev rule file(s)" },
+    { <span class="t-key">"id"</span>: "linux_dvb_blacklist", <span class="t-key">"status"</span>: <span class="t-pass">"pass"</span>, <span class="t-key">"summary"</span>: "No conflicting RTL-SDR kernel DVB module is loaded" },
+    { <span class="t-key">"id"</span>: "engine_selftest",   <span class="t-key">"status"</span>: <span class="t-pass">"pass"</span>, <span class="t-key">"summary"</span>: "SimDevice+IqRing+DeviceArbiter OK (dropped=0, itu_interlock=ok)" }
+  ]
+}</code></pre>
+        </div>
+
+        <div class="spec-strip">
+          <div class="spec-cell">
+            <div class="spec-label">Binary Target</div>
+            <div class="spec-val">~15 MB native</div>
+            <div class="spec-note">Planned v0.1 single-binary target</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-label">Runtime Stack</div>
+            <div class="spec-val">0 external daemons</div>
+            <div class="spec-note">No ffmpeg, Python, Node, or OpenGL</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-label">Automation Safety</div>
+            <div class="spec-val">RX-only MCP</div>
+            <div class="spec-note">Loopback-TX default, ITU interlock</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-label">Wire Spec</div>
+            <div class="spec-val">cq-protocol</div>
+            <div class="spec-note">MIT OR Apache-2.0, Thin-Stream</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <h2>The CQ Family</h2>
+        <p class="section-lead">
+          Six Rust crates split cleanly between an embeddable wire specification, a headless engine daemon, and a thin desktop client.
+        </p>
+        <div class="family-grid">
+          <div class="card">
+            <img class="lockup" src="/assets/cq-sentinel.svg" alt="CQ Sentinel">
+            <p>
+              Single-binary CLI, autonomous <code>watch</code> daemon, Thin-Stream server (<code>serve</code>),
+              and native RX-only MCP server (<code>mcp</code>). Licensed <code>AGPL-3.0-or-later</code>.
+            </p>
+          </div>
+          <div class="card">
+            <img class="lockup" src="/assets/cq-studio.svg" alt="CQ Studio">
+            <p>
+              Cross-platform Tauri v2 + React 19 workstation backed directly by <code>cq-sentinel serve</code>.
+              Closing the window never interrupts active recordings or satellite passes.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="architecture">
+      <div class="container">
+        <h2>Architecture</h2>
+        <p class="section-lead">
+          Compute where the antenna is. Raw 2.4 MSPS IQ stays next to the SDR while thin clients consume 80&ndash;300 KB/s Thin-Stream frames (FFT lines, Opus audio, JSON events, and progressive satellite imagery).
+        </p>
+        <pre><code>  CLI / TUI       MCP (RX-only)      watch (SGP4)        CQ Studio (Tauri v2)
+      \                |                  |                       /
+       +---------------+------------------+----------------------+
+                       |  in-process or WebSocket (Thin-Stream 80-300 KB/s)
+                 [cq-protocol]  (MIT OR Apache-2.0)
+                       |
+                 [cq-engine]    DeviceArbiter (P0..P4 leases + VfoSlice + multi-dongle)
+                /      |      \
+         [cq-dsp]   [cq-hw]   [cq-decoders]</code></pre>
+        <div class="callout">
+          <strong>Honest resource arbitration:</strong> A single RTL-SDR has one local oscillator (~2 MHz usable bandwidth).
+          CQ never pretends one dongle can watch 1090 MHz and 137.9 MHz at once. Consumers inside the same passband share a
+          <code>VfoSlice</code> with zero retuning; conflicting tasks preempt cleanly via <code>HardwareLease</code> priorities
+          (<code>Tx &gt; SatPass &gt; Ui &gt; Mcp &gt; IdleScan</code>).
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="hardware">
+      <div class="container">
+        <h2>Hardware Support Matrix</h2>
+        <p class="section-lead">
+          Devices are marked verified only after repeatable tests on physical hardware. See the full
+          <a href="/docs/hardware-matrix.html">hardware matrix guide</a>.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Device / Source</th>
+                <th>Status in V2</th>
+                <th>Driver Strategy</th>
+                <th>Tier</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Synthetic <code>SimDevice</code></td>
+                <td><span class="badge badge-ok">Tested (CI)</span></td>
+                <td>Pure Rust (<code>cq-hw</code>)</td>
+                <td>Built-in</td>
+              </tr>
+              <tr>
+                <td>RTL-SDR Blog V4 (R828D + HF)</td>
+                <td><span class="badge badge-warn">Scaffolding Ready</span></td>
+                <td>Static <code>rtl-sdr-blog</code> + <code>libusb-1.0</code> (<code>hw-rtlsdr-c</code>)</td>
+                <td>Tier 1</td>
+              </tr>
+              <tr>
+                <td><code>rtl_tcp</code> / <code>SigMF</code> v1.0.0 files</td>
+                <td><span class="badge badge-warn">In Progress</span></td>
+                <td>Pure Rust (<code>cq-hw</code>)</td>
+                <td>Built-in</td>
+              </tr>
+              <tr>
+                <td>ADALM-Pluto (PlutoSDR)</td>
+                <td><span class="badge badge-muted">Planned</span></td>
+                <td>Pure Rust TCP <code>iiod</code> + AD9361 FIR</td>
+                <td>Tier 1</td>
+              </tr>
+              <tr>
+                <td>Airspy R2 / Mini / HF+</td>
+                <td><span class="badge badge-muted">Planned</span></td>
+                <td>Static <code>libairspy</code> / <code>libairspyhf</code></td>
+                <td>Tier 1</td>
+              </tr>
+              <tr>
+                <td>HackRF One</td>
+                <td><span class="badge badge-muted">Planned</span></td>
+                <td>Static <code>libhackrf</code> (TX gated by <code>TxSafetyInterlock</code>)</td>
+                <td>Tier 1</td>
+              </tr>
+              <tr>
+                <td>LimeSDR / BladeRF / USRP / SDRplay</td>
+                <td><span class="badge badge-muted">Untested</span></td>
+                <td>Runtime <code>dlopen</code> of <code>libSoapySDR</code> (<code>hw-soapy-dlopen</code>)</td>
+                <td>Tier 2</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="benchmarks">
+      <div class="container">
+        <h2>Reproducible Benchmarks</h2>
+        <p class="section-lead">
+          No synthetic screenshots or unverified claims. Every decoder and USB pipeline gate compares against established reference tools on pinned SigMF fixtures. Results will be published here as Phases 1&ndash;4 complete.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Subsystem / Protocol</th>
+                <th>Reference Standard</th>
+                <th>Acceptance Gate</th>
+                <th>Published Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>USB / Ring Buffer</td>
+                <td>Physical Blog V4 @ 2.048 / 2.4 MSPS</td>
+                <td>60 min continuous, 0 dropped blocks, bounded RSS</td>
+                <td><span class="badge badge-muted">Pending v0.1</span></td>
+              </tr>
+              <tr>
+                <td>Hot-Path DSP</td>
+                <td>CI allocator counter test</td>
+                <td>0 heap allocations per <code>IqBlock</code></td>
+                <td><span class="badge badge-muted">Pending v0.1</span></td>
+              </tr>
+              <tr>
+                <td>FT8 / FT4</td>
+                <td><code>WSJT-X</code> (<code>jt9</code>)</td>
+                <td>Parity at &minus;15 / &minus;18 / &minus;19.0 / &minus;21 dB (AWGN + fading)</td>
+                <td><span class="badge badge-muted">Pending v0.2</span></td>
+              </tr>
+              <tr>
+                <td>APRS (1200 AFSK)</td>
+                <td><code>Dire Wolf</code> (WA8LMF TNC Test CD)</td>
+                <td>&ge; decoded frame count</td>
+                <td><span class="badge badge-muted">Pending v0.2</span></td>
+              </tr>
+              <tr>
+                <td>ADS-B (1090 MHz)</td>
+                <td><code>readsb</code> / <code>dump1090</code></td>
+                <td>Valid CRC frames/min on identical IQ</td>
+                <td><span class="badge badge-muted">Pending v0.2</span></td>
+              </tr>
+              <tr>
+                <td>NOAA APT &amp; Meteor-M2 LRPT</td>
+                <td><code>SatDump</code></td>
+                <td>&ge; 95% CADU parity on &ge; 5 real M2-3/M2-4 passes</td>
+                <td><span class="badge badge-muted">Pending v0.4</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <h2>Documentation</h2>
+        <div class="family-grid">
+          <a class="card" href="/docs/quickstart-blog-v4.html" style="text-decoration:none">
+            <h3>Quickstart: RTL-SDR Blog V4</h3>
+            <p>Linux udev/DVB blacklist, Raspberry Pi notes, macOS, Windows WinUSB/Zadig, and <code>doctor --json</code>.</p>
+          </a>
+          <a class="card" href="/docs/hardware-matrix.html" style="text-decoration:none">
+            <h3>Hardware Matrix</h3>
+            <p>Honest status across Tier 1 static drivers, Tier 2 SoapySDR, and what does not work yet.</p>
+          </a>
+          <a class="card" href="/docs/mcp-safety.html" style="text-decoration:none">
+            <h3>MCP Safety &amp; Threat Model</h3>
+            <p>RX-only + loopback-TX defaults, RF prompt-injection defense, ITU interlock, and <code>rigctld</code> lineage.</p>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <h2>Upstream Acknowledgements</h2>
+        <p class="section-lead" style="margin-bottom:0">
+          CQ stands on the shoulders of open-source radio pioneers:
+          <strong>Alexandre Rouma</strong> (<code>SDR++</code>),
+          <strong>Aang23 &amp; contributors</strong> (<code>SatDump</code>),
+          <strong>Joe Taylor K1JT &amp; team</strong> (<code>WSJT-X</code>),
+          <strong>John Langner WB2OSZ</strong> (<code>Dire Wolf</code>),
+          <strong>Osmocom</strong> (<code>rtl-sdr</code>), and
+          <strong>RTL-SDR Blog</strong> (<code>rtl-sdr-blog</code>).
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div>
+        <strong>CQ</strong> &middot; <code>cqradio.dev</code> (companion: <code>cqradio.app</code>) &middot; 73 de <strong>EA4JGC</strong>
+      </div>
+      <div class="footer-links">
+        <a href="/docs/">Docs</a>
+        <a href="https://github.com/pescrv/cq/blob/main/LICENSE">AGPL-3.0-or-later</a>
+        <a href="https://github.com/pescrv/cq/blob/main/TRADEMARK.md">Trademark</a>
+        <a href="https://github.com/pescrv/cq/blob/main/ROADMAP.md">Roadmap</a>
+        <a href="https://github.com/pescrv/cq">Source</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

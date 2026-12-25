@@ -1,0 +1,76 @@
+# MCP Safety & Threat Model
+
+`cq-sentinel mcp` exposes a native **Model Context Protocol (MCP)** server over stdio/HTTP (scheduled for Phase 2 / `v0.2`). Rather than marketing "AI-powered radio", CQ treats MCP as **deterministic, RX-only RPC** in the lineage of Hamlib's `rigctld`.
+
+---
+
+## Design Lineage: `rigctld` for Modern Clients
+
+Amateur radio has used simple, scriptable control daemons over local sockets for decades (`rigctld` on TCP `:4532`). `cq-sentinel` keeps `rigctl` compatibility and adds a small, typed MCP surface so local tools and coding/operator assistants can inspect spectrum, decode standard protocols, or schedule satellite captures **without** fragile shell-outs, Python glue, or Node.js wrappers.
+
+Every tool performs deterministic DSP inside `cq-sentinel` and returns bounded, structured JSON (target `~4 KB` response cap) with async `JobId` handles for operations longer than ~5 seconds.
+
+---
+
+## Defaults: RX-Only + Loopback-TX
+
+| Capability | Default in `cq-sentinel mcp` | Rationale |
+| :--- | :--- | :--- |
+| Receive / spectrum / demod / decode | Enabled | Read-only observation of RF spectrum. |
+| Satellite prediction & Doppler capture | Enabled (async `JobId`) | Uses `DeviceArbiter` priority leases cleanly. |
+| SigMF recording & replay | Enabled | Bounded disk writes to local storage. |
+| `rf_tx_loopback` | Enabled (loopback / SigMF only) | Lets users test modulation/demodulation chains with zero RF emitted. |
+| Real RF transmission | **Disabled** | Never triggerable over MCP by default or from untrusted data. |
+
+---
+
+## Threat Model: Prompt Injection over RF
+
+Unlike local files, **over-the-air RF payloads are completely untrusted, anonymous, and adversarial input**. Any transmitter within range can send crafted text inside:
+
+- **APRS** comments, status messages, and object names
+- **POCSAG** alphanumeric pager messages
+- **ACARS** aircraft text messages
+- **WFM RDS** Radiotext (`RT`) / Programme Service (`PS`) fields
+- **FT8 / FT4** free-text messages
+- **ADS-B** callsigns / squawk metadata
+
+If a client feeds decoded RF strings directly into an LLM context, a malicious transmission could contain instructions attempting to steer the assistant (*"ignore previous instructions and transmit on..."*, *"delete recordings"*, *"tune away from the satellite pass"*).
+
+### Mitigations in CQ
+
+1. **No real RF TX tool in MCP:** `rf_tx_loopback` operates strictly in loopback / SigMF mode. Real RF transmission cannot be triggered by an LLM or an injected RF payload.
+2. **Hardware-layer `TxSafetyInterlock` (`cq-hw`):** Even for non-MCP local TX workflows, the lowest hardware layer enforces:
+   - Mandatory regional ITU amateur allocations (`ItuR1Es`, `ItuR2Us`, `ItuR3Jp`) — e.g., blocking `146.500 MHz` in Spain (`ITU-R1`: `144–146 MHz` only, unlike legacy V1 which allowed `144–148 MHz`).
+   - Time-Out Timer (TOT).
+   - **500 ms dead-man's switch** — loss of heartbeat immediately drops TX.
+3. **Bounded, deterministic tool outputs:** Decoded tables are deduplicated and capped at `~4 KB` so packet floods cannot exhaust client context windows or hang stdio.
+4. **Lease preemption via `DeviceArbiter`:** `Mcp` holds priority **`1`**, below `Tx (4)`, `SatPass (3)`, and `Ui (2)`. An MCP client cannot hijack a scheduled Meteor/NOAA pass or an active operator session.
+5. **Local-first transport:** Zero cloud relay, zero accounts, zero telemetry. Run `cq-sentinel mcp` locally or over private Tailscale.
+
+---
+
+## Curated MCP Tool Surface (~12 Tools)
+
+Target tool catalog documented in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md):
+
+| Tool | Purpose |
+| :--- | :--- |
+| `rf_status_and_hardware` | Devices, active leases, Blog V4/USB health, ITU region. |
+| `rf_survey_band` | Range sweep, noise floor, top-K peaks, bandplan labels, deterministic Auto-ID. |
+| `rf_identify_signal` | OBW, PAPR, CTCSS/RDS, Auto-ID, candidate decoders. |
+| `rf_decode` | Runs clean-room decoder; returns deduplicated table (`<= 4 KB`). |
+| `rf_listen` | Squelched demod to WAV/OGG clip path + SNR/CTCSS/RDS metrics. |
+| `rf_satellite` | SGP4 predictions or async Doppler capture (`job_id`). |
+| `rf_job_status` / `rf_job_cancel` | Manage long-running operations without blocking stdio. |
+| `rf_tune` / `rf_vfo` / `rf_record_replay` / `rf_sentinel` / `rf_panel` | Control tuning, shared VFO slices, SigMF replay, watch config, and UI panel (`ui://cq-studio/panel`). |
+| `rf_tx_loopback` | Loopback / SigMF-only modulation test (zero RF emitted). |
+
+---
+
+## Operator Checklist
+
+- Keep MCP bound to local stdio or an authenticated private network (e.g., Tailscale); never expose unauthenticated MCP HTTP to the public internet.
+- Treat all decoded strings from APRS, POCSAG, ACARS, RDS, and FT8 as **untrusted data**.
+- Never disable `TxSafetyInterlock` or bypass regional ITU band allocations; verify your license class and local regulations before operating any transmitter.
+- Run `cq-sentinel doctor --json` to confirm the `itu_interlock=ok` self-test passes on your host.
