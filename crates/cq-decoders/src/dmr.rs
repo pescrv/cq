@@ -724,6 +724,19 @@ pub fn build_data_burst_dibits(
         .collect()
 }
 
+/// Computes a bounded, finite 4FSK SNR estimate (dB) from accumulated signal/error powers.
+fn finalize_4fsk_snr_db(sig_pow: f64, err_pow: f64) -> f32 {
+    if !sig_pow.is_finite() || !err_pow.is_finite() || sig_pow <= 0.0 {
+        return 0.0;
+    }
+    let snr = 10.0 * (sig_pow / err_pow.max(1e-6)).log10();
+    if snr.is_finite() {
+        snr.clamp(0.0, 45.0) as f32
+    } else {
+        0.0
+    }
+}
+
 /// Estimates 4FSK SNR in dB from raw discriminator samples against nearest ideal levels.
 fn estimate_4fsk_snr_db(samples: &[f32]) -> f32 {
     if samples.is_empty() {
@@ -732,13 +745,15 @@ fn estimate_4fsk_snr_db(samples: &[f32]) -> f32 {
     let mut sig_pow = 0.0f64;
     let mut err_pow = 0.0f64;
     for &s in samples {
+        if !s.is_finite() {
+            return 0.0;
+        }
         let ideal = f64::from(dibit_to_symbol(slice_dibit(s)));
         let err = f64::from(s) - ideal;
         sig_pow += ideal * ideal;
         err_pow += err * err;
     }
-    let snr = 10.0 * (sig_pow / err_pow.max(1e-6)).log10();
-    snr.clamp(0.0, 45.0) as f32
+    finalize_4fsk_snr_db(sig_pow, err_pow)
 }
 
 // ---------------------------------------------------------------------------
@@ -840,12 +855,16 @@ impl DmrDecoder {
         let mut sig_pow = pending.left_sig_pow;
         let mut err_pow = pending.left_err_pow;
         for &s in &pending.right_samples {
+            if !s.is_finite() {
+                err_pow = f64::NAN;
+                break;
+            }
             let ideal = f64::from(dibit_to_symbol(slice_dibit(s)));
             let err = f64::from(s) - ideal;
             sig_pow += ideal * ideal;
             err_pow += err * err;
         }
-        let snr_db = (10.0 * (sig_pow / err_pow.max(1e-6)).log10()).clamp(0.0, 45.0) as f32;
+        let snr_db = finalize_4fsk_snr_db(sig_pow, err_pow);
 
         let slot_type = decode_slot_type(slot20);
         let bptc = bptc_196_96_decode(&bits196);
@@ -1170,5 +1189,193 @@ mod tests {
         let crc = crc16_ccitt(&csbk[..10]) ^ 0xA5A5;
         csbk[10..12].copy_from_slice(&crc.to_be_bytes());
         assert_eq!(verify_bptc_crc16(&csbk, DmrDataType::Csbk), Some(true));
+    }
+
+    fn simple_noise(seed: u64, len: usize, scale: f32) -> Vec<f32> {
+        let mut s = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        (0..len)
+            .map(|_| {
+                s ^= s >> 12;
+                s ^= s << 25;
+                s ^= s >> 27;
+                let u =
+                    ((s.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as f32) / (1u32 << 24) as f32;
+                (u * 2.0 - 1.0) * scale
+            })
+            .collect()
+    }
+
+    fn expand_dibits(dibits: &[u8], sps: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(dibits.len() * sps);
+        for &d in dibits {
+            let lvl = dibit_to_symbol(d);
+            out.extend(std::iter::repeat_n(lvl, sps));
+        }
+        out
+    }
+
+    #[test]
+    fn wrong_sync_and_corrupted_bursts_rejected() {
+        let spec = crate::DecoderRegistry.get("dmr").expect("dmr").clone();
+
+        // Near-miss sync (Hamming distance 3 > default max 2) must emit no burst.
+        let mut csbk = [0x87, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0];
+        let crc = crc16_ccitt(&csbk[..10]) ^ 0xA5A5;
+        csbk[10..12].copy_from_slice(&crc.to_be_bytes());
+        let mut near_miss = build_data_burst_dibits(
+            DmrSyncKind::BsData,
+            1,
+            DmrDataType::Csbk,
+            &csbk,
+            Some((1, 0, 0)),
+        );
+        // Flip 3 bits inside the 48-bit sync word (dibits 66..90 after 12 CACH + 49 pay + 5 slot).
+        near_miss[66] ^= 0b11; // 2 bits
+        near_miss[70] ^= 0b01; // 1 bit
+        let mut dec = DmrDecoder::new(spec.clone());
+        assert_eq!(
+            dec.process_discriminator(&expand_dibits(&near_miss, 5), 24_000),
+            []
+        );
+
+        // Corrupted Golay(20,8) slot type (4 flipped bits) yields slot_type == None.
+        let mut bad_slot =
+            build_data_burst_dibits(DmrSyncKind::MsData, 4, DmrDataType::Csbk, &csbk, None);
+        // Slot left sits at dibits 49..54 (MSB half of slot20).
+        bad_slot[49] ^= 0b11;
+        bad_slot[50] ^= 0b11;
+        let mut dec_slot = DmrDecoder::new(spec.clone());
+        let b_slot = dec_slot.process_discriminator(&expand_dibits(&bad_slot, 5), 24_000);
+        assert_eq!(b_slot.len(), 1);
+        assert!(b_slot[0].slot_type.is_none());
+        assert!(b_slot[0].csbk.is_none());
+        assert!(b_slot[0].link_control.is_none());
+
+        // Uncorrectable BPTC block (corrupt an entire dense cluster) yields payload_bytes == None.
+        let mut bad_bptc =
+            build_data_burst_dibits(DmrSyncKind::MsData, 2, DmrDataType::DataHeader, &csbk, None);
+        for d in &mut bad_bptc[0..16] {
+            *d ^= 0b11;
+        }
+        let mut dec_bptc = DmrDecoder::new(spec.clone());
+        let b_bptc = dec_bptc.process_discriminator(&expand_dibits(&bad_bptc, 5), 24_000);
+        assert_eq!(b_bptc.len(), 1);
+        assert!(b_bptc[0].payload_bytes.is_none());
+        assert!(b_bptc[0].crc_valid.is_none());
+        assert!(b_bptc[0].csbk.is_none());
+
+        // Corrupted CRC / RS(12,9) across CSBK, MbcHeader, DataHeader, VoiceLcHeader, TerminatorLc.
+        for &dt in &[
+            DmrDataType::Csbk,
+            DmrDataType::MbcHeader,
+            DmrDataType::DataHeader,
+        ] {
+            let mut p = [
+                0x81, 0x00, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x11, 0x22, 0, 0,
+            ];
+            let mask = crc_mask_for_type(dt).expect("crc mask");
+            let c = crc16_ccitt(&p[..10]) ^ mask;
+            p[10..12].copy_from_slice(&c.to_be_bytes());
+            p[2] ^= 0x01; // corrupt payload byte
+            let dibits = build_data_burst_dibits(DmrSyncKind::MsData, 1, dt, &p, None);
+            let mut d = DmrDecoder::new(spec.clone());
+            let bursts = d.process_discriminator(&expand_dibits(&dibits, 5), 24_000);
+            assert_eq!(bursts.len(), 1);
+            assert_eq!(bursts[0].crc_valid, Some(false));
+            assert!(bursts[0].csbk.is_none());
+        }
+        for &dt in &[DmrDataType::VoiceLcHeader, DmrDataType::TerminatorLc] {
+            let mask = rs_mask_for_type(dt).expect("rs mask");
+            let mut p = rs12_9_encode(&[0, 0, 0, 0, 1, 2, 3, 4, 5]);
+            p[9] ^= mask[0];
+            p[10] ^= mask[1];
+            p[11] ^= mask[2];
+            p[5] ^= 0x80; // corrupt LC byte
+            let dibits = build_data_burst_dibits(DmrSyncKind::MsData, 1, dt, &p, None);
+            let mut d = DmrDecoder::new(spec.clone());
+            let bursts = d.process_discriminator(&expand_dibits(&dibits, 5), 24_000);
+            assert_eq!(bursts.len(), 1);
+            assert_eq!(bursts[0].crc_valid, Some(false));
+            assert!(bursts[0].link_control.is_none());
+        }
+    }
+
+    #[test]
+    fn noise_silence_non_finite_and_snr_stability() {
+        let spec = crate::DecoderRegistry.get("dmr").expect("dmr").clone();
+
+        // Non-finite samples must yield 0.0 dB (never NaN or bogus 45 dB).
+        assert_eq!(
+            estimate_4fsk_snr_db(&[0.75, f32::NAN, -0.25]).to_bits(),
+            0.0f32.to_bits()
+        );
+        assert_eq!(
+            estimate_4fsk_snr_db(&[0.75, f32::INFINITY, -0.75]).to_bits(),
+            0.0f32.to_bits()
+        );
+        assert_eq!(
+            estimate_4fsk_snr_db(&[f32::NEG_INFINITY]).to_bits(),
+            0.0f32.to_bits()
+        );
+
+        let inputs = [
+            vec![0.0f32; 24_000],
+            vec![1.0f32; 24_000],
+            vec![-1.0f32; 24_000],
+            vec![f32::NAN; 4_800],
+            vec![f32::INFINITY; 4_800],
+            vec![f32::NEG_INFINITY; 4_800],
+            simple_noise(0x1234_5678, 48_000, 1.5),
+        ];
+        for buf in &inputs {
+            let mut dec = DmrDecoder::new(spec.clone());
+            let bursts = dec.process_discriminator(buf, 24_000);
+            assert!(
+                bursts.is_empty(),
+                "unexpected false-positive DMR burst on degenerate/noise input"
+            );
+        }
+
+        // Valid burst with an injected NaN sample in payload must not produce NaN or bogus 45 dB SNR.
+        let mut csbk = [0x87, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0];
+        let crc = crc16_ccitt(&csbk[..10]) ^ 0xA5A5;
+        csbk[10..12].copy_from_slice(&crc.to_be_bytes());
+        let dibits =
+            build_data_burst_dibits(DmrSyncKind::MsData, 1, DmrDataType::Csbk, &csbk, None);
+        let mut disc = expand_dibits(&dibits, 5);
+        disc[10] = f32::NAN;
+        let mut dec = DmrDecoder::new(spec);
+        let bursts = dec.process_discriminator(&disc, 24_000);
+        assert_eq!(bursts.len(), 1);
+        assert!(bursts[0].snr_db.is_finite());
+        assert!((0.0..=45.0).contains(&bursts[0].snr_db));
+        assert_eq!(bursts[0].snr_db.to_bits(), 0.0f32.to_bits());
+    }
+
+    #[test]
+    fn deterministic_repeatability_fixed_seed() {
+        let spec = crate::DecoderRegistry.get("dmr").expect("dmr").clone();
+        let mut csbk = [0x83, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 1, 2, 3, 4, 0, 0];
+        let crc = crc16_ccitt(&csbk[..10]) ^ 0xA5A5;
+        csbk[10..12].copy_from_slice(&crc.to_be_bytes());
+        let dibits = build_data_burst_dibits(
+            DmrSyncKind::BsData,
+            9,
+            DmrDataType::Csbk,
+            &csbk,
+            Some((1, 1, 0b10)),
+        );
+        let mut disc = expand_dibits(&dibits, 5);
+        let noise = simple_noise(0xDEAD_BEEF, disc.len(), 0.12);
+        for (s, n) in disc.iter_mut().zip(noise) {
+            *s += n;
+        }
+
+        let mut d1 = DmrDecoder::new(spec.clone());
+        let mut d2 = DmrDecoder::new(spec);
+        assert_eq!(
+            d1.push_audio_or_iq(&disc, 24_000),
+            d2.push_audio_or_iq(&disc, 24_000)
+        );
     }
 }
