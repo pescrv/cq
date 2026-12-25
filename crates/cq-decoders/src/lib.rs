@@ -2,25 +2,32 @@
 //!
 //! Status notes (zero-hype verification tracking):
 //! - **Synthetic golden fixture verified (`DecoderStatus::Experimental`)**:
-//!   `adsb`, `ais`, `aprs`, `acars`, `cw`, `pocsag`, `ft8`, `ft4`, `noaa-apt`.
+//!   `adsb`, `ais`, `aprs`, `acars`, `cw`, `pocsag`, `ft8`, `ft4`, `noaa-apt`,
+//!   `meteor-lrpt`.
 //!   These are verified against deterministic synthesized RF oracle fixtures in
 //!   `tests/rf_verification.rs`. Real external captures (WA8LMF TNC Test CD, WSJT-X `jt9`
 //!   files, `readsb` IQ recordings, `SatDump` passes, and HIL soak tests) are **pending**;
-//!   decoders remain `Experimental` until external reference parity is run.
-//! - **Planned (`DecoderStatus::Planned`)**:
-//!   `dmr`, `lora`, `vor`, `meteor-lrpt`.
+//!   decoders remain `Experimental` until external reference parity is run (`B-03`).
+//! - **Scaffolded (`DecoderStatus::Scaffolded`)**:
+//!   `dmr`, `lora`, `vor`.
+//!   Clean-room modules are wired into [`DecoderRegistry`] with verified sync/DSP
+//!   primitives, while full protocol decoding and golden RF verification remain pending.
 
 pub mod acars;
 pub mod adsb;
 pub mod ais;
 pub mod aprs;
 pub mod cw;
+pub mod dmr;
 pub mod fft;
 pub mod ft4;
 pub mod ft8;
 pub mod ft8_common;
+pub mod lora;
+pub mod meteor_lrpt;
 pub mod noaa_apt;
 pub mod pocsag;
+pub mod vor;
 
 use cq_protocol::ItuRegion;
 use serde::{Deserialize, Serialize};
@@ -37,8 +44,13 @@ pub enum DecoderKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecoderStatus {
+    /// Spec declared only; no factory implementation yet.
     Planned,
+    /// Clean-room module wired into the registry with framing/DSP primitives only.
+    Scaffolded,
+    /// Implemented and verified against synthetic RF oracle fixtures; external parity pending.
     Experimental,
+    /// Verified against real-world reference captures and parity gates.
     Verified,
 }
 
@@ -144,7 +156,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 438_800_000,
         default_freq_r2_hz: 444_000_000,
         bandwidth_hz: 12_500,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Scaffolded,
     },
     DecoderSpec {
         id: "ft8",
@@ -171,7 +183,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 868_100_000,
         default_freq_r2_hz: 906_875_000,
         bandwidth_hz: 125_000,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Scaffolded,
     },
     DecoderSpec {
         id: "pocsag",
@@ -189,7 +201,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 112_000_000,
         default_freq_r2_hz: 112_000_000,
         bandwidth_hz: 25_000,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Scaffolded,
     },
     DecoderSpec {
         id: "noaa-apt",
@@ -207,7 +219,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 137_900_000,
         default_freq_r2_hz: 137_900_000,
         bandwidth_hz: 120_000,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Experimental,
     },
 ];
 
@@ -233,8 +245,12 @@ impl DecoderRegistry {
             "aprs" => Some(Box::new(aprs::AprsDecoder::new(spec))),
             "acars" => Some(Box::new(acars::AcarsDecoder::new(spec))),
             "cw" => Some(Box::new(cw::CwDecoder::new(spec))),
+            "dmr" => Some(Box::new(dmr::DmrDecoder::new(spec))),
+            "lora" => Some(Box::new(lora::LoraDecoder::new(spec))),
             "pocsag" => Some(Box::new(pocsag::PocsagDecoder::new(spec))),
+            "vor" => Some(Box::new(vor::VorDecoder::new(spec))),
             "noaa-apt" => Some(Box::new(noaa_apt::NoaaAptDecoder::new(spec))),
+            "meteor-lrpt" => Some(Box::new(meteor_lrpt::MeteorLrptDecoder::new(spec))),
             _ => None,
         }
     }
@@ -275,24 +291,35 @@ mod tests {
 
         let meteor = reg.get("meteor-lrpt").expect("meteor-lrpt");
         assert_eq!(meteor.default_freq_hz(ItuRegion::ItuR1Es), 137_900_000);
-        assert_eq!(meteor.status, DecoderStatus::Planned);
+        assert_eq!(meteor.status, DecoderStatus::Experimental);
     }
 
     #[test]
-    fn registry_factories_construct_all_implemented_decoders() {
+    fn registry_factories_construct_all_13_canonical_decoders() {
         let reg = DecoderRegistry;
-        for id in ["adsb", "ais", "aprs", "acars", "cw", "pocsag", "noaa-apt"] {
+        for id in [
+            "adsb",
+            "ais",
+            "aprs",
+            "acars",
+            "cw",
+            "pocsag",
+            "noaa-apt",
+            "meteor-lrpt",
+        ] {
             let dec = reg.create_streaming(id).expect("streaming factory");
             assert_eq!(dec.spec().id, id);
+            assert_eq!(dec.spec().status, DecoderStatus::Experimental);
+        }
+        for id in ["dmr", "lora", "vor"] {
+            let dec = reg.create_streaming(id).expect("scaffolded factory");
+            assert_eq!(dec.spec().id, id);
+            assert_eq!(dec.spec().status, DecoderStatus::Scaffolded);
         }
         for id in ["ft8", "ft4"] {
             let dec = reg.create_utc_windowed(id).expect("utc windowed factory");
             assert_eq!(dec.spec().id, id);
-        }
-        for id in ["dmr", "lora", "vor", "meteor-lrpt"] {
-            assert!(reg.create_streaming(id).is_none());
-            assert!(reg.create_utc_windowed(id).is_none());
-            assert_eq!(reg.get(id).expect("spec").status, DecoderStatus::Planned);
+            assert_eq!(dec.spec().status, DecoderStatus::Experimental);
         }
     }
 }
