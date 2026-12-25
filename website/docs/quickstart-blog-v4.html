@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quickstart: RTL-SDR Blog V4 &mdash; CQ Docs</title>
+  <meta name="description" content="Prepare Linux, Raspberry Pi, macOS, and Windows hosts for RTL-SDR Blog V4 and run cq-sentinel doctor --json.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/">
+        <img src="/assets/cq-mark.svg" alt="CQ">
+        <span>CQ</span>
+        <span class="brand-domain">cqradio.dev</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="/#architecture">Architecture</a>
+        <a href="/#hardware">Hardware</a>
+        <a href="/#benchmarks">Benchmarks</a>
+        <a href="/docs/" aria-current="page">Docs</a>
+        <a href="https://github.com/pescrv/cq">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container docs-layout">
+    <aside class="docs-sidebar" aria-label="Docs navigation">
+      <h4>Guides</h4>
+      <ul>
+        <li><a href="/docs/">Overview</a></li>
+        <li><a href="/docs/quickstart-blog-v4.html" aria-current="page">Quickstart: Blog V4</a></li>
+        <li><a href="/docs/hardware-matrix.html">Hardware Matrix</a></li>
+        <li><a href="/docs/mcp-safety.html">MCP Safety</a></li>
+      </ul>
+      <h4>Source</h4>
+      <ul>
+        <li><a href="https://github.com/pescrv/cq/blob/main/docs/guides/quickstart-blog-v4.md">Markdown source</a></li>
+        <li><a href="https://github.com/pescrv/cq/blob/main/packaging/linux/60-cq-sdr.rules">60-cq-sdr.rules</a></li>
+        <li><a href="https://github.com/pescrv/cq/blob/main/packaging/linux/cq-blacklist-rtl.conf">cq-blacklist-rtl.conf</a></li>
+      </ul>
+    </aside>
+
+    <article class="doc-article">
+      <h1>Quickstart: RTL-SDR Blog V4</h1>
+      <p>
+        Configure Linux, Raspberry Pi, macOS, or Windows for the <strong>RTL-SDR Blog V4</strong> (R828D tuner + integrated HF upconverter)
+        and verify host readiness with <code>cq-sentinel doctor --json</code>.
+      </p>
+
+      <div class="callout">
+        <strong>Phase 0 bootstrap note:</strong> <code>doctor [--json] [--fix]</code> runs host checks plus an in-process
+        <code>SimDevice</code> self-test today. Static <code>rtl-sdr-blog</code> capture (<code>hw-rtlsdr-c</code>) and
+        automated <code>--fix</code> remediation ship in Phase 1 (<code>v0.1</code>).
+      </div>
+
+      <h2>Linux (Debian / Ubuntu / Fedora / Arch)</h2>
+      <h3>1. Install udev rules</h3>
+      <pre><code>sudo install -m 0644 packaging/linux/60-cq-sdr.rules /etc/udev/rules.d/60-cq-sdr.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger</code></pre>
+      <p>Unplug and replug the dongle after reloading rules. Rules cover RTL-SDR (<code>0bda:2832</code>, <code>0bda:2838</code>), HackRF, Airspy, and ADALM-Pluto.</p>
+
+      <h3>2. Blacklist conflicting kernel DVB drivers</h3>
+      <pre><code>sudo install -m 0644 packaging/linux/cq-blacklist-rtl.conf /etc/modprobe.d/cq-blacklist-rtl.conf
+sudo modprobe -r dvb_usb_rtl28xxu rtl2832_sdr rtl2832 2&gt;/dev/null || true
+sudo update-initramfs -u   # Debian/Ubuntu</code></pre>
+
+      <h3>3. Check USB enumeration</h3>
+      <pre><code>lsusb | grep -i 0bda</code></pre>
+
+      <h2>Raspberry Pi (4 / 5, ARM64)</h2>
+      <ul>
+        <li><strong>Power &amp; thermals:</strong> Use an official PSU or powered USB hub for steady 2.048&ndash;2.4 MSPS sampling.</li>
+        <li><strong>USB 3.0 noise:</strong> Keep the dongle on a short shielded extension away from USB 3.0 SSD cables and Wi-Fi antennas.</li>
+        <li><strong>Systemd (Phase 1+):</strong> Install <code>packaging/linux/cq-sentinel.service</code> (<code>NoNewPrivileges=true</code>, <code>ProtectSystem=strict</code>, <code>SupplementaryGroups=plugdev</code>).</li>
+      </ul>
+
+      <h2>macOS (Apple Silicon &amp; Intel)</h2>
+      <p>No DVB kernel extension conflict exists on macOS. Confirm USB enumeration and install Xcode Command Line Tools if building from source:</p>
+      <pre><code>system_profiler SPUSBDataType | grep -i -A 6 "RTL"
+xcode-select --install</code></pre>
+
+      <h2>Windows (WinUSB via Zadig)</h2>
+      <ol>
+        <li>Plug in the Blog V4 directly (avoid passive hubs).</li>
+        <li>Run <strong>Zadig</strong> as Administrator and enable <strong>Options &rarr; List All Devices</strong>.</li>
+        <li>Select <code>Bulk-In, Interface (Interface 0)</code> with USB ID <code>0BDA 2838</code>. <strong>Never</strong> pick Composite Parent or Interface 1.</li>
+        <li>Set the target driver to <code>WinUSB</code> and click <strong>Replace Driver</strong>.</li>
+      </ol>
+
+      <h2>Run <code>cq-sentinel doctor --json</code></h2>
+      <pre><code>cargo run -p cq-sentinel -- doctor --json</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Check ID</th><th>Status</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>host</code></td><td>info</td><td>OS and CPU architecture.</td></tr>
+            <tr><td><code>linux_udev_rules</code></td><td>pass / warn</td><td>Detects SDR/RTL rules in <code>/etc/udev/rules.d</code> and <code>/lib/udev/rules.d</code>.</td></tr>
+            <tr><td><code>linux_dvb_blacklist</code></td><td>pass / warn / info</td><td>Checks <code>/proc/modules</code> for <code>dvb_usb_rtl28xxu</code> or <code>rtl2832</code>.</td></tr>
+            <tr><td><code>engine_selftest</code></td><td>pass / fail</td><td>Runs <code>SimDevice</code> + <code>IqRing</code> + <code>DeviceArbiter</code> + <code>TxSafetyInterlock</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; 73 de <strong>EA4JGC</strong></div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/docs/hardware-matrix.html">Next: Hardware Matrix &rarr;</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
