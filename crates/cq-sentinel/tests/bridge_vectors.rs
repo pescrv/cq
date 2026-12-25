@@ -523,16 +523,57 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
         json!({"id": 13, "ok": false, "error": "TX frequency outside legal ITU band"})
     );
 
-    // Schema-accepted fallthrough variant
-    let fallthrough = rpc_call(
+    // Real typed AprsIgateStatus response (no catch-all stub)
+    let igate = rpc_call(
         &mut ws,
         &mut reader,
         r#"{"id":14,"method":"aprs.igate.getStatus"}"#,
     );
-    assert_eq!(
-        fallthrough,
-        json!({"id": 14, "ok": true, "result": {"ok": true}})
+    assert_eq!(igate["id"], 14);
+    assert_eq!(igate["ok"], true);
+    assert_eq!(igate["result"]["enabled"], false);
+    assert_eq!(igate["result"]["connected"], false);
+    assert_eq!(igate["result"]["port"], 14580);
+
+    // TX safety interlock: tx.setPtt & tx.sendCw reject when unarmed / out-of-band / RX-only
+    let ptt_reject = rpc_call(
+        &mut ws,
+        &mut reader,
+        r#"{"id":141,"method":"tx.setPtt","params":{"ptt":true}}"#,
     );
+    assert_eq!(ptt_reject["ok"], false);
+    let cw_reject = rpc_call(
+        &mut ws,
+        &mut reader,
+        r#"{"id":142,"method":"tx.sendCw","params":{"text":"CQ"}}"#,
+    );
+    assert_eq!(cw_reject["ok"], false);
+
+    // Newly wired radio & source schema variants persist into engine.getState
+    let deemph = rpc_call(
+        &mut ws,
+        &mut reader,
+        r#"{"id":143,"method":"radio.setDeemphasis","params":{"us":75}}"#,
+    );
+    assert_eq!(deemph["ok"], true);
+    assert_eq!(deemph["result"]["deemphasisUs"], 75);
+
+    let dsp = rpc_call(
+        &mut ws,
+        &mut reader,
+        r#"{"id":144,"method":"radio.setDsp","params":{"nbEnabled":true,"fmnrEnabled":false,"highPass":true}}"#,
+    );
+    assert_eq!(dsp["ok"], true);
+    assert_eq!(dsp["result"]["nbEnabled"], true);
+    assert_eq!(dsp["result"]["highPass"], true);
+
+    let schema = rpc_call(
+        &mut ws,
+        &mut reader,
+        r#"{"id":145,"method":"source.getSchema","params":{}}"#,
+    );
+    assert_eq!(schema["ok"], true);
+    assert_eq!(schema["result"]["source"], "sim:0");
 
     // Error handling: malformed JSON, unknown method, invalid params
     let bad_json = rpc_call(&mut ws, &mut reader, "{not valid json");
