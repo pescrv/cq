@@ -44,6 +44,45 @@ pub struct ServeConfig {
     pub json_ready: bool,
 }
 
+/// Handle for triggering deterministic graceful shutdown of [`run_serve_with_shutdown`].
+///
+/// Wraps a shared [`AtomicBool`] so future OS signal handlers or tests can signal
+/// clean teardown without adding external dependencies.
+#[derive(Debug, Clone)]
+pub struct ServeShutdownHandle {
+    flag: Arc<AtomicBool>,
+}
+
+impl ServeShutdownHandle {
+    /// Create a new un-triggered shutdown handle.
+    pub fn new() -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Request graceful shutdown.
+    pub fn request_shutdown(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
+    /// Check whether graceful shutdown has been requested.
+    pub fn is_requested(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// Borrow the underlying shared [`AtomicBool`] shutdown flag.
+    pub fn flag(&self) -> &Arc<AtomicBool> {
+        &self.flag
+    }
+}
+
+impl Default for ServeShutdownHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Shared mutable backend state exposed over WebSocket RPC and `rigctl` TCP.
 pub struct ServeState {
     pub started_at: Instant,
@@ -78,8 +117,8 @@ pub struct ServeState {
     pub thin_stream_window_start: Instant,
     pub audio_streaming: bool,
     pub audio_vfo: Option<String>,
-    #[allow(dead_code)]
     pub arbiter: DeviceArbiter,
+    pub active_lease_id: Option<u64>,
     pub sim: SimDevice,
     pub frame_seq: u32,
 }
@@ -90,7 +129,10 @@ impl ServeState {
         let sim = SimDevice::multi_carrier_preset(145_775_000, 2_048_000, cq_hw::DEFAULT_SIM_SEED);
         let mut arbiter = DeviceArbiter::new();
         arbiter.register_device(sim.info().clone());
-        let _ = arbiter.acquire_lease("sim:0", "serve", LeasePriority::Ui, 145_775_000, 2_048_000);
+        let active_lease_id = arbiter
+            .acquire_lease("sim:0", "serve", LeasePriority::Ui, 145_775_000, 2_048_000)
+            .ok()
+            .map(|(lease, _)| lease.lease_id);
 
         let decoders = DecoderRegistry
             .all()
@@ -204,8 +246,28 @@ impl ServeState {
             audio_streaming: false,
             audio_vfo: Some("Radio".to_string()),
             arbiter,
+            active_lease_id,
             sim,
             frame_seq: 0,
+        }
+    }
+
+    /// Deterministically disarm TX, stop active streaming/recording, and release
+    /// any active device lease held by the server. Safe to call multiple times.
+    pub fn graceful_teardown(&mut self) {
+        self.tx_pipeline.stop(Some(&mut self.arbiter));
+        self.tx.armed = false;
+        self.tx.transmitting = false;
+        self.tx.elapsed_sec = 0.0;
+        self.tx.last_error = None;
+        self.running = false;
+        self.audio_streaming = false;
+        self.recorder.active = false;
+        self.sigmf.active = false;
+        self.rigctl.listening = false;
+        self.rigctl.client_connected = Some(false);
+        if let Some(lease_id) = self.active_lease_id.take() {
+            self.arbiter.release_lease("sim:0", lease_id);
         }
     }
 
@@ -1300,8 +1362,27 @@ fn write_session_file(path: &PathBuf, info: &SessionInfo) {
     }
 }
 
+/// Remove `session.json` idempotently.
+///
+/// Returns `Ok(true)` if the file was removed, `Ok(false)` if it was already absent,
+/// or an I/O error if removal failed for another reason.
+pub fn remove_session_file(path: &std::path::Path) -> std::io::Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 /// Start the WebSocket Bridge + `rigctl` TCP server and block until shutdown.
 pub fn run_serve(cfg: ServeConfig) -> ExitCode {
+    run_serve_with_shutdown(cfg, &ServeShutdownHandle::new())
+}
+
+/// Start the WebSocket Bridge + `rigctl` TCP server and stop cleanly once `shutdown`
+/// is triggered.
+#[allow(clippy::too_many_lines)]
+pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle) -> ExitCode {
     let ws_addr = format!("{}:{}", cfg.ws_host, cfg.ws_port);
     let ws_listener = match TcpListener::bind(&ws_addr) {
         Ok(l) => l,
@@ -1311,6 +1392,10 @@ pub fn run_serve(cfg: ServeConfig) -> ExitCode {
         }
     };
     let bound_ws_port = ws_listener.local_addr().map_or(cfg.ws_port, |a| a.port());
+    if let Err(err) = ws_listener.set_nonblocking(true) {
+        eprintln!("cq-sentinel serve: failed to set WebSocket listener nonblocking: {err}");
+        return ExitCode::FAILURE;
+    }
 
     let rigctl_listener = if cfg.enable_rigctl {
         let addr = format!("{}:{}", cfg.rigctl_host, cfg.rigctl_port);
@@ -1335,7 +1420,6 @@ pub fn run_serve(cfg: ServeConfig) -> ExitCode {
         bound_rigctl_port.unwrap_or(0),
         cfg.enable_rigctl,
     )));
-    let shutdown = Arc::new(AtomicBool::new(false));
 
     let session_path = cfg.session_path.unwrap_or_else(default_session_path);
     let session_info = SessionInfo {
@@ -1368,9 +1452,9 @@ pub fn run_serve(cfg: ServeConfig) -> ExitCode {
         );
     }
 
-    if let Some(rig_listener) = rigctl_listener {
+    let rigctl_handle = rigctl_listener.map(|rig_listener| {
         let rig_state = Arc::clone(&state);
-        let rig_shutdown = Arc::clone(&shutdown);
+        let rig_shutdown = Arc::clone(shutdown.flag());
         let _ = rig_listener.set_nonblocking(true);
         thread::spawn(move || {
             while !rig_shutdown.load(Ordering::SeqCst) {
@@ -1386,22 +1470,33 @@ pub fn run_serve(cfg: ServeConfig) -> ExitCode {
                     Err(_) => break,
                 }
             }
-        });
+        })
+    });
+
+    while !shutdown.is_requested() {
+        match ws_listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let st = Arc::clone(&state);
+                let thin = cfg.thin_stream;
+                thread::spawn(move || handle_ws_client(stream, &st, thin));
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break,
+        }
     }
 
-    for incoming in ws_listener.incoming() {
-        if shutdown.load(Ordering::SeqCst) {
-            break;
-        }
-        if let Ok(stream) = incoming {
-            let st = Arc::clone(&state);
-            let thin = cfg.thin_stream;
-            thread::spawn(move || handle_ws_client(stream, &st, thin));
-        }
+    shutdown.request_shutdown();
+    drop(ws_listener);
+    if let Some(handle) = rigctl_handle {
+        let _ = handle.join();
     }
-
-    shutdown.store(true, Ordering::SeqCst);
-    let _ = fs::remove_file(&session_path);
+    if let Ok(mut st) = state.lock() {
+        st.graceful_teardown();
+    }
+    let _ = remove_session_file(&session_path);
     ExitCode::SUCCESS
 }
 
@@ -2171,5 +2266,107 @@ mod tests {
                 freq_hz: 145_775_000
             }
         );
+    }
+
+    #[test]
+    fn graceful_teardown_disarms_tx_and_releases_lease() {
+        use cq_protocol::{TxSetArmedParams, TxSetPttParams};
+
+        let mut st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, true);
+        st.safety_mode = McpSafetyMode::LoopbackTx;
+        st.audio_streaming = true;
+        st.recorder.active = true;
+        st.sigmf.active = true;
+        assert!(st.active_lease_id.is_some());
+        assert!(st.arbiter.active_lease("sim:0").is_some());
+
+        assert!(
+            call(
+                &mut st,
+                1,
+                BridgeRpcCall::TxSetArmed(TxSetArmedParams { armed: true })
+            )
+            .ok
+        );
+        assert!(
+            call(
+                &mut st,
+                2,
+                BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: true })
+            )
+            .ok
+        );
+        assert!(st.tx.armed);
+        assert!(st.tx.transmitting);
+        assert!(matches!(
+            st.tx_pipeline.state(),
+            TxPipelineState::Transmitting { .. }
+        ));
+
+        st.graceful_teardown();
+        assert_eq!(st.tx_pipeline.state(), TxPipelineState::Disarmed);
+        assert!(!st.tx.armed);
+        assert!(!st.tx.transmitting);
+        assert_eq!(st.tx.elapsed_sec, 0.0);
+        assert!(!st.running);
+        assert!(!st.audio_streaming);
+        assert!(!st.recorder.active);
+        assert!(!st.sigmf.active);
+        assert!(!st.rigctl.listening);
+        assert_eq!(st.rigctl.client_connected, Some(false));
+        assert!(st.active_lease_id.is_none());
+        assert!(st.arbiter.active_lease("sim:0").is_none());
+
+        // Calling teardown again is idempotent and must not panic.
+        st.graceful_teardown();
+        assert_eq!(st.tx_pipeline.state(), TxPipelineState::Disarmed);
+    }
+
+    #[test]
+    fn run_serve_with_shutdown_exits_cleanly_and_removes_session_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "cq-sentinel-serve-shutdown-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        let session_path = dir.join("session.json");
+        let shutdown = ServeShutdownHandle::new();
+        let trigger = shutdown.clone();
+        let cfg = ServeConfig {
+            ws_host: "127.0.0.1".to_string(),
+            ws_port: 0,
+            rigctl_host: "127.0.0.1".to_string(),
+            rigctl_port: 0,
+            enable_rigctl: true,
+            thin_stream: false,
+            session_path: Some(session_path.clone()),
+            json_ready: false,
+        };
+
+        let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !session_path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            session_path.exists(),
+            "session.json should be created on startup"
+        );
+        let raw = fs::read_to_string(&session_path).expect("read session.json");
+        let info: SessionInfo = serde_json::from_str(&raw).expect("valid SessionInfo JSON");
+        assert!(info.ws_port > 0);
+        assert!(info.rigctl_port.is_some());
+
+        trigger.request_shutdown();
+        let exit = handle.join().expect("serve thread exits without panicking");
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(
+            !session_path.exists(),
+            "session.json must be removed on graceful shutdown"
+        );
+        assert!(!remove_session_file(&session_path).expect("idempotent remove"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
