@@ -1,0 +1,923 @@
+//! Zero-allocation analog demodulators: NFM (+ CTCSS, squelch, burst rejection),
+//! WFM (50/75 µs de-emphasis), AM/SAM (PLL synchronous AM), SSB (USB/LSB phasing), and CW.
+
+use std::f32::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+use num_complex::Complex32;
+
+use crate::{mean_power_dbfs, SimpleSquelch};
+
+/// Standard 50-tone EIA/TIA CTCSS (PL) sub-audible tone frequencies in Hz.
+pub const CTCSS_TONES_HZ: [f32; 50] = [
+    67.0, 69.3, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5, 94.8, 97.4, 100.0, 103.5, 107.2,
+    110.9, 114.8, 118.8, 123.0, 127.3, 131.8, 136.5, 141.3, 146.2, 151.4, 156.7, 159.8, 162.2,
+    165.5, 167.9, 171.3, 173.8, 177.3, 179.9, 183.5, 186.2, 189.9, 192.8, 196.6, 199.5, 203.5,
+    206.5, 210.7, 218.1, 225.7, 229.1, 233.6, 241.8, 250.3, 254.1,
+];
+
+/// FM de-emphasis time constant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeEmphasis {
+    /// Disabled (e.g., raw discriminator output for packet decoders).
+    Off,
+    /// 50 µs (Europe / ITU Region 1, Japan, Australia).
+    #[default]
+    Eu50us,
+    /// 75 µs (North America / Americas).
+    Us75us,
+}
+
+impl DeEmphasis {
+    pub const fn tau_secs(self) -> Option<f32> {
+        match self {
+            Self::Off => None,
+            Self::Eu50us => Some(50.0e-6),
+            Self::Us75us => Some(75.0e-6),
+        }
+    }
+}
+
+/// One-pole IIR de-emphasis filter.
+#[derive(Debug, Clone)]
+pub struct DeEmphasisFilter {
+    alpha: f32,
+    state: f32,
+}
+
+impl DeEmphasisFilter {
+    pub fn new(mode: DeEmphasis, sample_rate_hz: f32) -> Self {
+        let alpha = match mode.tau_secs() {
+            Some(tau) if sample_rate_hz > 0.0 => (-1.0 / (tau * sample_rate_hz)).exp(),
+            _ => 0.0,
+        };
+        Self { alpha, state: 0.0 }
+    }
+
+    pub fn reset(&mut self) {
+        self.state = 0.0;
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, x: f32) -> f32 {
+        if self.alpha <= 0.0 {
+            return x;
+        }
+        let y = (1.0 - self.alpha) * x + self.alpha * self.state;
+        self.state = y;
+        y
+    }
+}
+
+/// One-pole DC-blocking high-pass filter.
+#[derive(Debug, Clone)]
+pub struct DcBlocker {
+    r: f32,
+    prev_in: f32,
+    prev_out: f32,
+}
+
+impl DcBlocker {
+    pub fn new(r: f32) -> Self {
+        Self {
+            r: r.clamp(0.5, 0.9999),
+            prev_in: 0.0,
+            prev_out: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.prev_in = 0.0;
+        self.prev_out = 0.0;
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, x: f32) -> f32 {
+        let y = x - self.prev_in + self.r * self.prev_out;
+        self.prev_in = x;
+        self.prev_out = y;
+        y
+    }
+}
+
+/// Direct Form II Transposed second-order biquad filter (low-pass).
+#[derive(Debug, Clone)]
+pub struct BiquadLpf {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl BiquadLpf {
+    pub fn new(cutoff_hz: f32, sample_rate_hz: f32, q: f32) -> Self {
+        let fc = cutoff_hz.clamp(1.0, (sample_rate_hz * 0.45).max(1.0));
+        let omega = TAU * fc / sample_rate_hz.max(1.0);
+        let (sin_w, cos_w) = omega.sin_cos();
+        let alpha = sin_w / (2.0 * q.max(0.1));
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: ((1.0 - cos_w) * 0.5) / a0,
+            b1: (1.0 - cos_w) / a0,
+            b2: ((1.0 - cos_w) * 0.5) / a0,
+            a1: (-2.0 * cos_w) / a0,
+            a2: (1.0 - alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    pub fn butterworth(cutoff_hz: f32, sample_rate_hz: f32) -> Self {
+        Self::new(cutoff_hz, sample_rate_hz, FRAC_1_SQRT_2)
+    }
+
+    pub fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+/// Quadrature polar FM discriminator returning instantaneous phase delta in radians.
+#[derive(Debug, Clone, Default)]
+pub struct FmDiscriminator {
+    prev: Complex32,
+}
+
+impl FmDiscriminator {
+    pub fn new() -> Self {
+        Self {
+            prev: Complex32::new(1.0, 0.0),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.prev = Complex32::new(1.0, 0.0);
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, s: Complex32) -> f32 {
+        let prod = s * self.prev.conj();
+        self.prev = s;
+        prod.im.atan2(prod.re)
+    }
+}
+
+/// Zero-allocation Goertzel bank detecting standard 50-tone CTCSS sub-audible tones.
+#[derive(Debug, Clone)]
+pub struct CtcssDetector {
+    coeffs: [f32; CTCSS_TONES_HZ.len()],
+    s1: [f32; CTCSS_TONES_HZ.len()],
+    s2: [f32; CTCSS_TONES_HZ.len()],
+    window_samples: usize,
+    count: usize,
+    energy_sum: f32,
+    min_snr_db: f32,
+    min_amplitude: f32,
+    last_tone_hz: Option<f32>,
+    last_snr_db: f32,
+}
+
+impl CtcssDetector {
+    /// Create a CTCSS detector operating at `sample_rate_hz`.
+    ///
+    /// Uses a 400 ms analysis window (2.5 Hz bin resolution) so closely spaced
+    /// tones such as `67.0 Hz` and `69.3 Hz` are resolved cleanly.
+    pub fn new(sample_rate_hz: f32) -> Self {
+        let mut coeffs = [0.0_f32; CTCSS_TONES_HZ.len()];
+        for (i, &tone) in CTCSS_TONES_HZ.iter().enumerate() {
+            coeffs[i] = 2.0 * (TAU * tone / sample_rate_hz.max(1.0)).cos();
+        }
+        let window_samples = ((sample_rate_hz * 0.40) as usize).max(64);
+        Self {
+            coeffs,
+            s1: [0.0; CTCSS_TONES_HZ.len()],
+            s2: [0.0; CTCSS_TONES_HZ.len()],
+            window_samples,
+            count: 0,
+            energy_sum: 0.0,
+            min_snr_db: 10.0,
+            min_amplitude: 0.01,
+            last_tone_hz: None,
+            last_snr_db: 0.0,
+        }
+    }
+
+    pub fn set_thresholds(&mut self, min_snr_db: f32, min_amplitude: f32) {
+        self.min_snr_db = min_snr_db;
+        self.min_amplitude = min_amplitude.max(0.0);
+    }
+
+    pub fn reset(&mut self) {
+        self.s1 = [0.0; CTCSS_TONES_HZ.len()];
+        self.s2 = [0.0; CTCSS_TONES_HZ.len()];
+        self.count = 0;
+        self.energy_sum = 0.0;
+        self.last_tone_hz = None;
+        self.last_snr_db = 0.0;
+    }
+
+    pub fn detected_tone_hz(&self) -> Option<f32> {
+        self.last_tone_hz
+    }
+
+    pub fn last_snr_db(&self) -> f32 {
+        self.last_snr_db
+    }
+
+    /// Feed a single discriminator sample into all 50 Goertzel bins (zero allocations).
+    #[inline]
+    pub fn process_sample(&mut self, x: f32) {
+        self.energy_sum += x * x;
+        for i in 0..CTCSS_TONES_HZ.len() {
+            let s0 = x + self.coeffs[i] * self.s1[i] - self.s2[i];
+            self.s2[i] = self.s1[i];
+            self.s1[i] = s0;
+        }
+        self.count += 1;
+        if self.count >= self.window_samples {
+            self.finalize_window();
+        }
+    }
+
+    fn finalize_window(&mut self) {
+        let n = self.count as f32;
+        let inv_n2 = 1.0 / (n * n).max(1.0);
+        let mut best_idx = 0_usize;
+        let mut best_pow = 0.0_f32;
+        let mut sum_pow = 0.0_f32;
+
+        for i in 0..CTCSS_TONES_HZ.len() {
+            let s1 = self.s1[i];
+            let s2 = self.s2[i];
+            let p = (s1 * s1 + s2 * s2 - self.coeffs[i] * s1 * s2).max(0.0) * 4.0 * inv_n2;
+            sum_pow += p;
+            if p > best_pow {
+                best_pow = p;
+                best_idx = i;
+            }
+        }
+
+        let avg_other = ((sum_pow - best_pow) / ((CTCSS_TONES_HZ.len() - 1) as f32)).max(1.0e-12);
+        let snr_db = 10.0 * (best_pow.max(1.0e-12) / avg_other).log10();
+        let est_amp = best_pow.sqrt();
+
+        self.last_snr_db = snr_db;
+        if snr_db >= self.min_snr_db && est_amp >= self.min_amplitude {
+            self.last_tone_hz = Some(CTCSS_TONES_HZ[best_idx]);
+        } else {
+            self.last_tone_hz = None;
+        }
+
+        self.s1 = [0.0; CTCSS_TONES_HZ.len()];
+        self.s2 = [0.0; CTCSS_TONES_HZ.len()];
+        self.count = 0;
+        self.energy_sum = 0.0;
+    }
+}
+
+/// Configuration for [`NfmDemod`].
+#[derive(Debug, Clone, Copy)]
+pub struct NfmConfig {
+    pub sample_rate_hz: f32,
+    pub max_deviation_hz: f32,
+    pub de_emphasis: DeEmphasis,
+    pub audio_cutoff_hz: f32,
+    pub squelch_threshold_dbfs: f32,
+    pub squelch_hysteresis_db: f32,
+    /// Instantaneous deviation multiple above which wideband bursts are muted.
+    pub burst_reject_ratio: f32,
+    /// Hold duration (in samples) after a detected wideband burst.
+    pub burst_hold_samples: usize,
+}
+
+impl NfmConfig {
+    pub fn standard(sample_rate_hz: f32) -> Self {
+        Self {
+            sample_rate_hz,
+            max_deviation_hz: 5_000.0,
+            de_emphasis: DeEmphasis::Eu50us,
+            audio_cutoff_hz: 3_000.0,
+            squelch_threshold_dbfs: -50.0,
+            squelch_hysteresis_db: 3.0,
+            burst_reject_ratio: 1.8,
+            burst_hold_samples: ((sample_rate_hz * 0.002) as usize).max(16),
+        }
+    }
+}
+
+/// Telemetry snapshot emitted by [`NfmDemod::process`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NfmStats {
+    pub rf_power_dbfs: f32,
+    pub squelch_open: bool,
+    pub ctcss_hz: Option<f32>,
+    pub ctcss_snr_db: f32,
+    pub burst_rejected_samples: usize,
+}
+
+/// Narrowband FM demodulator with CTCSS detection, hysteresis squelch, and burst rejection.
+pub struct NfmDemod {
+    disc: FmDiscriminator,
+    inv_max_dphi: f32,
+    de_emph: DeEmphasisFilter,
+    lpf: BiquadLpf,
+    dc_block: DcBlocker,
+    squelch: SimpleSquelch,
+    ctcss: CtcssDetector,
+    burst_threshold_rad: f32,
+    burst_hold_samples: usize,
+    burst_hold_remaining: usize,
+    burst_rejected_total: u64,
+    prev_raw: f32,
+}
+
+impl NfmDemod {
+    pub fn new(config: NfmConfig) -> Self {
+        let max_dphi = TAU * config.max_deviation_hz.max(100.0) / config.sample_rate_hz.max(1.0);
+        Self {
+            disc: FmDiscriminator::new(),
+            inv_max_dphi: 1.0 / max_dphi,
+            de_emph: DeEmphasisFilter::new(config.de_emphasis, config.sample_rate_hz),
+            lpf: BiquadLpf::butterworth(config.audio_cutoff_hz, config.sample_rate_hz),
+            dc_block: DcBlocker::new(0.995),
+            squelch: SimpleSquelch::new(
+                config.squelch_threshold_dbfs,
+                config.squelch_hysteresis_db,
+            ),
+            ctcss: CtcssDetector::new(config.sample_rate_hz),
+            burst_threshold_rad: (max_dphi * config.burst_reject_ratio.max(1.1)).min(PI * 0.95),
+            burst_hold_samples: config.burst_hold_samples,
+            burst_hold_remaining: 0,
+            burst_rejected_total: 0,
+            prev_raw: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.disc.reset();
+        self.de_emph.reset();
+        self.lpf.reset();
+        self.dc_block.reset();
+        self.ctcss.reset();
+        self.burst_hold_remaining = 0;
+        self.burst_rejected_total = 0;
+        self.prev_raw = 0.0;
+    }
+
+    pub fn total_burst_rejected(&self) -> u64 {
+        self.burst_rejected_total
+    }
+
+    pub fn is_squelch_open(&self) -> bool {
+        self.squelch.is_open()
+    }
+
+    pub fn ctcss_tone_hz(&self) -> Option<f32> {
+        self.ctcss.detected_tone_hz()
+    }
+
+    /// Demodulate `input` IQ samples into `output` audio samples (zero allocations).
+    pub fn process(&mut self, input: &[Complex32], output: &mut [f32]) -> NfmStats {
+        let rf_power_dbfs = mean_power_dbfs(input);
+        let squelch_open = self.squelch.update(rf_power_dbfs);
+        let n = input.len().min(output.len());
+        let mut burst_rejected = 0_usize;
+
+        for i in 0..n {
+            let dphi = self.disc.process_sample(input[i]);
+            let norm = (dphi * self.inv_max_dphi).clamp(-4.0, 4.0);
+            let slew = (norm - self.prev_raw).abs();
+            self.prev_raw = norm;
+
+            // Detect impulsive wideband deviation spikes or extreme slew bursts.
+            if dphi.abs() > self.burst_threshold_rad || slew > 2.2 {
+                self.burst_hold_remaining = self.burst_hold_samples;
+            }
+
+            if self.burst_hold_remaining > 0 {
+                self.burst_hold_remaining -= 1;
+                burst_rejected += 1;
+                self.burst_rejected_total += 1;
+                output[i] = 0.0;
+                continue;
+            }
+
+            // Feed raw pre-de-emphasis discriminator to CTCSS detector when squelch is open.
+            if squelch_open {
+                self.ctcss.process_sample(norm);
+                let y = self.de_emph.process_sample(norm);
+                let y = self.lpf.process_sample(y);
+                let y = self.dc_block.process_sample(y);
+                output[i] = y;
+            } else {
+                output[i] = 0.0;
+            }
+        }
+
+        NfmStats {
+            rf_power_dbfs,
+            squelch_open,
+            ctcss_hz: self.ctcss.detected_tone_hz(),
+            ctcss_snr_db: self.ctcss.last_snr_db(),
+            burst_rejected_samples: burst_rejected,
+        }
+    }
+}
+
+/// Wideband broadcast FM mono demodulator with selectable 50/75 µs de-emphasis.
+#[derive(Debug, Clone)]
+pub struct WfmDemod {
+    disc: FmDiscriminator,
+    inv_max_dphi: f32,
+    de_emph: DeEmphasisFilter,
+    lpf: BiquadLpf,
+    dc_block: DcBlocker,
+}
+
+impl WfmDemod {
+    pub fn new(sample_rate_hz: f32, max_deviation_hz: f32, de_emphasis: DeEmphasis) -> Self {
+        let max_dphi = TAU * max_deviation_hz.max(1_000.0) / sample_rate_hz.max(1.0);
+        Self {
+            disc: FmDiscriminator::new(),
+            inv_max_dphi: 1.0 / max_dphi,
+            de_emph: DeEmphasisFilter::new(de_emphasis, sample_rate_hz),
+            lpf: BiquadLpf::butterworth(15_000.0, sample_rate_hz),
+            dc_block: DcBlocker::new(0.995),
+        }
+    }
+
+    pub fn broadcast_eu(sample_rate_hz: f32) -> Self {
+        Self::new(sample_rate_hz, 75_000.0, DeEmphasis::Eu50us)
+    }
+
+    pub fn broadcast_us(sample_rate_hz: f32) -> Self {
+        Self::new(sample_rate_hz, 75_000.0, DeEmphasis::Us75us)
+    }
+
+    pub fn reset(&mut self) {
+        self.disc.reset();
+        self.de_emph.reset();
+        self.lpf.reset();
+        self.dc_block.reset();
+    }
+
+    pub fn process(&mut self, input: &[Complex32], output: &mut [f32]) -> usize {
+        let n = input.len().min(output.len());
+        for i in 0..n {
+            let dphi = self.disc.process_sample(input[i]);
+            let norm = dphi * self.inv_max_dphi;
+            let y = self.de_emph.process_sample(norm);
+            let y = self.lpf.process_sample(y);
+            output[i] = self.dc_block.process_sample(y);
+        }
+        n
+    }
+}
+
+/// AM demodulation mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AmMode {
+    /// Non-coherent envelope detector (`|s[n]|`).
+    #[default]
+    Envelope,
+    /// Synchronous AM using a second-order carrier-tracking PLL.
+    Synchronous,
+}
+
+/// AM / Synchronous AM (SAM) demodulator.
+#[derive(Debug, Clone)]
+pub struct AmDemod {
+    mode: AmMode,
+    sample_rate_hz: f32,
+    lpf: BiquadLpf,
+    dc_block: DcBlocker,
+    pll_phase: f32,
+    pll_freq: f32,
+    pll_kp: f32,
+    pll_ki: f32,
+    max_pll_freq: f32,
+    lock_metric: f32,
+}
+
+impl AmDemod {
+    pub fn new(sample_rate_hz: f32, audio_cutoff_hz: f32, mode: AmMode) -> Self {
+        // Critically damped 2nd-order PLL loop (~35 Hz loop bandwidth).
+        let bw = (TAU * 35.0 / sample_rate_hz.max(1.0)).clamp(1.0e-4, 0.25);
+        let zeta = FRAC_1_SQRT_2;
+        let denom = 1.0 + 2.0 * zeta * bw + bw * bw;
+        let pll_prop = (4.0 * zeta * bw) / denom;
+        let pll_integ = (4.0 * bw * bw) / denom;
+        let max_pll_freq = TAU * 2_500.0 / sample_rate_hz.max(1.0);
+
+        Self {
+            mode,
+            sample_rate_hz,
+            lpf: BiquadLpf::butterworth(audio_cutoff_hz, sample_rate_hz),
+            dc_block: DcBlocker::new(0.995),
+            pll_phase: 0.0,
+            pll_freq: 0.0,
+            pll_kp: pll_prop,
+            pll_ki: pll_integ,
+            max_pll_freq,
+            lock_metric: 0.0,
+        }
+    }
+
+    pub fn mode(&self) -> AmMode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: AmMode) {
+        self.mode = mode;
+    }
+
+    pub fn reset(&mut self) {
+        self.lpf.reset();
+        self.dc_block.reset();
+        self.pll_phase = 0.0;
+        self.pll_freq = 0.0;
+        self.lock_metric = 0.0;
+    }
+
+    /// Estimated residual carrier offset tracked by the SAM PLL, in Hz.
+    pub fn carrier_offset_hz(&self) -> f32 {
+        self.pll_freq * self.sample_rate_hz / TAU
+    }
+
+    /// `true` when the SAM PLL reports coherent carrier lock.
+    pub fn is_carrier_locked(&self) -> bool {
+        self.mode == AmMode::Synchronous && self.lock_metric > 0.6
+    }
+
+    pub fn process(&mut self, input: &[Complex32], output: &mut [f32]) -> usize {
+        let n = input.len().min(output.len());
+        for i in 0..n {
+            let s = input[i];
+            let det = match self.mode {
+                AmMode::Envelope => s.norm(),
+                AmMode::Synchronous => {
+                    let (sin_p, cos_p) = self.pll_phase.sin_cos();
+                    let mixed = s * Complex32::new(cos_p, -sin_p);
+                    let mag = mixed.norm();
+                    let err = if mag > 1.0e-6 {
+                        mixed.im.atan2(mixed.re)
+                    } else {
+                        0.0
+                    };
+                    self.pll_freq = (self.pll_freq + self.pll_ki * err)
+                        .clamp(-self.max_pll_freq, self.max_pll_freq);
+                    self.pll_phase += self.pll_freq + self.pll_kp * err;
+                    if self.pll_phase >= TAU {
+                        self.pll_phase -= TAU;
+                    } else if self.pll_phase <= -TAU {
+                        self.pll_phase += TAU;
+                    }
+                    let coh = if mag > 1.0e-6 {
+                        (mixed.re / mag).abs()
+                    } else {
+                        0.0
+                    };
+                    self.lock_metric = 0.99 * self.lock_metric + 0.01 * coh;
+                    mixed.re
+                }
+            };
+            let y = self.dc_block.process_sample(det);
+            output[i] = self.lpf.process_sample(y);
+        }
+        n
+    }
+}
+
+/// SSB sideband selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sideband {
+    #[default]
+    Usb,
+    Lsb,
+}
+
+const HILBERT_PAIRS: usize = 16;
+const HILBERT_LEN: usize = HILBERT_PAIRS * 4 - 1; // 63 taps (odd, antisymmetric)
+const HILBERT_CENTER: usize = HILBERT_LEN / 2; // 31
+
+/// Phasing (Hilbert-transform FIR) SSB demodulator for USB and LSB.
+///
+/// Zero heap allocations in [`Self::process`]. Only odd-indexed antisymmetric
+/// taps are non-zero (16 multiply-adds per sample).
+#[derive(Debug, Clone)]
+pub struct SsbDemod {
+    sideband: Sideband,
+    taps: [f32; HILBERT_PAIRS],
+    i_hist: [f32; HILBERT_LEN],
+    q_hist: [f32; HILBERT_LEN],
+    idx: usize,
+    lpf: BiquadLpf,
+    dc_block: DcBlocker,
+}
+
+impl SsbDemod {
+    pub fn new(sample_rate_hz: f32, sideband: Sideband, audio_cutoff_hz: f32) -> Self {
+        let mut taps = [0.0_f32; HILBERT_PAIRS];
+        let half_span = (HILBERT_LEN - 1) as f32 * 0.5;
+        for (k, tap) in taps.iter_mut().enumerate() {
+            let d = (2 * k + 1) as f32;
+            let ideal = 2.0 / (PI * d);
+            let win = 0.54 + 0.46 * (PI * d / half_span).cos();
+            *tap = ideal * win;
+        }
+        Self {
+            sideband,
+            taps,
+            i_hist: [0.0; HILBERT_LEN],
+            q_hist: [0.0; HILBERT_LEN],
+            idx: 0,
+            lpf: BiquadLpf::butterworth(audio_cutoff_hz, sample_rate_hz),
+            dc_block: DcBlocker::new(0.995),
+        }
+    }
+
+    pub fn sideband(&self) -> Sideband {
+        self.sideband
+    }
+
+    pub fn set_sideband(&mut self, sideband: Sideband) {
+        self.sideband = sideband;
+    }
+
+    pub fn reset(&mut self) {
+        self.i_hist = [0.0; HILBERT_LEN];
+        self.q_hist = [0.0; HILBERT_LEN];
+        self.idx = 0;
+        self.lpf.reset();
+        self.dc_block.reset();
+    }
+
+    pub fn process(&mut self, input: &[Complex32], output: &mut [f32]) -> usize {
+        let n = input.len().min(output.len());
+        let sign = match self.sideband {
+            Sideband::Usb => -1.0_f32,
+            Sideband::Lsb => 1.0_f32,
+        };
+        for i in 0..n {
+            self.i_hist[self.idx] = input[i].re;
+            self.q_hist[self.idx] = input[i].im;
+
+            let center = (self.idx + HILBERT_LEN - HILBERT_CENTER) % HILBERT_LEN;
+            let i_del = self.i_hist[center];
+
+            let mut q_hilb = 0.0_f32;
+            for k in 0..HILBERT_PAIRS {
+                let d = 2 * k + 1;
+                let past = self.q_hist[(center + HILBERT_LEN - d) % HILBERT_LEN];
+                let future = self.q_hist[(center + d) % HILBERT_LEN];
+                q_hilb += self.taps[k] * (past - future);
+            }
+
+            let raw = 0.5 * (i_del + sign * q_hilb);
+            let y = self.lpf.process_sample(raw);
+            output[i] = self.dc_block.process_sample(y);
+
+            self.idx = (self.idx + 1) % HILBERT_LEN;
+        }
+        n
+    }
+}
+
+/// Narrowband CW (Morse) demodulator with selectable IF filter width and BFO pitch.
+#[derive(Debug, Clone)]
+pub struct CwDemod {
+    i_lpf_1: BiquadLpf,
+    i_lpf_2: BiquadLpf,
+    q_lpf_1: BiquadLpf,
+    q_lpf_2: BiquadLpf,
+    bfo_phase: f32,
+    bfo_inc: f32,
+}
+
+impl CwDemod {
+    /// Create a CW demodulator centered at baseband DC, shifted up to `pitch_hz`.
+    ///
+    /// `bandwidth_hz` sets the total double-sided passband width (each I/Q LPF
+    /// runs at `bandwidth_hz / 2`).
+    pub fn new(sample_rate_hz: f32, pitch_hz: f32, bandwidth_hz: f32) -> Self {
+        let half_bw = (bandwidth_hz * 0.5).max(50.0);
+        let bfo_inc = TAU * pitch_hz / sample_rate_hz.max(1.0);
+        Self {
+            i_lpf_1: BiquadLpf::butterworth(half_bw, sample_rate_hz),
+            i_lpf_2: BiquadLpf::butterworth(half_bw, sample_rate_hz),
+            q_lpf_1: BiquadLpf::butterworth(half_bw, sample_rate_hz),
+            q_lpf_2: BiquadLpf::butterworth(half_bw, sample_rate_hz),
+            bfo_phase: 0.0,
+            bfo_inc,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.i_lpf_1.reset();
+        self.i_lpf_2.reset();
+        self.q_lpf_1.reset();
+        self.q_lpf_2.reset();
+        self.bfo_phase = 0.0;
+    }
+
+    pub fn process(&mut self, input: &[Complex32], output: &mut [f32]) -> usize {
+        let n = input.len().min(output.len());
+        for i in 0..n {
+            let fi = self
+                .i_lpf_2
+                .process_sample(self.i_lpf_1.process_sample(input[i].re));
+            let fq = self
+                .q_lpf_2
+                .process_sample(self.q_lpf_1.process_sample(input[i].im));
+            let (sin_p, cos_p) = self.bfo_phase.sin_cos();
+            output[i] = fi * cos_p - fq * sin_p;
+            self.bfo_phase += self.bfo_inc;
+            if self.bfo_phase >= TAU {
+                self.bfo_phase -= TAU;
+            }
+        }
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rms_f32(s: &[f32]) -> f32 {
+        let sum: f32 = s.iter().map(|x| x * x).sum();
+        (sum / (s.len().max(1) as f32)).sqrt()
+    }
+
+    #[test]
+    fn nfm_detects_ctcss_tone_enforces_squelch_and_rejects_burst() {
+        let sr = 48_000.0_f32;
+        let max_dev = 5_000.0_f32;
+        let ctcss_hz = 123.0_f32;
+        let mut demod = NfmDemod::new(NfmConfig {
+            squelch_threshold_dbfs: -20.0,
+            squelch_hysteresis_db: 3.0,
+            ..NfmConfig::standard(sr)
+        });
+
+        // Low-level signal stays squelched.
+        let quiet = vec![Complex32::new(0.01, 0.0); 480];
+        let mut audio = vec![0.0_f32; 480];
+        let stats = demod.process(&quiet, &mut audio);
+        assert!(!stats.squelch_open);
+        assert!(audio.iter().all(|&x| x == 0.0));
+
+        // 0.6s FM carrier modulated with 1 kHz voice + 123.0 Hz CTCSS tone.
+        let total = 28_800_usize;
+        let mut iq = Vec::with_capacity(total);
+        let mut phase = 0.0_f32;
+        for i in 0..total {
+            let t = (i as f32) / sr;
+            let mod_sig = 0.6 * (TAU * 1_000.0 * t).sin() + 0.15 * (TAU * ctcss_hz * t).sin();
+            phase += TAU * max_dev * mod_sig / sr;
+            iq.push(Complex32::new(phase.cos(), phase.sin()));
+        }
+        // Inject a sharp wideband deviation burst mid-stream.
+        for s in &mut iq[14_000..14_020] {
+            phase += PI * 0.85;
+            *s = Complex32::new(phase.cos(), phase.sin());
+        }
+
+        let mut out = vec![0.0_f32; total];
+        let stats = demod.process(&iq, &mut out);
+        assert!(stats.squelch_open);
+        assert_eq!(stats.ctcss_hz, Some(123.0), "stats={stats:?}");
+        assert!(
+            stats.burst_rejected_samples >= 20,
+            "expected burst rejection, got {}",
+            stats.burst_rejected_samples
+        );
+    }
+
+    #[test]
+    fn wfm_demodulates_1khz_tone_with_eu_deemphasis() {
+        let sr = 240_000.0_f32;
+        let max_dev = 75_000.0_f32;
+        let n = 24_000_usize;
+        let mut iq = Vec::with_capacity(n);
+        let mut phase = 0.0_f32;
+        for i in 0..n {
+            let t = (i as f32) / sr;
+            let m = 0.5 * (TAU * 1_000.0 * t).sin();
+            phase += TAU * max_dev * m / sr;
+            iq.push(Complex32::new(phase.cos(), phase.sin()));
+        }
+        let mut out = vec![0.0_f32; n];
+        let mut wfm = WfmDemod::broadcast_eu(sr);
+        wfm.process(&iq, &mut out);
+        let amp = rms_f32(&out[4_000..]) * std::f32::consts::SQRT_2;
+        assert!((amp - 0.5).abs() < 0.08, "expected ~0.5, got {amp}");
+    }
+
+    #[test]
+    fn sam_locks_onto_offset_carrier() {
+        let sr = 48_000.0_f32;
+        let n = 24_000_usize;
+        let cfo_hz = 120.0_f32;
+        let iq: Vec<Complex32> = (0..n)
+            .map(|i| {
+                let t = (i as f32) / sr;
+                let env = 1.0 + 0.6 * (TAU * 1_000.0 * t).sin();
+                let p = TAU * cfo_hz * t;
+                Complex32::new(env * p.cos(), env * p.sin())
+            })
+            .collect();
+
+        let mut out = vec![0.0_f32; n];
+        let mut sam = AmDemod::new(sr, 4_000.0, AmMode::Synchronous);
+        sam.process(&iq, &mut out);
+        assert!(sam.is_carrier_locked(), "SAM failed to lock");
+        assert!(
+            (sam.carrier_offset_hz() - cfo_hz).abs() < 5.0,
+            "carrier offset est={} Hz",
+            sam.carrier_offset_hz()
+        );
+        let audio_rms = rms_f32(&out[10_000..]);
+        assert!((audio_rms - (0.6 / std::f32::consts::SQRT_2)).abs() < 0.08);
+    }
+
+    #[test]
+    fn ssb_rejects_opposite_sideband() {
+        let sr = 12_000.0_f32;
+        let n = 4_096_usize;
+        let gen = |freq_hz: f32| -> Vec<Complex32> {
+            (0..n)
+                .map(|i| {
+                    let p = TAU * freq_hz * (i as f32) / sr;
+                    Complex32::new(p.cos(), p.sin())
+                })
+                .collect()
+        };
+
+        let pos = gen(1_000.0);
+        let neg = gen(-1_000.0);
+        let mut out_pos = vec![0.0_f32; n];
+        let mut out_neg = vec![0.0_f32; n];
+
+        let mut usb = SsbDemod::new(sr, Sideband::Usb, 3_000.0);
+        usb.process(&pos, &mut out_pos);
+        usb.reset();
+        usb.process(&neg, &mut out_neg);
+
+        let upper_rej_db =
+            20.0 * (rms_f32(&out_pos[512..]) / rms_f32(&out_neg[512..]).max(1.0e-7)).log10();
+        assert!(
+            upper_rej_db > 35.0,
+            "USB opposite sideband rejection too low: {upper_rej_db} dB"
+        );
+
+        let mut lsb = SsbDemod::new(sr, Sideband::Lsb, 3_000.0);
+        lsb.process(&neg, &mut out_neg);
+        lsb.reset();
+        lsb.process(&pos, &mut out_pos);
+        let lower_rej_db =
+            20.0 * (rms_f32(&out_neg[512..]) / rms_f32(&out_pos[512..]).max(1.0e-7)).log10();
+        assert!(
+            lower_rej_db > 35.0,
+            "LSB opposite sideband rejection too low: {lower_rej_db} dB"
+        );
+    }
+
+    #[test]
+    fn cw_demod_passes_inband_tone_and_attenuates_adjacent_qrm() {
+        let sr = 12_000.0_f32;
+        let n = 4_096_usize;
+        let desired: Vec<Complex32> = (0..n)
+            .map(|i| {
+                let p = TAU * 50.0 * (i as f32) / sr;
+                Complex32::new(p.cos(), p.sin())
+            })
+            .collect();
+        let qrm: Vec<Complex32> = (0..n)
+            .map(|i| {
+                let p = TAU * 1_500.0 * (i as f32) / sr;
+                Complex32::new(p.cos(), p.sin())
+            })
+            .collect();
+
+        let mut out_d = vec![0.0_f32; n];
+        let mut out_q = vec![0.0_f32; n];
+        let mut cw = CwDemod::new(sr, 700.0, 400.0);
+        cw.process(&desired, &mut out_d);
+        cw.reset();
+        cw.process(&qrm, &mut out_q);
+
+        let sel_db = 20.0 * (rms_f32(&out_d[512..]) / rms_f32(&out_q[512..]).max(1.0e-7)).log10();
+        assert!(sel_db > 45.0, "CW selectivity too low: {sel_db} dB");
+    }
+}
