@@ -32,3 +32,6 @@ Thumbs.db
 # Python
 __pycache__/
 *.py[cod]
+
+# Cloudflare Wrangler
+.wrangler/
