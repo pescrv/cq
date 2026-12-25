@@ -1,0 +1,1203 @@
+//! Deterministic synthetic RF oracle regression tests for `cq-decoders`.
+//!
+//! NOTE: These tests verify clean-room decoders against synthesized golden RF/IQ fixtures
+//! matching the baseline in `SDRStudio/tests/rf_verification/rf_decoder_verify.cpp` (0.0 dB
+//! regression target). They do **not** claim physical parity against WA8LMF TNC Test CD,
+//! WSJT-X `jt9`, `readsb`, or `SatDump` captures (those external captures are pending).
+
+use std::f64::consts::PI;
+
+use cq_decoders::acars::{self, AcarsDecoder};
+use cq_decoders::adsb::{self, AdsbDecoder};
+use cq_decoders::ais::{self, AisDecoder};
+use cq_decoders::aprs::{self, AprsDecoder};
+use cq_decoders::cw::CwDecoder;
+use cq_decoders::ft4::{self, Ft4Decoder};
+use cq_decoders::ft8::{self, Ft8Decoder};
+use cq_decoders::ft8_common::{attach_crc14, encode_ldpc_174_91, pack_std_message_77, LDPC_N};
+use cq_decoders::noaa_apt::{self, NoaaAptDecoder};
+use cq_decoders::pocsag::{self, PocsagDecoder, PocsagMsgType};
+use cq_decoders::{DecoderRegistry, StreamingDecoder, UtcWindowedDecoder};
+
+/// Deterministic xorshift64* PRNG + Box-Muller Gaussian sampler (zero external test deps).
+struct Rng {
+    state: u64,
+    spare: Option<f64>,
+}
+
+impl Rng {
+    const fn new(seed: u64) -> Self {
+        Self {
+            state: seed.wrapping_add(0x9E37_79B9_7F4A_7C15),
+            spare: None,
+        }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        let v = (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64);
+        v.max(1e-12)
+    }
+
+    fn normal(&mut self, sigma: f64) -> f64 {
+        if let Some(s) = self.spare.take() {
+            return s * sigma;
+        }
+        let u1 = self.next_f64();
+        let u2 = self.next_f64();
+        let r = (-2.0 * u1.ln()).sqrt();
+        let theta = 2.0 * PI * u2;
+        self.spare = Some(r * theta.sin());
+        r * theta.cos() * sigma
+    }
+}
+
+// -------------------------------------------------------------------------
+// 1. ADS-B 1090ES (DF17 callsign/CPR/velocity + bit-flip fix + DF11/DF4/DF5)
+// -------------------------------------------------------------------------
+
+fn cpr_encode_pair(lat: f64, lon: f64, odd: bool) -> (u32, u32) {
+    let d_lat = if odd { 360.0 / 59.0 } else { 360.0 / 60.0 };
+    let yz = (131_072.0 * adsb::cpr_mod(lat, d_lat) / d_lat + 0.5).floor();
+    let rlat = d_lat * (yz / 131_072.0 + (lat / d_lat).floor());
+    let nl = adsb::cpr_nl(rlat);
+    let ni = if odd { nl - 1 } else { nl }.max(1);
+    let d_lon = 360.0 / f64::from(ni);
+    let xz = (131_072.0 * adsb::cpr_mod(lon, d_lon) / d_lon + 0.5).floor();
+    ((yz as u32) & 0x1_FFFF, (xz as u32) & 0x1_FFFF)
+}
+
+fn build_adsb_df17(icao: u32, me: [u8; 7]) -> [u8; 14] {
+    let mut msg = [0u8; 14];
+    msg[0] = (17 << 3) | 5;
+    msg[1] = ((icao >> 16) & 0xFF) as u8;
+    msg[2] = ((icao >> 8) & 0xFF) as u8;
+    msg[3] = (icao & 0xFF) as u8;
+    msg[4..11].copy_from_slice(&me);
+    let crc = adsb::compute_mode_s_crc24(&msg[..11]);
+    msg[11] = ((crc >> 16) & 0xFF) as u8;
+    msg[12] = ((crc >> 8) & 0xFF) as u8;
+    msg[13] = (crc & 0xFF) as u8;
+    msg
+}
+
+fn make_adsb_callsign_frame(icao: u32, call8: &str) -> [u8; 14] {
+    let map_char = |c: u8| -> u8 {
+        match c {
+            b'A'..=b'Z' => c - b'A' + 1,
+            b'0'..=b'9' => c - b'0' + 48,
+            _ => 32,
+        }
+    };
+    let bytes = call8.as_bytes();
+    let mut c = [32u8; 8];
+    for (i, slot) in c.iter_mut().enumerate() {
+        if i < bytes.len() {
+            *slot = map_char(bytes[i]);
+        }
+    }
+    let me = [
+        4 << 3,
+        (c[0] << 2) | (c[1] >> 4),
+        ((c[1] & 0x0F) << 4) | (c[2] >> 2),
+        ((c[2] & 0x03) << 6) | c[3],
+        (c[4] << 2) | (c[5] >> 4),
+        ((c[5] & 0x0F) << 4) | (c[6] >> 2),
+        ((c[6] & 0x03) << 6) | c[7],
+    ];
+    build_adsb_df17(icao, me)
+}
+
+fn make_adsb_pos_frame(icao: u32, lat: f64, lon: f64, alt_ft: i32, odd: bool) -> [u8; 14] {
+    let n = ((alt_ft + 1000) / 25) as u16;
+    let ac12 = ((n & 0x0FF0) << 1) | 0x0010 | (n & 0x000F);
+    let (cpr_lat, cpr_lon) = cpr_encode_pair(lat, lon, odd);
+    let me = [
+        11 << 3,
+        ((ac12 >> 4) & 0xFF) as u8,
+        (((ac12 & 0x0F) << 4) as u8)
+            | if odd { 0x04 } else { 0x00 }
+            | ((cpr_lat >> 15) & 0x03) as u8,
+        ((cpr_lat >> 7) & 0xFF) as u8,
+        (((cpr_lat & 0x7F) << 1) | ((cpr_lon >> 16) & 0x01)) as u8,
+        ((cpr_lon >> 8) & 0xFF) as u8,
+        (cpr_lon & 0xFF) as u8,
+    ];
+    build_adsb_df17(icao, me)
+}
+
+fn make_adsb_vel_frame(icao: u32, ew_vel_kt: i32, ns_vel_kt: i32, vr_fpm: i32) -> [u8; 14] {
+    let ew_sign = u8::from(ew_vel_kt < 0);
+    let ew_mag = (ew_vel_kt.abs() + 1) as u16;
+    let ns_sign = u8::from(ns_vel_kt < 0);
+    let ns_mag = (ns_vel_kt.abs() + 1) as u16;
+    let vr_sign = u8::from(vr_fpm < 0);
+    let vr_mag = (vr_fpm.abs() / 64 + 1) as u16;
+    let me = [
+        (19 << 3) | 1,
+        (ew_sign << 2) | ((ew_mag >> 8) & 0x03) as u8,
+        (ew_mag & 0xFF) as u8,
+        (ns_sign << 7) | ((ns_mag >> 3) & 0x7F) as u8,
+        (((ns_mag & 0x07) << 5) | u16::from(vr_sign << 3) | ((vr_mag >> 6) & 0x07)) as u8,
+        ((vr_mag & 0x3F) << 2) as u8,
+        0,
+    ];
+    build_adsb_df17(icao, me)
+}
+
+fn append_mode_s_iq(iq: &mut Vec<f32>, msg: &[u8], cfo_hz: f64, rng: &mut Rng, noise_sigma: f64) {
+    let sr = 2_048_000.0_f64;
+    let sample_period_us = 1e6 / sr;
+    let start_us = 16.17;
+    let total_bits = msg.len() * 8;
+    let out_samples = if msg.len() == 14 { 400 } else { 260 };
+    let mut phase = 0.0_f64;
+
+    let trap = |rel: f64, a: f64, b: f64| -> f32 {
+        if rel <= a - 0.04 || rel >= b + 0.04 {
+            0.0
+        } else if rel < a + 0.04 {
+            ((rel - (a - 0.04)) / 0.08) as f32
+        } else if rel > b - 0.04 {
+            (((b + 0.04) - rel) / 0.08) as f32
+        } else {
+            1.0
+        }
+    };
+
+    for n in 0..out_samples {
+        let rel = f64::from(n) * sample_period_us - start_us;
+        let mut v = 0.0f32;
+        if (-0.1..=8.1).contains(&rel) {
+            v = v
+                .max(trap(rel, 0.0, 0.5))
+                .max(trap(rel, 1.0, 1.5))
+                .max(trap(rel, 3.5, 4.0))
+                .max(trap(rel, 4.5, 5.0));
+        } else if rel > 8.0 && rel <= (8.0 + total_bits as f64 + 0.1) {
+            let k = (rel - 8.0).floor().clamp(0.0, (total_bits - 1) as f64) as usize;
+            let lo = k.saturating_sub(1);
+            let hi = (k + 1).min(total_bits - 1);
+            for kk in lo..=hi {
+                let bit = (msg[kk >> 3] >> (7 - (kk & 7))) & 1;
+                let p0 = 8.0 + kk as f64 + if bit != 0 { 0.0 } else { 0.5 };
+                v = v.max(trap(rel, p0, p0 + 0.5));
+            }
+        }
+        let amp = 0.75 * v;
+        phase += 2.0 * PI * cfo_hz / sr;
+        iq.push(amp * phase.cos() as f32 + rng.normal(noise_sigma) as f32);
+        iq.push(amp * phase.sin() as f32 + rng.normal(noise_sigma) as f32);
+    }
+}
+
+fn make_short_mode_s_frames(icao: u32) -> ([u8; 7], [u8; 7], [u8; 7]) {
+    // DF11 all-call reply with II=5
+    let mut f_df11 = [0u8; 7];
+    f_df11[0] = (11 << 3) | 5;
+    f_df11[1] = ((icao >> 16) & 0xFF) as u8;
+    f_df11[2] = ((icao >> 8) & 0xFF) as u8;
+    f_df11[3] = (icao & 0xFF) as u8;
+    let crc11 = adsb::compute_mode_s_crc24(&f_df11[..4]) ^ 5;
+    f_df11[4] = ((crc11 >> 16) & 0xFF) as u8;
+    f_df11[5] = ((crc11 >> 8) & 0xFF) as u8;
+    f_df11[6] = (crc11 & 0xFF) as u8;
+
+    // DF4 altitude reply (AC13 for 36000 ft, Q=1, M=0)
+    let n_alt = ((36_000 + 1000) / 25) as u16;
+    let ac13 = ((n_alt & 0x0FE0) << 2) | ((n_alt & 0x0010) << 1) | 0x0010 | (n_alt & 0x000F);
+    let mut f_df4 = [0u8; 7];
+    f_df4[0] = 4 << 3;
+    f_df4[2] = ((ac13 >> 8) & 0x1F) as u8;
+    f_df4[3] = (ac13 & 0xFF) as u8;
+    let crc4 = adsb::compute_mode_s_crc24(&f_df4[..4]) ^ icao;
+    f_df4[4] = ((crc4 >> 16) & 0xFF) as u8;
+    f_df4[5] = ((crc4 >> 8) & 0xFF) as u8;
+    f_df4[6] = (crc4 & 0xFF) as u8;
+
+    // DF5 identity reply (squawk 7500)
+    let a = 7u16;
+    let b = 5u16;
+    let c = 0u16;
+    let d = 0u16;
+    let id13 = ((a & 4) << 5)
+        | ((a & 2) << 8)
+        | ((a & 1) << 11)
+        | ((b & 4) << 3)
+        | ((b & 2) << 2)
+        | ((b & 1) << 1)
+        | ((c & 4) << 10)
+        | ((c & 2) << 9)
+        | ((c & 1) << 8)
+        | ((d & 4) << 2)
+        | ((d & 2) << 1)
+        | (d & 1);
+    let mut f_df5 = [0u8; 7];
+    f_df5[0] = 5 << 3;
+    f_df5[2] = ((id13 >> 8) & 0x1F) as u8;
+    f_df5[3] = (id13 & 0xFF) as u8;
+    let crc5 = adsb::compute_mode_s_crc24(&f_df5[..4]) ^ icao;
+    f_df5[4] = ((crc5 >> 16) & 0xFF) as u8;
+    f_df5[5] = ((crc5 >> 8) & 0xFF) as u8;
+    f_df5[6] = (crc5 & 0xFF) as u8;
+    (f_df11, f_df4, f_df5)
+}
+
+#[test]
+fn adsb_1090es_golden_oracle_with_cfo_and_short_frames() {
+    let mut rng = Rng::new(42);
+    let icao = 0x34_51C8u32;
+    let target_lat = 40.4168;
+    let target_lon = -3.7038;
+
+    let f_call = make_adsb_callsign_frame(icao, "IBE3412 ");
+    let f_even = make_adsb_pos_frame(icao, target_lat, target_lon, 36_000, false);
+    let f_odd = make_adsb_pos_frame(icao, target_lat, target_lon, 36_000, true);
+    let f_vel = make_adsb_vel_frame(icao, -402, -214, 1024);
+    let (f_df11, f_df4, f_df5) = make_short_mode_s_frames(icao);
+
+    let mut iq = Vec::new();
+    for _ in 0..3 {
+        append_mode_s_iq(&mut iq, &f_call, 38_000.0, &mut rng, 0.03);
+        append_mode_s_iq(&mut iq, &f_even, 38_000.0, &mut rng, 0.03);
+        append_mode_s_iq(&mut iq, &f_odd, 38_000.0, &mut rng, 0.03);
+        append_mode_s_iq(&mut iq, &f_vel, 38_000.0, &mut rng, 0.03);
+    }
+    append_mode_s_iq(&mut iq, &f_df11, 38_000.0, &mut rng, 0.02);
+    append_mode_s_iq(&mut iq, &f_df4, 38_000.0, &mut rng, 0.02);
+    append_mode_s_iq(&mut iq, &f_df5, 38_000.0, &mut rng, 0.02);
+
+    // Also inject a single-bit flipped DF17 callsign frame to verify syndrome recovery.
+    let mut f_call_1bit = f_call;
+    f_call_1bit[6] ^= 0x04;
+    append_mode_s_iq(&mut iq, &f_call_1bit, 38_000.0, &mut rng, 0.005);
+
+    let spec = DecoderRegistry.get("adsb").expect("adsb").clone();
+    let mut dec = AdsbDecoder::new(spec);
+    let frames = dec.process_interleaved_iq(&iq, 2_048_000, 1.0);
+
+    let got_call = frames
+        .iter()
+        .any(|f| f.icao == "3451C8" && f.callsign.as_deref() == Some("IBE3412"));
+    let got_pos = frames.iter().any(|f| {
+        f.icao == "3451C8"
+            && f.altitude_ft == Some(36_000)
+            && f.lat.is_some_and(|la| (la - target_lat).abs() < 0.01)
+            && f.lon.is_some_and(|lo| (lo - target_lon).abs() < 0.01)
+    });
+    let got_vel = frames.iter().any(|f| {
+        f.icao == "3451C8"
+            && f.speed_kt.is_some_and(|s| (s - 455.0).abs() <= 2.0)
+            && f.vertical_fpm == Some(1024)
+    });
+    let got_df11 = frames
+        .iter()
+        .any(|f| f.icao == "3451C8" && f.df == 11 && f.interrogator_id == Some(5));
+    let got_df4 = frames
+        .iter()
+        .any(|f| f.icao == "3451C8" && f.df == 4 && f.altitude_ft == Some(36_000));
+    let got_df5 = frames
+        .iter()
+        .any(|f| f.icao == "3451C8" && f.df == 5 && f.squawk.as_deref() == Some("7500"));
+
+    assert!(got_call, "missing DF17 callsign");
+    assert!(got_pos, "missing DF17 CPR global position");
+    assert!(got_vel, "missing DF17 velocity");
+    assert!(got_df11, "missing DF11 all-call reply");
+    assert!(got_df4, "missing DF4 altitude reply");
+    assert!(got_df5, "missing DF5 squawk reply");
+
+    // Verify syndrome table directly fixes a bit in a DF17 frame.
+    let mut corrupted = f_call;
+    corrupted[5] ^= 0x20;
+    let rx = (u32::from(corrupted[11]) << 16)
+        | (u32::from(corrupted[12]) << 8)
+        | u32::from(corrupted[13]);
+    let syn = adsb::compute_mode_s_crc24(&corrupted[..11]) ^ rx;
+    assert_eq!(adsb::find_single_bit_fix_112(syn), Some(5 * 8 + 2));
+
+    // Also verify StreamingDecoder trait round-trip.
+    dec.reset();
+    let events = dec.push_audio_or_iq(&iq, 2_048_000);
+    assert!(events.len() >= 12);
+}
+
+// -------------------------------------------------------------------------
+// 2. APRS / AX.25 1200 AFSK
+// -------------------------------------------------------------------------
+
+fn encode_ax25_call(out: &mut Vec<u8>, call: &str, ssid: u8, last: bool) {
+    let bytes = call.as_bytes();
+    for i in 0..6 {
+        let ch = if i < bytes.len() { bytes[i] } else { b' ' };
+        out.push(ch << 1);
+    }
+    out.push(0x60 | ((ssid & 0x0F) << 1) | u8::from(last));
+}
+
+#[test]
+fn aprs_1200_afsk_golden_oracle() {
+    let mut frame = Vec::new();
+    encode_ax25_call(&mut frame, "APRS", 0, false);
+    encode_ax25_call(&mut frame, "EA4URE", 9, false);
+    encode_ax25_call(&mut frame, "WIDE1", 1, true);
+    frame.push(0x03);
+    frame.push(0xF0);
+    frame.extend_from_slice(b"!4025.00N/00342.20W>CQ RF");
+    let fcs = aprs::crc16_ccitt_ax25(&frame);
+    frame.push((fcs & 0xFF) as u8);
+    frame.push((fcs >> 8) as u8);
+
+    let mut bits = Vec::new();
+    let push_flag = |b: &mut Vec<u8>| {
+        for k in 0..8 {
+            b.push((0x7E >> k) & 1);
+        }
+    };
+    for _ in 0..20 {
+        push_flag(&mut bits);
+    }
+    let mut ones = 0u8;
+    for &byte in &frame {
+        for k in 0..8 {
+            let bit = (byte >> k) & 1;
+            bits.push(bit);
+            if bit != 0 {
+                ones += 1;
+                if ones == 5 {
+                    bits.push(0);
+                    ones = 0;
+                }
+            } else {
+                ones = 0;
+            }
+        }
+    }
+    for _ in 0..4 {
+        push_flag(&mut bits);
+    }
+
+    let mut rng = Rng::new(101);
+    let mut audio = Vec::with_capacity(bits.len() * 20);
+    let mut level = false;
+    let mut phase = 0.0_f64;
+    for bit in bits {
+        if bit == 0 {
+            level = !level;
+        }
+        let freq = if level { 1200.0 } else { 2200.0 };
+        for _ in 0..20 {
+            phase += 2.0 * PI * freq / 24_000.0;
+            if phase > 2.0 * PI {
+                phase -= 2.0 * PI;
+            }
+            audio.push(0.65 * phase.sin() as f32 + rng.normal(0.08) as f32);
+        }
+    }
+
+    let spec = DecoderRegistry.get("aprs").expect("aprs").clone();
+    let mut dec = AprsDecoder::new(spec);
+    let pkts = dec.process_audio(&audio, 24_000);
+    assert_eq!(pkts.len(), 1);
+    let p = &pkts[0];
+    assert_eq!(p.source, "EA4URE-9");
+    assert_eq!(p.dest, "APRS");
+    assert_eq!(p.path, "WIDE1-1");
+    assert!((p.lat.expect("lat") - 40.4167).abs() < 0.01);
+    assert!((p.lon.expect("lon") - (-3.7033)).abs() < 0.01);
+
+    // Verify StreamingDecoder trait works at non-native 48 kHz input rate.
+    let mut audio_48k = Vec::with_capacity(audio.len() * 2);
+    for w in audio.windows(2) {
+        audio_48k.push(w[0]);
+        audio_48k.push(0.5 * (w[0] + w[1]));
+    }
+    dec.reset();
+    let events = dec.push_audio_or_iq(&audio_48k, 48_000);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].payload["source"], "EA4URE-9");
+}
+
+// -------------------------------------------------------------------------
+// 3. AIS 9600 GMSK (Types 1 & 5)
+// -------------------------------------------------------------------------
+
+fn put_bits_msb(buf: &mut [u8], bit_offset: usize, bit_len: usize, val: u64) {
+    for i in 0..bit_len {
+        let bit = ((val >> (bit_len - 1 - i)) & 1) as u8;
+        let pos = bit_offset + i;
+        if bit != 0 {
+            buf[pos >> 3] |= 1u8 << (7 - (pos & 7));
+        }
+    }
+}
+
+fn build_hdlc_ais_bits(payload: &[u8]) -> Vec<u8> {
+    let mut hdlc: Vec<u8> = payload.iter().map(|&v| v.reverse_bits()).collect();
+    let fcs = ais::crc16_ccitt_ais(&hdlc);
+    hdlc.push((fcs & 0xFF) as u8);
+    hdlc.push((fcs >> 8) as u8);
+
+    let mut bits = Vec::new();
+    let push_flag = |b: &mut Vec<u8>| {
+        for k in 0..8 {
+            b.push((0x7E >> k) & 1);
+        }
+    };
+    for _ in 0..6 {
+        push_flag(&mut bits);
+    }
+    let mut ones = 0u8;
+    for byte in hdlc {
+        for k in 0..8 {
+            let bit = (byte >> k) & 1;
+            bits.push(bit);
+            if bit != 0 {
+                ones += 1;
+                if ones == 5 {
+                    bits.push(0);
+                    ones = 0;
+                }
+            } else {
+                ones = 0;
+            }
+        }
+    }
+    for _ in 0..4 {
+        push_flag(&mut bits);
+    }
+    bits
+}
+
+fn append_ais_gmsk_disc(disc: &mut Vec<f32>, bits: &[u8], rng: &mut Rng) {
+    const GAUSS: [f32; 5] = [0.1, 0.2, 0.4, 0.2, 0.1];
+    let mut rect = Vec::with_capacity(bits.len() * 5);
+    let mut level = true;
+    for &bit in bits {
+        if bit == 0 {
+            level = !level;
+        }
+        for _ in 0..5 {
+            rect.push(if level { 0.6f32 } else { -0.6f32 });
+        }
+    }
+    for i in 0..rect.len() {
+        let mut y = 0.0f32;
+        for (k, &tap) in GAUSS.iter().enumerate() {
+            let idx = i.saturating_sub(k);
+            y += rect[idx] * tap;
+        }
+        disc.push(y + rng.normal(0.04) as f32);
+    }
+}
+
+#[test]
+fn ais_gmsk_9600_golden_oracle_types_1_and_5() {
+    let mut t1 = vec![0u8; 21];
+    put_bits_msb(&mut t1, 0, 6, 1);
+    put_bits_msb(&mut t1, 8, 30, 224_109_820);
+    put_bits_msb(&mut t1, 50, 10, 142);
+    let lon_enc = (-5.442_f64 * 600_000.0).round() as i32;
+    let lat_enc = (36.135_f64 * 600_000.0).round() as i32;
+    put_bits_msb(&mut t1, 61, 28, (lon_enc as u64) & 0x0FFF_FFFF);
+    put_bits_msb(&mut t1, 89, 27, (lat_enc as u64) & 0x07FF_FFFF);
+    put_bits_msb(&mut t1, 116, 12, 1185);
+
+    let mut t5 = vec![0u8; 53];
+    put_bits_msb(&mut t5, 0, 6, 5);
+    put_bits_msb(&mut t5, 8, 30, 224_109_820);
+    let ship = b"IBERIA EXPRESS";
+    for i in 0..20 {
+        let c = if i < ship.len() { ship[i] } else { b' ' };
+        let code = if c >= 64 { c - 64 } else { c };
+        put_bits_msb(&mut t5, 112 + i * 6, 6, u64::from(code));
+    }
+    put_bits_msb(&mut t5, 232, 8, 70);
+
+    let mut rng = Rng::new(202);
+    let mut disc = Vec::new();
+    append_ais_gmsk_disc(&mut disc, &build_hdlc_ais_bits(&t1), &mut rng);
+    append_ais_gmsk_disc(&mut disc, &build_hdlc_ais_bits(&t5), &mut rng);
+
+    let spec = DecoderRegistry.get("ais").expect("ais").clone();
+    let mut dec = AisDecoder::new(spec);
+    let msgs = dec.process_discriminator(&disc, 48_000);
+
+    let r1 = msgs
+        .iter()
+        .find(|m| m.mmsi == "224109820" && m.msg_type == 1)
+        .expect("AIS Type 1");
+    assert!((r1.lat.expect("lat") - 36.135).abs() < 0.01);
+    assert!((r1.lon.expect("lon") - (-5.442)).abs() < 0.01);
+    assert!((r1.sog_kt.expect("sog") - 14.2).abs() < 0.2);
+
+    let r5 = msgs
+        .iter()
+        .find(|m| m.mmsi == "224109820" && m.msg_type == 5)
+        .expect("AIS Type 5");
+    assert_eq!(r5.name.as_deref(), Some("IBERIA EXPRESS"));
+    assert_eq!(r5.vessel_type, Some("Cargo"));
+}
+
+// -------------------------------------------------------------------------
+// 4. ACARS AM-MSK 2400
+// -------------------------------------------------------------------------
+
+#[test]
+fn acars_am_msk_golden_oracle() {
+    let mut body = Vec::new();
+    let mut push7 = |c: u8| body.push(acars::make_odd_parity(c));
+    push7(b'2');
+    for &c in b".EC-MYB" {
+        push7(c);
+    }
+    push7(0x15); // NAK
+    push7(b'H');
+    push7(b'1');
+    push7(b'1');
+    push7(0x02); // STX
+    for &c in b"IB3412 POS 4025N 00342W" {
+        push7(c);
+    }
+    push7(0x03); // ETX
+
+    let crc = acars::crc16_arinc618(&body);
+    let mut wire = vec![0x16u8, 0x16, 0x01];
+    wire.extend_from_slice(&body);
+    wire.push((crc & 0xFF) as u8);
+    wire.push((crc >> 8) as u8);
+    wire.push(0x7F);
+
+    let mut bits = vec![1u8; 32];
+    for b in wire {
+        for k in 0..8 {
+            bits.push((b >> k) & 1);
+        }
+    }
+    bits.extend(std::iter::repeat_n(1u8, 16));
+
+    let mut rng = Rng::new(404);
+    let mut audio = Vec::with_capacity(bits.len() * 10);
+    let mut phase = 0.0_f64;
+    for bit in bits {
+        let f_hz = if bit != 0 { 2400.0 } else { 1200.0 };
+        for _ in 0..10 {
+            phase += 2.0 * PI * f_hz / 24_000.0;
+            if phase > 2.0 * PI {
+                phase -= 2.0 * PI;
+            }
+            audio.push(0.6 * phase.sin() as f32 + rng.normal(0.05) as f32);
+        }
+    }
+
+    let spec = DecoderRegistry.get("acars").expect("acars").clone();
+    let mut dec = AcarsDecoder::new(spec);
+    let frames = dec.process_audio(&audio, 24_000);
+    assert!(!frames.is_empty(), "expected ACARS frame");
+    let f = &frames[0];
+    assert_eq!(f.reg, "EC-MYB");
+    assert_eq!(f.label, "H1");
+    assert_eq!(f.flight, "IB3412");
+    assert!(f.text.contains("4025N 00342W"));
+}
+
+// -------------------------------------------------------------------------
+// 5. CW Skimmer (3 concurrent stations + adjacent QRM/QRN stress)
+// -------------------------------------------------------------------------
+
+fn morse_for_char(ch: char) -> Option<&'static str> {
+    match ch.to_ascii_uppercase() {
+        'A' => Some(".-"),
+        'B' => Some("-..."),
+        'C' => Some("-.-."),
+        'D' => Some("-.."),
+        'E' => Some("."),
+        'F' => Some("..-."),
+        'G' => Some("--."),
+        'H' => Some("...."),
+        'I' => Some(".."),
+        'J' => Some(".---"),
+        'K' => Some("-.-"),
+        'L' => Some(".-.."),
+        'M' => Some("--"),
+        'N' => Some("-."),
+        'O' => Some("---"),
+        'P' => Some(".--."),
+        'Q' => Some("--.-"),
+        'R' => Some(".-."),
+        'S' => Some("..."),
+        'T' => Some("-"),
+        'U' => Some("..-"),
+        'V' => Some("...-"),
+        'W' => Some(".--"),
+        'X' => Some("-..-"),
+        'Y' => Some("-.--"),
+        'Z' => Some("--.."),
+        '0' => Some("-----"),
+        '1' => Some(".----"),
+        '2' => Some("..---"),
+        '3' => Some("...--"),
+        '4' => Some("....-"),
+        '5' => Some("....."),
+        '6' => Some("-...."),
+        '7' => Some("--..."),
+        '8' => Some("---.."),
+        '9' => Some("----."),
+        _ => None,
+    }
+}
+
+fn add_cw_station(audio: &mut [f32], freq_hz: f64, wpm: f64, text: &str, start_sec: f64) {
+    let mut dits = Vec::new();
+    for ch in text.chars() {
+        if ch == ' ' {
+            dits.extend(std::iter::repeat_n(0u8, 4));
+            continue;
+        }
+        let Some(pat) = morse_for_char(ch) else {
+            continue;
+        };
+        let bytes = pat.as_bytes();
+        for (k, &sym) in bytes.iter().enumerate() {
+            if sym == b'.' {
+                dits.push(1);
+            } else {
+                dits.extend(std::iter::repeat_n(1u8, 3));
+            }
+            if k + 1 < bytes.len() {
+                dits.push(0);
+            }
+        }
+        dits.extend(std::iter::repeat_n(0u8, 3));
+    }
+
+    let sr = 12_000.0_f64;
+    let sam_per_dit = ((1.2 / wpm) * sr).round() as usize;
+    let edge_sam = (0.005 * sr) as usize;
+    let mut cursor = (start_sec * sr) as usize;
+    let mut env = 0.0f32;
+    let mut phase = 0.0_f64;
+    let step = 1.0 / edge_sam.max(1) as f32;
+
+    for d in dits {
+        let target = if d != 0 { 1.0f32 } else { 0.0f32 };
+        for _ in 0..sam_per_dit {
+            if cursor >= audio.len() {
+                return;
+            }
+            if env < target {
+                env = (env + step).min(1.0);
+            } else if env > target {
+                env = (env - step).max(0.0);
+            }
+            phase += 2.0 * PI * freq_hz / sr;
+            audio[cursor] += 0.45 * (0.5 * (1.0 - (PI as f32 * env).cos())) * phase.sin() as f32;
+            cursor += 1;
+        }
+    }
+}
+
+#[test]
+fn cw_skimmer_multichannel_and_qrm_stress() {
+    let mut audio = vec![0.0f32; 18 * 12_000];
+    add_cw_station(&mut audio, 656.0, 20.0, "CQ CQ DE EA4URE K", 0.3);
+    add_cw_station(&mut audio, 1148.0, 25.0, "TEST DE W1AW 599", 0.4);
+    add_cw_station(&mut audio, 1758.0, 16.0, "CQ DX DE G3XYZ", 0.5);
+
+    let mut rng = Rng::new(606);
+    for x in &mut audio {
+        *x += rng.normal(0.03) as f32;
+    }
+
+    let spec = DecoderRegistry.get("cw").expect("cw").clone();
+    let mut dec = CwDecoder::new(spec.clone());
+    let mut decs = dec.process_audio(&audio, 12_000);
+    decs.extend(dec.flush());
+
+    let has_ea = decs
+        .iter()
+        .any(|d| d.text.contains("EA4URE") && (d.wpm - 20).abs() <= 3);
+    let has_w1aw = decs
+        .iter()
+        .any(|d| d.text.contains("W1AW") && (d.wpm - 25).abs() <= 3);
+    let has_g3xyz = decs
+        .iter()
+        .any(|d| d.text.contains("G3XYZ") && (d.wpm - 16).abs() <= 3);
+    assert!(has_ea && has_w1aw && has_g3xyz, "decoded: {decs:?}");
+
+    // +12 dB adjacent-channel QRM (250 Hz away) + impulsive QRN stress test
+    let mut qrm_audio = vec![0.0f32; 18 * 12_000];
+    add_cw_station(&mut qrm_audio, 656.0, 20.0, "CQ CQ DE EA4URE K", 0.3);
+    add_cw_station(&mut qrm_audio, 906.0, 22.0, "VVV VVV DE QRM999 TEST", 0.1);
+    let mut rng_qrm = Rng::new(919);
+    for (i, x) in qrm_audio.iter_mut().enumerate() {
+        let t = i as f64 / 12_000.0;
+        *x += 1.80 * (2.0 * PI * 906.0 * t).sin() as f32 + rng_qrm.normal(0.04) as f32;
+        if i % 3700 == 123 {
+            *x += if i % 7400 == 123 { 0.8 } else { -0.8 };
+        }
+    }
+    let mut dec_qrm = CwDecoder::new(spec);
+    let mut qrm_decs = dec_qrm.process_audio(&qrm_audio, 12_000);
+    qrm_decs.extend(dec_qrm.flush());
+    assert!(
+        qrm_decs.iter().any(|d| d.text.contains("EA4URE")),
+        "QRM stress failed: {qrm_decs:?}"
+    );
+}
+
+// -------------------------------------------------------------------------
+// 6. POCSAG (512 / 1200 / 2400 bps + BCH(31,21) 1-bit & 2-bit correction)
+// -------------------------------------------------------------------------
+
+fn encode_pocsag_alpha_words(text: &str) -> Vec<u32> {
+    let mut bits = Vec::new();
+    for b in text.bytes() {
+        let ch = b & 0x7F;
+        for i in 0..7 {
+            bits.push((ch >> i) & 1);
+        }
+    }
+    let mut words = Vec::new();
+    for chunk in bits.chunks(20) {
+        let mut data20 = 0u32;
+        for (i, &bit) in chunk.iter().enumerate() {
+            data20 |= u32::from(bit) << (19 - i);
+        }
+        words.push(pocsag::encode_codeword((1u32 << 20) | data20));
+    }
+    words
+}
+
+fn encode_pocsag_numeric_words(digits: &str) -> Vec<u32> {
+    let nibs: Vec<u32> = digits
+        .chars()
+        .map(|c| match c {
+            '0'..='9' => c as u32 - '0' as u32,
+            '*' => 10,
+            'U' => 11,
+            '-' => 13,
+            ']' => 14,
+            '[' => 15,
+            _ => 12,
+        })
+        .collect();
+    let mut words = Vec::new();
+    for chunk in nibs.chunks(5) {
+        let mut data20 = 0u32;
+        for (i, &nib) in chunk.iter().enumerate() {
+            data20 |= nib << (16 - i * 4);
+        }
+        // Pad unused nibbles with space (0xC)
+        for i in chunk.len()..5 {
+            data20 |= 0xCu32 << (16 - i * 4);
+        }
+        words.push(pocsag::encode_codeword((1u32 << 20) | data20));
+    }
+    words
+}
+
+fn synth_pocsag_batch(baud: u32, sample_rate_hz: u32, batch: &[u32; 16], invert: bool) -> Vec<f32> {
+    let mut bits = Vec::new();
+    // Preamble: alternating 1010...
+    for _ in 0..288 {
+        bits.push(1u8);
+        bits.push(0u8);
+    }
+    for k in (0..32).rev() {
+        bits.push(((pocsag::SYNC_CODEWORD >> k) & 1) as u8);
+    }
+    for &cw in batch {
+        for k in (0..32).rev() {
+            bits.push(((cw >> k) & 1) as u8);
+        }
+    }
+    let sps = (sample_rate_hz / baud) as usize;
+    let mut disc = Vec::with_capacity(bits.len() * sps);
+    for b in bits {
+        let mut v = if b != 0 { 0.8f32 } else { -0.8f32 };
+        if invert {
+            v = -v;
+        }
+        disc.extend(std::iter::repeat_n(v, sps));
+    }
+    disc
+}
+
+#[test]
+fn pocsag_bch31_21_and_512_1200_2400_golden_oracle() {
+    // 1. Direct BCH(31, 21) verification: clean, 1-bit, 2-bit, and uncorrectable 3-bit errors.
+    let valid_cw = pocsag::encode_codeword((123_456u32 << 2) | 3);
+    assert_eq!(pocsag::bch_syndrome(valid_cw), 0);
+    assert_eq!(pocsag::correct_codeword(valid_cw), Some(valid_cw));
+    // Flip 1 bit (info bit) and parity bit independently
+    assert_eq!(
+        pocsag::correct_codeword(valid_cw ^ (1 << 17)),
+        Some(valid_cw)
+    );
+    assert_eq!(pocsag::correct_codeword(valid_cw ^ 1), Some(valid_cw));
+    // Flip 2 bits (even parity preserved)
+    assert_eq!(
+        pocsag::correct_codeword(valid_cw ^ (1 << 5) ^ (1 << 22)),
+        Some(valid_cw)
+    );
+    // Flip 3 bits (uncorrectable)
+    assert_eq!(
+        pocsag::correct_codeword(valid_cw ^ (1 << 4) ^ (1 << 12) ^ (1 << 25)),
+        None
+    );
+
+    // 2. Full waveform decode at 512, 1200 (with 1-bit error + inverted polarity), and 2400 bps.
+    let spec = DecoderRegistry.get("pocsag").expect("pocsag").clone();
+    let sample_rate = 24_000;
+
+    let addr_alpha = 0x12345u32;
+    let alpha_words = encode_pocsag_alpha_words("CQ TEST PAGER");
+    let mut batch_alpha = [pocsag::IDLE_CODEWORD; 16];
+    batch_alpha[0] = pocsag::encode_codeword((addr_alpha << 2) | 3);
+    for (i, &w) in alpha_words.iter().enumerate() {
+        batch_alpha[1 + i] = w;
+    }
+    // Inject a 1-bit error in one message codeword to exercise BCH correction in streaming path.
+    batch_alpha[2] ^= 1 << 19;
+
+    let addr_num = 0x05432u32;
+    let num_words = encode_pocsag_numeric_words("123456-789");
+    let mut batch_num = [pocsag::IDLE_CODEWORD; 16];
+    batch_num[2] = pocsag::encode_codeword(addr_num << 2);
+    for (i, &w) in num_words.iter().enumerate() {
+        batch_num[3 + i] = w;
+    }
+
+    for &(baud, invert) in &[(512u32, false), (1200, true), (2400, false)] {
+        let mut dec = PocsagDecoder::with_baud(spec.clone(), baud);
+        let sig_alpha = synth_pocsag_batch(baud, sample_rate, &batch_alpha, invert);
+        let msgs_alpha = dec.process_discriminator(&sig_alpha, sample_rate);
+        assert!(
+            msgs_alpha.iter().any(|m| {
+                m.baud == baud
+                    && m.address == (addr_alpha << 3)
+                    && m.msg_type == PocsagMsgType::Alphanumeric
+                    && m.text == "CQ TEST PAGER"
+                    && m.corrected_errors >= 1
+            }),
+            "POCSAG alpha failed @ {baud} bps (invert={invert}): {msgs_alpha:?}"
+        );
+
+        let sig_num = synth_pocsag_batch(baud, sample_rate, &batch_num, invert);
+        let msgs_num = dec.process_discriminator(&sig_num, sample_rate);
+        assert!(
+            msgs_num.iter().any(|m| {
+                m.baud == baud
+                    && m.address == ((addr_num << 3) | 1)
+                    && m.msg_type == PocsagMsgType::Numeric
+                    && m.text == "123456-789"
+            }),
+            "POCSAG numeric failed @ {baud} bps (invert={invert}): {msgs_num:?}"
+        );
+    }
+
+    // 3. Auto-baud mode detects 1200 bps directly via StreamingDecoder.
+    let mut auto = PocsagDecoder::new(spec);
+    let sig_1200 = synth_pocsag_batch(1200, sample_rate, &batch_alpha, false);
+    let events = auto.push_audio_or_iq(&sig_1200, sample_rate);
+    assert!(
+        events
+            .iter()
+            .any(|e| e.payload["baud"] == 1200 && e.payload["text"] == "CQ TEST PAGER"),
+        "auto-baud events: {events:?}"
+    );
+}
+
+// -------------------------------------------------------------------------
+// 7. FT8 (AWGN sweep, co-channel collision, Watterson Rayleigh fading)
+// -------------------------------------------------------------------------
+
+fn encode_ft8_symbols(call_to: &str, call_de: &str, grid4: &str) -> [u8; 79] {
+    let a77 = pack_std_message_77(call_to, call_de, grid4);
+    let a91 = attach_crc14(&a77);
+    let cw = encode_ldpc_174_91(&a91);
+    let mut syms = [0u8; 79];
+    let mut data_idx = 0usize;
+    for (s, slot) in syms.iter_mut().enumerate() {
+        *slot = if s < 7 {
+            ft8::COSTAS_PATTERN[s]
+        } else if (36..43).contains(&s) {
+            ft8::COSTAS_PATTERN[s - 36]
+        } else if s >= 72 {
+            ft8::COSTAS_PATTERN[s - 72]
+        } else {
+            let v = (cw[data_idx * 3] << 2) | (cw[data_idx * 3 + 1] << 1) | cw[data_idx * 3 + 2];
+            data_idx += 1;
+            ft8::GRAY_MAP[usize::from(v)]
+        };
+    }
+    syms
+}
+
+fn synth_ft8_audio(out: &mut [f32], syms: &[u8; 79], base_freq_hz: f64, dt_sec: f64, amp: f32) {
+    let start_sample = (dt_sec * f64::from(ft8::AUDIO_SR_HZ)) as usize;
+    let mut phase = 0.0_f64;
+    for (s, &tone) in syms.iter().enumerate() {
+        let f_hz = base_freq_hz + f64::from(tone) * 6.25;
+        let d_phi = 2.0 * PI * f_hz / f64::from(ft8::AUDIO_SR_HZ);
+        for i in 0..ft8::WIN_SAMPLES {
+            let idx = start_sample + s * ft8::WIN_SAMPLES + i;
+            if idx >= out.len() {
+                break;
+            }
+            phase += d_phi;
+            if phase > 2.0 * PI {
+                phase -= 2.0 * PI;
+            }
+            out[idx] += amp * phase.sin() as f32;
+        }
+    }
+}
+
+#[test]
+fn ft8_ldpc_awgn_collision_and_watterson_fading() {
+    let syms_ea = encode_ft8_symbols("CQ", "EA4URE", "IN80");
+    let mut clean = vec![0.0f32; ft8::SLOT_SAMPLES];
+    synth_ft8_audio(&mut clean, &syms_ea, 1237.5, 0.40, 1.0);
+
+    let sig_rms = 1.0 / 2.0_f64.sqrt();
+    let bw_scale = ((f64::from(ft8::AUDIO_SR_HZ) * 0.5) / 2500.0).sqrt();
+
+    let spec = DecoderRegistry.get("ft8").expect("ft8").clone();
+    let mut decoder = Ft8Decoder::new(spec);
+
+    let snrs = [5.0, 0.0, -6.0, -10.0, -14.0, -16.0, -18.0];
+    let mut min_passing = 99.0_f64;
+    let mut pass_minus_10 = false;
+    for (idx, &snr_db) in snrs.iter().enumerate() {
+        let sigma = sig_rms * 10.0_f64.powf(-snr_db / 20.0) * bw_scale;
+        let mut rng = Rng::new(300 + idx as u64);
+        let noisy: Vec<f32> = clean
+            .iter()
+            .map(|&s| s + rng.normal(sigma) as f32)
+            .collect();
+        let decs = decoder.decode_slot(&noisy, ft8::AUDIO_SR_HZ);
+        let hit = decs.iter().any(|d| d.message == "CQ EA4URE IN80");
+        if hit {
+            min_passing = min_passing.min(snr_db);
+        }
+        if (snr_db - (-10.0)).abs() < 0.1 && hit {
+            pass_minus_10 = true;
+        }
+    }
+    assert!(
+        pass_minus_10,
+        "FT8 failed at -10 dB (min_passing={min_passing} dB)"
+    );
+    eprintln!("FT8 synthetic AWGN min_decoded_SNR_2500Hz = {min_passing:.1} dB");
+
+    // Overlapping 2-station co-channel collision on exact same 1500.0 Hz tone
+    let syms_w1 = encode_ft8_symbols("CQ", "W1AW", "FN31");
+    let mut collision = vec![0.0f32; ft8::SLOT_SAMPLES];
+    synth_ft8_audio(&mut collision, &syms_ea, 1500.0, 0.40, 1.0);
+    synth_ft8_audio(&mut collision, &syms_w1, 1500.0, 0.48, 0.18);
+    let mut rng_col = Rng::new(777);
+    for x in &mut collision {
+        *x += rng_col.normal(0.15) as f32;
+    }
+    let col_events = decoder.decode_window(&collision, ft8::AUDIO_SR_HZ, "2026-12-25T19:00:00Z");
+    assert!(
+        col_events
+            .iter()
+            .any(|e| e.payload["message"] == "CQ EA4URE IN80"),
+        "collision missing EA4URE: {col_events:?}"
+    );
+    assert!(
+        col_events
+            .iter()
+            .any(|e| e.payload["message"] == "CQ W1AW FN31"),
+        "collision missing W1AW: {col_events:?}"
+    );
+
+    // Watterson 2-path HF Rayleigh fading + 1.0 Hz Doppler spread @ -8 dB AWGN
+    let start_sample = (0.40 * f64::from(ft8::AUDIO_SR_HZ)) as usize;
+    let mut analytic = vec![(0.0_f64, 0.0_f64); ft8::SLOT_SAMPLES];
+    let mut phase = 0.0_f64;
+    for (s, &tone) in syms_ea.iter().enumerate() {
+        let f_hz = 1237.5 + f64::from(tone) * 6.25;
+        let d_phi = 2.0 * PI * f_hz / f64::from(ft8::AUDIO_SR_HZ);
+        for i in 0..ft8::WIN_SAMPLES {
+            let idx = start_sample + s * ft8::WIN_SAMPLES + i;
+            if idx >= ft8::SLOT_SAMPLES {
+                break;
+            }
+            phase += d_phi;
+            if phase > 2.0 * PI {
+                phase -= 2.0 * PI;
+            }
+            analytic[idx] = (phase.sin(), -phase.cos());
+        }
+    }
+    let alpha = (-2.0 * PI * 1.0 / f64::from(ft8::AUDIO_SR_HZ)).exp();
+    let innov_scale = ((1.0 - alpha * alpha) * 0.25).sqrt();
+    let mut rng_fade = Rng::new(909);
+    let mut c1 = (0.7_f64, 0.0_f64);
+    let mut c2 = (0.0_f64, 0.7_f64);
+    let path_delay = 24usize;
+    let sigma_fade = sig_rms * 10.0_f64.powf(8.0 / 20.0) * bw_scale;
+    let mut faded = vec![0.0f32; ft8::SLOT_SAMPLES];
+    for i in 0..ft8::SLOT_SAMPLES {
+        c1.0 = alpha * c1.0 + innov_scale * rng_fade.normal(1.0);
+        c1.1 = alpha * c1.1 + innov_scale * rng_fade.normal(1.0);
+        c2.0 = alpha * c2.0 + innov_scale * rng_fade.normal(1.0);
+        c2.1 = alpha * c2.1 + innov_scale * rng_fade.normal(1.0);
+        let z1 = analytic[i];
+        let z2 = if i >= path_delay {
+            analytic[i - path_delay]
+        } else {
+            (0.0, 0.0)
+        };
+        let re = (c1.0 * z1.0 - c1.1 * z1.1) + (c2.0 * z2.0 - c2.1 * z2.1);
+        faded[i] = re as f32 + rng_fade.normal(sigma_fade) as f32;
+    }
+    let fade_decs = decoder.decode_slot(&faded, ft8::AUDIO_SR_HZ);
+    assert!(
+        fade_decs.iter().any(|d| d.message == "CQ EA4URE IN80"),
+        "Watterson fading failed: {fade_decs:?}"
+    );
+}
+
+// -------------------------------------------------------------------------
+// 8. FT4 (4-GFSK Costas A/B/C/D + 77-bit XOR whitening + LDPC(174,91))
+// -------------------------------------------------------------------------
+
+#[test]
+fn ft4_ldpc_costas_golden_oracle() {
+    let mut a77 = pack_std_message_77("CQ", "EA4URE", "IN80");
+    ft4::xor_ft4_payload(&mut a77);
+    let a91 = attach_crc14(&a77);
+    let cw: [u8; LDPC_N] = encode_ldpc_174_91(&a91);
+    let syms = ft4::encode_symbols_from_codeword(&cw);
+
+    let mut clean = vec![0.0f32; ft4::SLOT_SAMPLES];
+    let start_sample = (0.50 * f64::from(ft4::AUDIO_SR_HZ)) as usize;
+    let base_freq_hz = 1250.0;
+    let mut phase = 0.0_f64;
+    for (s, &tone) in syms.iter().enumerate() {
+        let f_hz = base_freq_hz + f64::from(tone) * ft4::TONE_SPACING_HZ;
+        let d_phi = 2.0 * PI * f_hz / f64::from(ft4::AUDIO_SR_HZ);
+        for i in 0..ft4::WIN_SAMPLES {
+            let idx = start_sample + s * ft4::WIN_SAMPLES + i;
+            if idx >= clean.len() {
+                break;
+            }
+            phase += d_phi;
+            if phase > 2.0 * PI {
+                phase -= 2.0 * PI;
+            }
+            clean[idx] += phase.sin() as f32;
+        }
+    }
+
+    let sig_rms = 1.0 / 2.0_f64.sqrt();
+    let bw_scale = ((f64::from(ft4::AUDIO_SR_HZ) * 0.5) / 2500.0).sqrt();
+    let spec = DecoderRegistry.get("ft4").expect("ft4").clone();
+    let mut decoder = Ft4Decoder::new(spec);
+
+    let mut pass_minus_10 = false;
+    let mut min_passing = 99.0_f64;
+    for (idx, &snr_db) in [5.0, 0.0, -6.0, -10.0, -14.0].iter().enumerate() {
+        let sigma = sig_rms * 10.0_f64.powf(-snr_db / 20.0) * bw_scale;
+        let mut rng = Rng::new(500 + idx as u64);
+        let noisy: Vec<f32> = clean
+            .iter()
+            .map(|&s| s + rng.normal(sigma) as f32)
+            .collect();
+        let events = decoder.decode_window(&noisy, ft4::AUDIO_SR_HZ, "2026-12-25T19:00:00Z");
+        let hit = events
+            .iter()
+            .any(|e| e.payload["message"] == "CQ EA4URE IN80");
+        if hit {
+            min_passing = min_passing.min(snr_db);
+        }
+        if (snr_db - (-10.0)).abs() < 0.1 && hit {
+            pass_minus_10 = true;
+        }
+    }
+    eprintln!("FT4 synthetic AWGN min_decoded_SNR_2500Hz = {min_passing:.1} dB");
+    assert!(
+        pass_minus_10,
+        "FT4 failed at -10 dB (min_passing={min_passing} dB)"
+    );
+}
+
+// -------------------------------------------------------------------------
+// 9. NOAA APT (2400 Hz AM subcarrier envelope + Sync A & Sync B)
+// -------------------------------------------------------------------------
+
+#[test]
+fn noaa_apt_sync_a_and_b_scanline_assembly() {
+    let fs = 48_000.0_f64;
+    let lines = 4usize;
+    let total_samples = (fs * 0.5 * lines as f64 + fs * 0.1) as usize;
+    let mut iq = Vec::with_capacity(total_samples * 2);
+    let mut fm_phase = 0.0_f64;
+    let mut sub_phase = 0.0_f64;
+
+    for i in 0..total_samples {
+        let pix_pos = (i as f64 / fs) * noaa_apt::PIXEL_RATE_HZ;
+        let col = (pix_pos as usize) % noaa_apt::LINE_WIDTH;
+        let env = if col < 39 {
+            if noaa_apt::SYNC_A_TEMPLATE[col] > 0.0 {
+                0.95
+            } else {
+                0.05
+            }
+        } else if (noaa_apt::CHANNEL_B_OFFSET..noaa_apt::CHANNEL_B_OFFSET + 39).contains(&col) {
+            if noaa_apt::SYNC_B_TEMPLATE[col - noaa_apt::CHANNEL_B_OFFSET] > 0.0 {
+                0.95
+            } else {
+                0.05
+            }
+        } else {
+            0.1 + 0.8 * (col as f32 / noaa_apt::LINE_WIDTH as f32)
+        };
+        sub_phase += 2.0 * PI * noaa_apt::SUBCARRIER_HZ / fs;
+        if sub_phase > 2.0 * PI {
+            sub_phase -= 2.0 * PI;
+        }
+        let audio = env * sub_phase.sin() as f32;
+        let inst_freq = 17_000.0 * f64::from(audio);
+        fm_phase += 2.0 * PI * inst_freq / fs;
+        if fm_phase > 2.0 * PI {
+            fm_phase -= 2.0 * PI;
+        }
+        if fm_phase < -2.0 * PI {
+            fm_phase += 2.0 * PI;
+        }
+        iq.push(fm_phase.cos() as f32);
+        iq.push(fm_phase.sin() as f32);
+    }
+
+    let spec = DecoderRegistry.get("noaa-apt").expect("noaa-apt").clone();
+    let mut dec = NoaaAptDecoder::new(spec);
+    let out = dec.process_interleaved_iq(&iq, 48_000);
+    assert!(out.len() >= 3, "decoded lines: {}", out.len());
+    let synced_lines = out.iter().filter(|l| l.synced).count();
+    let max_sync_a = out.iter().map(|l| l.sync_a_score).fold(-1.0f32, f32::max);
+    let max_sync_b = out.iter().map(|l| l.sync_b_score).fold(-1.0f32, f32::max);
+    assert!(synced_lines >= 2, "synced lines: {synced_lines}");
+    assert!(max_sync_a >= 0.5, "max_sync_a={max_sync_a}");
+    assert!(max_sync_b >= 0.5, "max_sync_b={max_sync_b}");
+    assert!(out.iter().all(|l| l.pixels.len() == noaa_apt::LINE_WIDTH));
+
+    // Verify StreamingDecoder trait output shape
+    dec.reset();
+    let events = dec.push_audio_or_iq(&iq, 48_000);
+    assert!(events.len() >= 3);
+    assert_eq!(events[0].payload["width"], noaa_apt::LINE_WIDTH);
+}
