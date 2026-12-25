@@ -1225,3 +1225,74 @@ fn mcp_stdio_identify_and_survey_return_real_auto_id_within_budget() {
     let status = child.wait().expect("wait mcp");
     assert!(status.success());
 }
+
+#[test]
+fn cli_spectrum_and_scan_json_include_bandplan_annotations() {
+    // In-band 2m frequency (145.775 MHz) gets bandplan annotation with txAllowed == true.
+    let spec_in = Command::new(bin_path())
+        .args([
+            "spectrum",
+            "--freq",
+            "145775000",
+            "--fft-size",
+            "256",
+            "--json",
+        ])
+        .output()
+        .expect("spectrum in-band");
+    assert!(spec_in.status.success());
+    let spec_in_json: Value = serde_json::from_slice(&spec_in.stdout).expect("spectrum in json");
+    assert_eq!(spec_in_json["bandplan"]["bandName"], "2m");
+    assert_eq!(spec_in_json["bandplan"]["txAllowed"], true);
+    assert!(spec_in_json["bandplan"]["allowedModes"].is_array());
+    assert!(spec_in_json["bandplan"]["primaryUse"].is_string());
+
+    // Out-of-band frequency (500 MHz) omits bandplan metadata.
+    let spec_oob = Command::new(bin_path())
+        .args([
+            "spectrum",
+            "--freq",
+            "500000000",
+            "--fft-size",
+            "256",
+            "--json",
+        ])
+        .output()
+        .expect("spectrum oob");
+    assert!(spec_oob.status.success());
+    let spec_oob_json: Value = serde_json::from_slice(&spec_oob.stdout).expect("spectrum oob json");
+    assert!(
+        spec_oob_json.get("bandplan").is_none(),
+        "500 MHz should omit bandplan: {spec_oob_json}"
+    );
+
+    // Scan across 144–146 MHz annotates detected hits with bandplan metadata.
+    let scan = Command::new(bin_path())
+        .args([
+            "scan",
+            "--start",
+            "144000000",
+            "--end",
+            "146000000",
+            "--threshold-db",
+            "3.0",
+            "--json",
+        ])
+        .output()
+        .expect("scan 2m");
+    assert!(scan.status.success());
+    let stdout = String::from_utf8_lossy(&scan.stdout);
+    let mut saw_hit_with_bandplan = false;
+    for line in stdout.lines().filter(|l| !l.trim().is_empty()) {
+        let hit: Value = serde_json::from_str(line).expect("valid scan hit json");
+        if let Some(bp) = hit.get("bandplan") {
+            assert_eq!(bp["bandName"], "2m");
+            assert_eq!(bp["txAllowed"], true);
+            saw_hit_with_bandplan = true;
+        }
+    }
+    assert!(
+        saw_hit_with_bandplan,
+        "expected at least one 2m scan hit with bandplan: {stdout}"
+    );
+}

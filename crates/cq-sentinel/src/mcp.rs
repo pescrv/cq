@@ -24,7 +24,10 @@ use cq_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::cli_ops::{auto_id_to_json, find_top_peaks, SAMPLE_NOAA19_TLE};
+use crate::cli_ops::{
+    auto_id_to_json, bandplan_annotation_for_freq, find_top_peaks, parse_itu_region_value,
+    SAMPLE_NOAA19_TLE,
+};
 
 /// Discovery record written by `cq-sentinel serve` and auto-attached by `cq-sentinel mcp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,6 +340,10 @@ impl McpServer {
                     .and_then(Value::as_f64)
                     .unwrap_or(146_000_000.0);
                 let top_k = args.get("topK").and_then(Value::as_u64).unwrap_or(8) as usize;
+                let region = parse_itu_region_value(
+                    args.get("region").or_else(|| args.get("ituRegion")),
+                    self.region,
+                );
                 let center = ((start + end) * 0.5).round() as u64;
                 let mut sim = SimDevice::multi_carrier_preset(
                     center,
@@ -362,23 +369,30 @@ impl McpServer {
                     top_k.clamp(1, 20),
                 );
                 let auto_id = auto_id_to_json(&report);
-                (
-                    json!({
-                        "startHz": start,
-                        "endHz": end,
-                        "noiseFloorDbfs": (floor * 100.0).round() / 100.0,
-                        "peaks": peaks,
-                        "autoId": auto_id,
-                        "source": "sim:0",
-                    }),
-                    false,
-                )
+                let mut obj = json!({
+                    "startHz": start,
+                    "endHz": end,
+                    "noiseFloorDbfs": (floor * 100.0).round() / 100.0,
+                    "peaks": peaks,
+                    "autoId": auto_id,
+                    "source": "sim:0",
+                });
+                if let Some(bp) = bandplan_annotation_for_freq(center, region) {
+                    if let Some(map) = obj.as_object_mut() {
+                        map.insert("bandplan".to_string(), bp);
+                    }
+                }
+                (obj, false)
             }
             "rf_identify_signal" => {
                 let freq = args
                     .get("freqHz")
                     .and_then(Value::as_f64)
                     .unwrap_or(self.center_freq_hz as f64);
+                let region = parse_itu_region_value(
+                    args.get("region").or_else(|| args.get("ituRegion")),
+                    self.region,
+                );
                 let center = freq.round().max(0.0) as u64;
                 let mut sim = SimDevice::multi_carrier_preset(
                     center,
@@ -397,32 +411,35 @@ impl McpServer {
                     identify_with_spectrum(&block.samples, self.sample_rate_hz as f32, &mut eng);
                 let auto_id = auto_id_to_json(&report);
                 let top = report.top_candidate();
-                (
-                    json!({
-                        "freqHz": freq,
-                        "sampleRateHz": self.sample_rate_hz,
-                        "modulation": top.mode.as_str(),
-                        "confidence": auto_id["confidence"],
-                        "estimatedObwHz": auto_id["obw99Hz"],
-                        "obw99Hz": auto_id["obw99Hz"],
-                        "paprDb": auto_id["paprDb"],
-                        "spectralFlatness": auto_id["spectralFlatness"],
-                        "envelopeVariation": auto_id["envelopeVariation"],
-                        "constantEnvelopeScore": auto_id["constantEnvelopeScore"],
-                        "carrierPresent": report.features.carrier_present,
-                        "carrierScore": auto_id["carrierScore"],
-                        "snrDb": auto_id["snrDb"],
-                        "centerOffsetHz": auto_id["centerOffsetHz"],
-                        "peakOffsetHz": auto_id["peakOffsetHz"],
-                        "spectralSymmetry": auto_id["spectralSymmetry"],
-                        "freqDevRmsHz": auto_id["freqDevRmsHz"],
-                        "fskBimodalityScore": auto_id["fskBimodalityScore"],
-                        "decoderHints": top.decoders,
-                        "candidates": auto_id["candidates"],
-                        "source": "sim:0",
-                    }),
-                    false,
-                )
+                let mut obj = json!({
+                    "freqHz": freq,
+                    "sampleRateHz": self.sample_rate_hz,
+                    "modulation": top.mode.as_str(),
+                    "confidence": auto_id["confidence"],
+                    "estimatedObwHz": auto_id["obw99Hz"],
+                    "obw99Hz": auto_id["obw99Hz"],
+                    "paprDb": auto_id["paprDb"],
+                    "spectralFlatness": auto_id["spectralFlatness"],
+                    "envelopeVariation": auto_id["envelopeVariation"],
+                    "constantEnvelopeScore": auto_id["constantEnvelopeScore"],
+                    "carrierPresent": report.features.carrier_present,
+                    "carrierScore": auto_id["carrierScore"],
+                    "snrDb": auto_id["snrDb"],
+                    "centerOffsetHz": auto_id["centerOffsetHz"],
+                    "peakOffsetHz": auto_id["peakOffsetHz"],
+                    "spectralSymmetry": auto_id["spectralSymmetry"],
+                    "freqDevRmsHz": auto_id["freqDevRmsHz"],
+                    "fskBimodalityScore": auto_id["fskBimodalityScore"],
+                    "decoderHints": top.decoders,
+                    "candidates": auto_id["candidates"],
+                    "source": "sim:0",
+                });
+                if let Some(bp) = bandplan_annotation_for_freq(center, region) {
+                    if let Some(map) = obj.as_object_mut() {
+                        map.insert("bandplan".to_string(), bp);
+                    }
+                }
+                (obj, false)
             }
             "rf_decode" => {
                 let protocol = args.get("protocol").and_then(Value::as_str).unwrap_or("");
@@ -1215,5 +1232,74 @@ mod tests {
             .is_some_and(f64::is_finite));
         assert!(payload["peaks"].is_array());
         assert_valid_auto_id_fields(&payload["autoId"], "rf_survey_band.autoId");
+        assert_eq!(payload["bandplan"]["bandName"], "2m");
+        assert_eq!(payload["bandplan"]["txAllowed"], true);
+        assert!(payload["bandplan"]["allowedModes"].is_array());
+        assert!(payload["bandplan"]["primaryUse"].is_string());
+    }
+
+    #[test]
+    fn rf_identify_and_survey_bandplan_in_band_out_of_band_and_regions() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+
+        // In-band ITU R1 (Spain) 2m repeater frequency: 145.775 MHz.
+        let (resp_2m, id_2m, is_err) = call_tool(
+            &mut server,
+            1,
+            "rf_identify_signal",
+            &json!({ "freqHz": 145_775_000.0 }),
+        );
+        assert!(!is_err);
+        assert_eq!(resp_2m["result"]["_meta"]["truncated"], false);
+        assert_eq!(id_2m["bandplan"]["region"], 1);
+        assert_eq!(id_2m["bandplan"]["bandName"], "2m");
+        assert_eq!(id_2m["bandplan"]["txAllowed"], true);
+
+        // 7.250 MHz is out-of-band in ITU R1 (ES), but in-band 40m in ITU R2 (US).
+        let (_r1_resp, id_r1_oob, is_err) = call_tool(
+            &mut server,
+            2,
+            "rf_identify_signal",
+            &json!({ "freqHz": 7_250_000.0, "region": 1 }),
+        );
+        assert!(!is_err);
+        assert!(
+            id_r1_oob.get("bandplan").is_none(),
+            "7.250 MHz should not match ITU R1 ES: {id_r1_oob}"
+        );
+
+        let (_r2_resp, id_r2_in, is_err) = call_tool(
+            &mut server,
+            3,
+            "rf_identify_signal",
+            &json!({ "freqHz": 7_250_000.0, "region": "itu-r2-us" }),
+        );
+        assert!(!is_err);
+        assert_eq!(id_r2_in["bandplan"]["region"], 2);
+        assert_eq!(id_r2_in["bandplan"]["bandName"], "40m");
+
+        // Unallocated out-of-band frequency omits `bandplan` cleanly.
+        let (_oob_resp, survey_oob, is_err) = call_tool(
+            &mut server,
+            4,
+            "rf_survey_band",
+            &json!({ "startHz": 500_000_000.0, "endHz": 502_000_000.0 }),
+        );
+        assert!(!is_err);
+        assert!(
+            survey_oob.get("bandplan").is_none(),
+            "501 MHz should have no bandplan annotation: {survey_oob}"
+        );
+
+        // Utility receive-only frequency (ADS-B 1090 MHz) marks txAllowed == false.
+        let (_util_resp, id_adsb, is_err) = call_tool(
+            &mut server,
+            5,
+            "rf_identify_signal",
+            &json!({ "freqHz": 1_090_000_000.0 }),
+        );
+        assert!(!is_err);
+        assert_eq!(id_adsb["bandplan"]["txAllowed"], false);
+        assert_eq!(id_adsb["bandplan"]["primaryUse"], "utility");
     }
 }
