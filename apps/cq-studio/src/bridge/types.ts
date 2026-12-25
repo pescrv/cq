@@ -1,0 +1,264 @@
+/**
+ * Exact TypeScript wire types matching `docs/studio/BRIDGE_PROTOCOL_VECTORS.md`
+ * and `crates/cq-protocol` (little-endian binary frames + camelCase JSON-RPC).
+ */
+
+export type BinaryFrameMagic = "SFFT" | "SAUD" | "SMTR" | "SCON" | "SIMG";
+
+/** SFFT — Spectrum FFT line (32 B header + bin_count * f32). */
+export interface SFFT {
+  magic: "SFFT";
+  binCount: number;
+  centerFreqHz: number;
+  sampleRateHz: number;
+  minDb: number;
+  maxDb: number;
+  bins: Float32Array;
+}
+
+/** SAUD — Interleaved PCM16 audio (16 B header + frames * channels * i16). */
+export interface SAUD {
+  magic: "SAUD";
+  sampleRateHz: number;
+  channels: number;
+  frames: number;
+  seq: number;
+  pcm: Int16Array;
+}
+
+/** SMTR — RF meter telemetry (fixed 20 B). */
+export interface SMTR {
+  magic: "SMTR";
+  peakMag: number;
+  rmsDbfs: number;
+  clipRatio: number;
+  vfoSnrDb: number;
+}
+
+/** Constellation I/Q sample point. */
+export interface ConstellationPoint {
+  i: number;
+  q: number;
+}
+
+/** SCON — Constellation / symbol scatter plot (16 B header + count * 8 B). */
+export interface SCON {
+  magic: "SCON";
+  count: number;
+  snrDb: number;
+  flags: number;
+  points: ConstellationPoint[];
+}
+
+/** SIMG — Progressive satellite imagery tile (32 B header + W * R * C u8). */
+export interface SIMG {
+  magic: "SIMG";
+  width: number;
+  rowIndex: number;
+  rowCount: number;
+  channels: number;
+  flags: number;
+  isFinalTile: boolean;
+  seq: number;
+  timestampMs: number;
+  pixels: Uint8Array;
+}
+
+export type BridgeBinaryFrame = SFFT | SAUD | SMTR | SCON | SIMG;
+
+/**
+ * 16-byte Thin-Stream envelope (`BinaryFrameHeader`) prepended when
+ * `cq-sentinel serve --thin-stream` is enabled.
+ */
+export interface ThinStreamPacket {
+  tag: BinaryFrameMagic;
+  version: number;
+  flags: number;
+  sequence: number;
+  payloadLen: number;
+  payload: Uint8Array;
+}
+
+export type McpSafetyMode = "rx_only" | "loopback_tx";
+
+/** Discovery descriptor written to `$XDG_RUNTIME_DIR/cq-sentinel/session.json`. */
+export interface SessionInfo {
+  version: string;
+  pid: number;
+  wsUrl: string;
+  wsPort: number;
+  rigctlPort?: number;
+  thinStream: boolean;
+  safetyMode: McpSafetyMode;
+}
+
+export interface BridgePingResult {
+  pong: boolean;
+  clients: number;
+  uptimeMs: number;
+  port: number;
+}
+
+export interface VfoSummary {
+  name: string;
+  offset: number;
+  bandwidth: number;
+  reference: number;
+}
+
+export interface RadioState {
+  available: boolean;
+  instance?: string;
+  mode?: string;
+  bandwidth?: number;
+  squelchEnabled?: boolean;
+  squelchLevel?: number;
+  deemphasisUs?: number;
+  nbEnabled?: boolean;
+  fmnrEnabled?: boolean;
+  highPass?: boolean;
+}
+
+export interface DecoderStatus {
+  instance: string;
+  module: string;
+  enabled: boolean;
+}
+
+export interface ReplayState {
+  enabled: boolean;
+  seconds: number;
+}
+
+export interface SigmfState {
+  active: boolean;
+  metaPath?: string;
+  dataPath?: string;
+  samples?: number;
+}
+
+export interface SigmfAnnotation {
+  label: string;
+  freqLowerHz: number;
+  freqUpperHz: number;
+  sampleStart?: number;
+  sampleCount?: number;
+  comment?: string;
+}
+
+export interface RigctlState {
+  listening: boolean;
+  clientConnected?: boolean;
+  host?: string;
+  port?: number;
+}
+
+export interface RecorderState {
+  active: boolean;
+}
+
+export type TxBackend = "loopback" | "soapy" | "pluto" | "hackrf" | string;
+export type TxModMode = "CW" | "FM" | "NFM" | "AM" | "USB" | "LSB" | string;
+
+export interface TxState {
+  available: boolean;
+  armed: boolean;
+  transmitting: boolean;
+  backend: TxBackend;
+  availableBackends: TxBackend[];
+  mode: TxModMode;
+  freqHz: number;
+  sampleRateHz: number;
+  txGainDb: number;
+  cwWpm: number;
+  totSec: number;
+  elapsedSec: number;
+  bandAllowed: boolean;
+  samplesEmitted: number;
+  loopbackMetaPath?: string;
+  lastError: string | null;
+}
+
+export interface HardwareControlOption {
+  value: unknown;
+  label: string;
+}
+
+export interface HardwareControlSchema {
+  key: string;
+  label: string;
+  type: string;
+  value: unknown;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  disabled?: boolean;
+  requiresStop?: boolean;
+  options?: HardwareControlOption[];
+}
+
+export interface HardwareSourceSchema {
+  source: string;
+  running: boolean;
+  devices: string[];
+  selectedDevice: string;
+  sampleRates: number[];
+  sampleRate: number;
+  controls: HardwareControlSchema[];
+  isSigmf?: boolean;
+  sigmfMetaPath?: string;
+  sigmfAnnotations?: SigmfAnnotation[];
+}
+
+/** Full snapshot returned by `engine.getState`. */
+export interface BridgeRemoteState {
+  running: boolean;
+  centerFreq: number;
+  sampleRate: number;
+  viewBandwidth: number;
+  viewOffset: number;
+  fftMin: number;
+  fftMax: number;
+  selectedVfo: string;
+  sources: string[];
+  selectedSource?: string;
+  hardwareSchema?: HardwareSourceSchema;
+  audioStreaming?: boolean;
+  audioVfo?: string;
+  vfos: VfoSummary[];
+  radio: RadioState;
+  decoders?: DecoderStatus[];
+  replay?: ReplayState;
+  sigmf?: SigmfState;
+  lastSigmf?: SigmfState;
+  rigctl?: RigctlState;
+  recorder?: RecorderState;
+  sigmfAnnotations?: SigmfAnnotation[];
+  tx?: TxState;
+}
+
+export interface BridgeRpcRequest {
+  id: number;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export interface BridgeRpcResponse<T = unknown> {
+  id: number | null;
+  ok: boolean;
+  result?: T;
+  error?: string;
+}
+
+export interface BridgeRpcEvent<T = unknown> {
+  event: string;
+  data: T;
+}
+
+export type ConnectionState =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "error";
