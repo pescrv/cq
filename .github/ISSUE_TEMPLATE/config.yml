@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discussions (Q&A, Vouch Requests, Show & Tell)
+    url: https://github.com/pescrv/cq/discussions
+    about: Ask questions, introduce yourself to get vouched for PRs, or share real reception logs.

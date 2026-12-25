@@ -1,0 +1,26 @@
+name: Bandplan / Repeater Submission
+description: Non-coder ham fast lane — submit ITU/national band allocations or repeater entries.
+labels: ["bandplan", "good-first-bandplan"]
+body:
+  - type: input
+    id: region
+    attributes:
+      label: ITU Region & Country
+      placeholder: "ITU-R1 / Spain (EA)"
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Official Regulator / Citation
+      placeholder: "e.g., CNAF (Spain), FCC Part 97, Ofcom, IARU Region 1 Band Plan"
+    validations:
+      required: true
+  - type: textarea
+    id: toml
+    attributes:
+      label: Proposed Entries (TOML or plain text)
+      placeholder: "Frequency ranges, mode, channel spacing, repeater callsign/shift/CTCSS."
+      render: toml
+    validations:
+      required: true

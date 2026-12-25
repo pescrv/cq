@@ -1,0 +1,35 @@
+name: Vouch Check
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+  contents: read
+
+jobs:
+  check-vouch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Check author against .github/VOUCHED.td
+        env:
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if grep -qiE "^-github:${AUTHOR}\$" .github/VOUCHED.td; then
+            echo "Author @${AUTHOR} is denounced in .github/VOUCHED.td"
+            gh pr close "$PR_NUMBER" --comment "This PR has been automatically closed because @${AUTHOR} is blocked in \`.github/VOUCHED.td\`."
+            exit 1
+          fi
+          if grep -qiE "^github:${AUTHOR}\$" .github/VOUCHED.td; then
+            echo "Author @${AUTHOR} is vouched."
+            exit 0
+          fi
+          gh pr close "$PR_NUMBER" --comment "Thanks for your interest in CQ, @${AUTHOR}! To keep maintainer bandwidth sustainable against drive-by PRs, please first open an Issue or Discussion describing your proposed change in your own words so a maintainer can \`!vouch\` your handle in \`.github/VOUCHED.td\`. Non-code contributions (bandplans, repeaters, hardware reports, SigMF captures) never require vouching."
+          exit 0

@@ -1,0 +1,32 @@
+name: Decoder Issue (needs SigMF)
+description: Report a missed decode, CRC regression, or sensitivity gap against a reference tool.
+labels: ["bug", "dsp/decoder", "needs-sigmf"]
+body:
+  - type: input
+    id: protocol
+    attributes:
+      label: Protocol & Center Frequency
+      placeholder: "FT8 7.074 MHz / APRS 144.800 MHz / ADS-B 1090 MHz / Meteor-M2 137.9 MHz"
+    validations:
+      required: true
+  - type: input
+    id: snr
+    attributes:
+      label: Estimated SNR / Conditions
+      placeholder: "-19 dB AWGN / local urban VHF fading"
+    validations:
+      required: true
+  - type: input
+    id: sigmf_url
+    attributes:
+      label: SigMF Capture Link (`.sigmf-meta` + `.sigmf-data`)
+      placeholder: "Link to short reproducible IQ clip (or note if synthetic)"
+    validations:
+      required: true
+  - type: textarea
+    id: comparison
+    attributes:
+      label: Comparison vs Reference Tool
+      placeholder: "e.g., WSJT-X jt9 decoded 14 msgs, Dire Wolf decoded 9/10 WA8LMF frames, readsb/SatDump output."
+    validations:
+      required: true

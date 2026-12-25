@@ -1,0 +1,81 @@
+# CQ
+
+**Single-binary Rust SDR engine (`CQ Sentinel`) and cross-platform workstation (`CQ Studio`).**
+
+CQ replaces fragile chains of `rtl_sdr` + `ffmpeg` + `satdump` + Python glue + headless OpenGL plugins with one native binary (`cq-sentinel`, target ~15 MB) built for real radio hardware, deterministic CLI pipelines, autonomous monitoring, safe RX-only MCP automation, and **CQ Studio** (Tauri v2 desktop UI).
+
+> Status: **Private Phase 0 bootstrap.** This repository is not yet publicly released. Hardware claims below distinguish explicitly between tested hardware, experimental support, and planned work.
+
+## Family Overview
+
+| Component | Name | Role | License |
+| :--- | :--- | :--- | :--- |
+| CLI / Daemon / MCP | **CQ Sentinel** (`cq-sentinel`) | Zero-dependency native binary for `doctor`, `spectrum`, `tune`, `scan`, `decode`, `sat`, `record`, `watch`, `mcp`, `serve` | `AGPL-3.0-or-later` |
+| Desktop UI | **CQ Studio** | Tauri v2 + React 19 workstation backed directly by `cq-sentinel serve` | `AGPL-3.0-or-later` |
+| Wire & Schema Spec | `cq-protocol` | Binary frames (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG`), Bridge RPC, Thin-Stream, and MCP JSON schemas | `MIT OR Apache-2.0` |
+
+## Intended CLI Surface
+
+```bash
+cq-sentinel doctor --json                   # USB, Blog V4, udev, kernel DVB driver & ring-buffer self-test
+cq-sentinel spectrum 144M..146M --peaks     # Sweep with noise floor & ITU bandplan annotation
+cq-sentinel tune 145.775M --mode nfm        # Demodulate to audio / WAV / OGG-Opus (no ffmpeg)
+cq-sentinel scan --band 2m-repeaters        # Parallel multi-VFO capture inside one passband (no retuning)
+cq-sentinel decode adsb --json              # Streaming & UTC-windowed digital decoders
+cq-sentinel sat predict --hours 24          # SGP4 pass prediction + Doppler tracking
+cq-sentinel record 144.8M --sigmf           # SigMF v1.0.0 recording + pre-trigger replay
+cq-sentinel watch --config sentinel.toml    # Autonomous 24/7 watch with satellite preemption
+cq-sentinel mcp                             # Native RX-only MCP server (stdio/HTTP, no Node.js)
+cq-sentinel serve --port 5259               # Drop-in backend for CQ Studio + Thin-Stream remote node
+```
+
+*Note: Only `cq-sentinel doctor [--json] [--fix]` is active in the Phase 0 bootstrap. Remaining subcommands land sequentially across Phases 1–4; see [`ROADMAP.md`](ROADMAP.md).*
+
+## Architecture
+
+```text
+  CLI / TUI       MCP (RX-only)      watch (SGP4)        CQ Studio (Tauri v2)
+      \                |                  |                       /
+       +---------------+------------------+----------------------+
+                       |  in-process or WebSocket (Thin-Stream 80-300 KB/s)
+                 [cq-protocol]  (MIT OR Apache-2.0)
+                       |
+                 [cq-engine]    DeviceArbiter (P0..P4 leases + VfoSlice + multi-dongle)
+                /      |      \
+         [cq-dsp]   [cq-hw]   [cq-decoders]
+```
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design and [`docs/OSS_STRATEGY.md`](docs/OSS_STRATEGY.md) for licensing, brand, governance, DevOps, and sustainability decisions.
+
+## Honest Hardware Support Matrix
+
+| Device | Current Status in V2 | Target Tier |
+| :--- | :--- | :--- |
+| Synthetic `SimDevice` | Implemented & tested in CI | Built-in |
+| RTL-SDR Blog V4 (R828D) | Scaffolding ready (`hw-rtlsdr-c`) | Tier 1 (static `rtl-sdr-blog` + `libusb`) |
+| `rtl_tcp` / `SigMF` files | Phase 1 in progress | Built-in |
+| ADALM-Pluto (PlutoSDR) | Planned (pure Rust TCP `iiod` + AD9361 FIR) | Tier 1 |
+| Airspy R2 / Mini / HF+ | Planned (static C driver) | Tier 1 |
+| HackRF One | Planned (static `libhackrf`) | Tier 1 |
+| LimeSDR / BladeRF / USRP / SDRplay | Untested (testers welcome via `dlopen` `libSoapySDR`) | Tier 2 |
+
+## Building (Phase 0 Bootstrap)
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p cq-sentinel -- doctor --json
+```
+
+## Upstream Acknowledgements
+
+CQ stands on the shoulders of open-source radio pioneers: **Alexandre Rouma (`SDR++`)**, **Aang23 & contributors (`SatDump`)**, **Joe Taylor K1JT & team (`WSJT-X`)**, **John Langner WB2OSZ (`Dire Wolf`)**, **Osmocom (`rtl-sdr`)**, and **RTL-SDR Blog (`rtl-sdr-blog`)**.
+
+## License & Trademarks
+
+- Core engine, DSP, hardware layer, decoders, CLI, and CQ Studio: **`AGPL-3.0-or-later`** ([`LICENSE`](LICENSE)).
+- `cq-protocol`: **`MIT OR Apache-2.0`** ([`crates/cq-protocol/LICENSE-MIT`](crates/cq-protocol/LICENSE-MIT), [`crates/cq-protocol/LICENSE-APACHE`](crates/cq-protocol/LICENSE-APACHE)).
+- Names, icons, logos, and official `cqradio.dev` release channels are protected by [`TRADEMARK.md`](TRADEMARK.md).
+
+73 de **EA4JGC** (`pescrv`).

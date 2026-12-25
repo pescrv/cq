@@ -1,0 +1,25 @@
+name: New Decoder Proposal
+description: Propose a new clean-room digital decoder (RFC required before PR).
+labels: ["enhancement", "dsp/decoder", "rfc"]
+body:
+  - type: input
+    id: standard
+    attributes:
+      label: Protocol & Open Specification Link
+      placeholder: "e.g., CCSDS 131.0-B, AX.25 v2.2, ITU-R M.1371"
+    validations:
+      required: true
+  - type: input
+    id: modulation
+    attributes:
+      label: Modulation, Symbol Rate & Bandwidth
+      placeholder: "e.g., GMSK 9600 bps, 12.5 kHz"
+    validations:
+      required: true
+  - type: textarea
+    id: fixtures
+    attributes:
+      label: Real Over-the-Air IQ Fixtures Available for CI
+      placeholder: "Describe short legal SigMF test captures available to verify CRC/BER."
+    validations:
+      required: true
