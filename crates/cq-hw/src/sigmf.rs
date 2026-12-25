@@ -1,0 +1,857 @@
+//! `SigMF` v1.0.0 streaming reader (`SigMfSource`), writer (`SigMfSink`),
+//! and `.sigmf-meta` JSON schema validation.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use cq_dsp::IqBlock;
+use cq_protocol::{DeviceInfo, DeviceRole};
+use num_complex::Complex32;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{HwError, SdrBackend};
+
+/// Current `SigMF` specification version emitted by [`SigMfSink`].
+pub const SIGMF_VERSION: &str = "1.0.0";
+
+/// Supported `SigMF` complex IQ sample datatypes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SigMfDataType {
+    /// Little-endian 32-bit IEEE float complex pairs (`I, Q`).
+    #[serde(rename = "cf32_le")]
+    Cf32Le,
+    /// Unsigned 8-bit integer complex pairs (`I, Q`, centered at 127.5).
+    #[serde(rename = "cu8")]
+    Cu8,
+    /// Little-endian signed 16-bit integer complex pairs (`I, Q`).
+    #[serde(rename = "ci16_le")]
+    Ci16Le,
+}
+
+impl SigMfDataType {
+    /// Canonical `SigMF` `core:datatype` string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cf32Le => "cf32_le",
+            Self::Cu8 => "cu8",
+            Self::Ci16Le => "ci16_le",
+        }
+    }
+
+    /// Parse a `core:datatype` string into a supported complex format.
+    pub fn parse(value: &str) -> Result<Self, HwError> {
+        match value {
+            "cf32_le" => Ok(Self::Cf32Le),
+            "cu8" => Ok(Self::Cu8),
+            "ci16_le" => Ok(Self::Ci16Le),
+            other => Err(HwError::InvalidSigMf(format!(
+                "unsupported core:datatype '{other}' (expected cf32_le, cu8, or ci16_le)"
+            ))),
+        }
+    }
+
+    /// Number of bytes occupied by a single complex `(I, Q)` sample.
+    pub const fn bytes_per_sample(self) -> usize {
+        match self {
+            Self::Cf32Le => 8,
+            Self::Cu8 => 2,
+            Self::Ci16Le => 4,
+        }
+    }
+}
+
+/// Convert a single unsigned 8-bit `(I, Q)` sample into normalized `Complex32`.
+#[inline]
+pub fn cu8_to_complex(i: u8, q: u8) -> Complex32 {
+    Complex32::new(
+        (f32::from(i) - 127.5) / 127.5,
+        (f32::from(q) - 127.5) / 127.5,
+    )
+}
+
+/// Convert a normalized `Complex32` sample into unsigned 8-bit `(I, Q)`.
+#[inline]
+pub fn complex_to_cu8(s: Complex32) -> [u8; 2] {
+    let to_u8 = |v: f32| (v.clamp(-1.0, 1.0) * 127.5 + 127.5).round() as u8;
+    [to_u8(s.re), to_u8(s.im)]
+}
+
+/// Convert a little-endian signed 16-bit `(I, Q)` sample into normalized `Complex32`.
+#[inline]
+pub fn ci16_le_to_complex(bytes: [u8; 4]) -> Complex32 {
+    let i = i16::from_le_bytes([bytes[0], bytes[1]]);
+    let q = i16::from_le_bytes([bytes[2], bytes[3]]);
+    Complex32::new(f32::from(i) / 32_768.0, f32::from(q) / 32_768.0)
+}
+
+/// Convert a normalized `Complex32` sample into little-endian signed 16-bit `(I, Q)`.
+#[inline]
+pub fn complex_to_ci16_le(s: Complex32) -> [u8; 4] {
+    let to_i16 = |v: f32| {
+        (v.clamp(-1.0, 1.0) * 32_768.0)
+            .round()
+            .clamp(-32_768.0, 32_767.0) as i16
+    };
+    let i = to_i16(s.re).to_le_bytes();
+    let q = to_i16(s.im).to_le_bytes();
+    [i[0], i[1], q[0], q[1]]
+}
+
+/// `SigMF` v1.0.0 `global` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SigMfGlobal {
+    #[serde(rename = "core:datatype")]
+    pub datatype: String,
+    #[serde(rename = "core:version")]
+    pub version: String,
+    #[serde(rename = "core:sample_rate", skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<f64>,
+    #[serde(rename = "core:num_channels", skip_serializing_if = "Option::is_none")]
+    pub num_channels: Option<u32>,
+    #[serde(rename = "core:offset", skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    #[serde(rename = "core:sha512", skip_serializing_if = "Option::is_none")]
+    pub sha512: Option<String>,
+    #[serde(rename = "core:description", skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(rename = "core:author", skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(rename = "core:hw", skip_serializing_if = "Option::is_none")]
+    pub hw: Option<String>,
+    #[serde(rename = "core:license", skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(flatten)]
+    pub extensions: BTreeMap<String, Value>,
+}
+
+/// `SigMF` v1.0.0 `captures` array element.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SigMfCapture {
+    #[serde(rename = "core:sample_start")]
+    pub sample_start: u64,
+    #[serde(rename = "core:frequency", skip_serializing_if = "Option::is_none")]
+    pub frequency: Option<f64>,
+    #[serde(rename = "core:datetime", skip_serializing_if = "Option::is_none")]
+    pub datetime: Option<String>,
+    #[serde(flatten)]
+    pub extensions: BTreeMap<String, Value>,
+}
+
+/// `SigMF` v1.0.0 `annotations` array element.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SigMfAnnotation {
+    #[serde(rename = "core:sample_start")]
+    pub sample_start: u64,
+    #[serde(rename = "core:sample_count", skip_serializing_if = "Option::is_none")]
+    pub sample_count: Option<u64>,
+    #[serde(
+        rename = "core:freq_lower_edge",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub freq_lower_edge: Option<f64>,
+    #[serde(
+        rename = "core:freq_upper_edge",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub freq_upper_edge: Option<f64>,
+    #[serde(rename = "core:label", skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(rename = "core:comment", skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    #[serde(flatten)]
+    pub extensions: BTreeMap<String, Value>,
+}
+
+/// Top-level `SigMF` v1.0.0 `.sigmf-meta` document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SigMfMeta {
+    pub global: SigMfGlobal,
+    #[serde(default)]
+    pub captures: Vec<SigMfCapture>,
+    #[serde(default)]
+    pub annotations: Vec<SigMfAnnotation>,
+}
+
+impl SigMfMeta {
+    /// Construct a minimal valid `SigMF` v1.0.0 metadata document.
+    pub fn new(datatype: SigMfDataType, sample_rate_hz: u32, center_freq_hz: u64) -> Self {
+        Self {
+            global: SigMfGlobal {
+                datatype: datatype.as_str().to_string(),
+                version: SIGMF_VERSION.to_string(),
+                sample_rate: Some(f64::from(sample_rate_hz)),
+                num_channels: Some(1),
+                offset: None,
+                sha512: None,
+                description: None,
+                author: None,
+                hw: None,
+                license: None,
+                extensions: BTreeMap::new(),
+            },
+            captures: vec![SigMfCapture {
+                sample_start: 0,
+                frequency: Some(center_freq_hz as f64),
+                datetime: None,
+                extensions: BTreeMap::new(),
+            }],
+            annotations: Vec::new(),
+        }
+    }
+
+    /// Parse and validate a `.sigmf-meta` JSON string.
+    pub fn from_json_str(json: &str) -> Result<Self, HwError> {
+        let meta: Self = serde_json::from_str(json)
+            .map_err(|err| HwError::InvalidSigMf(format!("invalid .sigmf-meta JSON: {err}")))?;
+        meta.validate()?;
+        Ok(meta)
+    }
+
+    /// Serialize this metadata document as pretty-printed JSON.
+    pub fn to_json_pretty(&self) -> Result<String, HwError> {
+        serde_json::to_string_pretty(self)
+            .map_err(|err| HwError::InvalidSigMf(format!("failed to serialize metadata: {err}")))
+    }
+
+    /// Validate `SigMF` v1.0.0 invariants and supported sample format.
+    pub fn validate(&self) -> Result<SigMfDataType, HwError> {
+        // Validate semantic version major == 1 (SigMF 1.x.y).
+        let version = self.global.version.trim();
+        let mut parts = version.split('.');
+        let major_ok = parts.next() == Some("1");
+        let minor_ok = parts.next().is_some_and(|p| p.parse::<u32>().is_ok());
+        let patch_ok = parts.next().is_none_or(|p| {
+            let core = p.split(['-', '+']).next().unwrap_or("");
+            core.parse::<u32>().is_ok()
+        });
+        if !major_ok || !minor_ok || !patch_ok {
+            return Err(HwError::InvalidSigMf(format!(
+                "unsupported core:version '{version}' (expected SigMF 1.x)"
+            )));
+        }
+
+        let datatype = SigMfDataType::parse(&self.global.datatype)?;
+
+        if let Some(sr) = self.global.sample_rate {
+            if !sr.is_finite() || sr <= 0.0 {
+                return Err(HwError::InvalidSigMf(format!(
+                    "core:sample_rate must be finite and > 0, got {sr}"
+                )));
+            }
+        }
+
+        if let Some(ch) = self.global.num_channels {
+            if ch == 0 {
+                return Err(HwError::InvalidSigMf(
+                    "core:num_channels must be >= 1".to_string(),
+                ));
+            }
+        }
+
+        let mut prev_start = 0u64;
+        for (idx, cap) in self.captures.iter().enumerate() {
+            if idx > 0 && cap.sample_start < prev_start {
+                return Err(HwError::InvalidSigMf(format!(
+                    "captures[{idx}].core:sample_start ({}) precedes previous capture ({prev_start})",
+                    cap.sample_start
+                )));
+            }
+            if let Some(freq) = cap.frequency {
+                if !freq.is_finite() || freq < 0.0 {
+                    return Err(HwError::InvalidSigMf(format!(
+                        "captures[{idx}].core:frequency must be finite and >= 0, got {freq}"
+                    )));
+                }
+            }
+            prev_start = cap.sample_start;
+        }
+
+        for (idx, ann) in self.annotations.iter().enumerate() {
+            if let (Some(lo), Some(hi)) = (ann.freq_lower_edge, ann.freq_upper_edge) {
+                if !lo.is_finite() || !hi.is_finite() || lo > hi {
+                    return Err(HwError::InvalidSigMf(format!(
+                        "annotations[{idx}] has invalid frequency bounds ({lo}..={hi})"
+                    )));
+                }
+            }
+        }
+
+        Ok(datatype)
+    }
+}
+
+/// Companion `.sigmf-meta` and `.sigmf-data` file paths resolved from a single path argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigMfPathPair {
+    pub meta: PathBuf,
+    pub data: PathBuf,
+}
+
+impl SigMfPathPair {
+    /// Resolve a `.sigmf-meta` path, `.sigmf-data` path, or bare stem into both companion paths.
+    pub fn resolve(path: impl AsRef<Path>) -> Self {
+        let p = path.as_ref();
+        let file_name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let stem_name = file_name
+            .strip_suffix(".sigmf-meta")
+            .or_else(|| file_name.strip_suffix(".sigmf-data"))
+            .unwrap_or(file_name);
+
+        let parent = p.parent().unwrap_or_else(|| Path::new(""));
+        Self {
+            meta: parent.join(format!("{stem_name}.sigmf-meta")),
+            data: parent.join(format!("{stem_name}.sigmf-data")),
+        }
+    }
+}
+
+/// Streaming `SigMF` v1.0.0 reader implementing [`SdrBackend`].
+pub struct SigMfSource {
+    info: DeviceInfo,
+    meta: SigMfMeta,
+    datatype: SigMfDataType,
+    reader: BufReader<File>,
+    data_path: PathBuf,
+    sample_rate_hz: u32,
+    center_freq_hz: u64,
+    capture_idx: usize,
+    sample_cursor: u64,
+    sequence: u64,
+    loop_on_eof: bool,
+    scratch: Vec<u8>,
+}
+
+impl SigMfSource {
+    /// Open and validate a `SigMF` v1.0.0 recording from `.sigmf-meta`, `.sigmf-data`, or stem path.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, HwError> {
+        let pair = SigMfPathPair::resolve(path);
+        let meta_raw = fs::read_to_string(&pair.meta).map_err(|err| {
+            HwError::Io(format!("failed to read '{}': {err}", pair.meta.display()))
+        })?;
+        let meta = SigMfMeta::from_json_str(&meta_raw)?;
+        let datatype = meta.validate()?;
+
+        if meta.global.num_channels.unwrap_or(1) != 1 {
+            return Err(HwError::InvalidSigMf(format!(
+                "only single-channel complex SigMF streams are supported (got {})",
+                meta.global.num_channels.unwrap_or(1)
+            )));
+        }
+
+        let sample_rate_hz = meta
+            .global
+            .sample_rate
+            .map(|r| r.round() as u32)
+            .filter(|&r| r > 0)
+            .ok_or_else(|| {
+                HwError::InvalidSigMf("missing or invalid core:sample_rate".to_string())
+            })?;
+
+        let center_freq_hz = meta
+            .captures
+            .first()
+            .and_then(|c| c.frequency)
+            .map_or(0, |f| f.round() as u64);
+
+        let file = File::open(&pair.data).map_err(|err| {
+            HwError::Io(format!("failed to open '{}': {err}", pair.data.display()))
+        })?;
+
+        let info = DeviceInfo {
+            id: format!("sigmf:{}", pair.data.display()),
+            label: format!("SigMF ({})", datatype.as_str()),
+            driver: "sigmf".to_string(),
+            min_freq_hz: 0,
+            max_freq_hz: 100_000_000_000,
+            max_sample_rate_hz: sample_rate_hz,
+            role: DeviceRole::Shared,
+            can_tx: false,
+        };
+
+        Ok(Self {
+            info,
+            meta,
+            datatype,
+            reader: BufReader::new(file),
+            data_path: pair.data,
+            sample_rate_hz,
+            center_freq_hz,
+            capture_idx: 0,
+            sample_cursor: 0,
+            sequence: 0,
+            loop_on_eof: false,
+            scratch: Vec::new(),
+        })
+    }
+
+    /// Enable or disable seamless looping when EOF is reached.
+    pub fn set_loop(&mut self, enabled: bool) {
+        self.loop_on_eof = enabled;
+    }
+
+    /// Rewind the stream back to sample 0.
+    pub fn rewind(&mut self) -> Result<(), HwError> {
+        self.reader.seek(SeekFrom::Start(0)).map_err(|err| {
+            HwError::Io(format!(
+                "failed to rewind '{}': {err}",
+                self.data_path.display()
+            ))
+        })?;
+        self.sample_cursor = 0;
+        self.capture_idx = 0;
+        self.center_freq_hz = self
+            .meta
+            .captures
+            .first()
+            .and_then(|c| c.frequency)
+            .map_or(0, |f| f.round() as u64);
+        Ok(())
+    }
+
+    /// Borrow parsed `SigMF` metadata.
+    pub fn meta(&self) -> &SigMfMeta {
+        &self.meta
+    }
+
+    /// Sample storage format of this recording.
+    pub fn data_type(&self) -> SigMfDataType {
+        self.datatype
+    }
+
+    /// Total number of complex samples read so far.
+    pub fn samples_read(&self) -> u64 {
+        self.sample_cursor
+    }
+
+    fn advance_capture_freq(&mut self) {
+        while self.capture_idx + 1 < self.meta.captures.len()
+            && self.meta.captures[self.capture_idx + 1].sample_start <= self.sample_cursor
+        {
+            self.capture_idx += 1;
+            if let Some(freq) = self.meta.captures[self.capture_idx].frequency {
+                self.center_freq_hz = freq.round() as u64;
+            }
+        }
+    }
+
+    fn decode_scratch(&self, byte_len: usize, out: &mut Vec<Complex32>) {
+        let bps = self.datatype.bytes_per_sample();
+        let count = byte_len / bps;
+        let data = &self.scratch[..count * bps];
+        match self.datatype {
+            SigMfDataType::Cf32Le => {
+                for chunk in data.chunks_exact(8) {
+                    let re = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    let im = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                    out.push(Complex32::new(re, im));
+                }
+            }
+            SigMfDataType::Cu8 => {
+                for chunk in data.chunks_exact(2) {
+                    out.push(cu8_to_complex(chunk[0], chunk[1]));
+                }
+            }
+            SigMfDataType::Ci16Le => {
+                for chunk in data.chunks_exact(4) {
+                    out.push(ci16_le_to_complex([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                }
+            }
+        }
+    }
+}
+
+impl SdrBackend for SigMfSource {
+    fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+
+    fn tune(&mut self, center_freq_hz: u64) -> Result<(), HwError> {
+        // Override reported center frequency for playback inspection without modifying the file.
+        self.center_freq_hz = center_freq_hz;
+        Ok(())
+    }
+
+    fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), HwError> {
+        if sample_rate_hz == 0 {
+            return Err(HwError::InvalidSampleRate(sample_rate_hz));
+        }
+        self.sample_rate_hz = sample_rate_hz;
+        Ok(())
+    }
+
+    fn set_gain(&mut self, _gain_db: Option<f32>) -> Result<(), HwError> {
+        Ok(())
+    }
+
+    fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
+        let bps = self.datatype.bytes_per_sample();
+        let requested_bytes = num_samples.saturating_mul(bps);
+        self.scratch.resize(requested_bytes, 0);
+
+        let mut samples = Vec::with_capacity(num_samples);
+        let mut discontinuity = false;
+        let mut remaining_bytes = requested_bytes;
+
+        while remaining_bytes > 0 {
+            let mut filled = 0;
+            while filled < remaining_bytes {
+                match self.reader.read(&mut self.scratch[filled..remaining_bytes]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(err) => {
+                        return Err(HwError::Io(format!(
+                            "failed to read '{}': {err}",
+                            self.data_path.display()
+                        )));
+                    }
+                }
+            }
+
+            let aligned = (filled / bps) * bps;
+            if aligned > 0 {
+                self.decode_scratch(aligned, &mut samples);
+                remaining_bytes -= aligned;
+            }
+
+            if filled < remaining_bytes + aligned {
+                if self.loop_on_eof && (self.sample_cursor > 0 || !samples.is_empty()) {
+                    self.rewind()?;
+                    discontinuity = true;
+                    continue;
+                }
+                break;
+            }
+        }
+
+        if samples.is_empty() && num_samples > 0 {
+            return Err(HwError::EndOfStream);
+        }
+
+        self.advance_capture_freq();
+        let timestamp_ns = ((u128::from(self.sample_cursor) * 1_000_000_000u128)
+            / u128::from(self.sample_rate_hz)) as u64;
+        self.sample_cursor = self.sample_cursor.saturating_add(samples.len() as u64);
+        let seq = self.sequence;
+        self.sequence += 1;
+
+        Ok(IqBlock::new(
+            samples,
+            self.center_freq_hz,
+            self.sample_rate_hz,
+            timestamp_ns,
+            seq,
+            discontinuity,
+        ))
+    }
+}
+
+/// Streaming `SigMF` v1.0.0 writer emitting paired `.sigmf-data` and `.sigmf-meta` files.
+pub struct SigMfSink {
+    paths: SigMfPathPair,
+    meta: SigMfMeta,
+    datatype: SigMfDataType,
+    writer: Option<BufWriter<File>>,
+    samples_written: u64,
+    last_freq_hz: u64,
+    finalized: bool,
+    scratch: Vec<u8>,
+}
+
+impl SigMfSink {
+    /// Create a new `SigMF` v1.0.0 recording pair at the given path (stem, `.sigmf-meta`, or `.sigmf-data`).
+    pub fn create(
+        path: impl AsRef<Path>,
+        datatype: SigMfDataType,
+        sample_rate_hz: u32,
+        center_freq_hz: u64,
+    ) -> Result<Self, HwError> {
+        if sample_rate_hz == 0 {
+            return Err(HwError::InvalidSampleRate(sample_rate_hz));
+        }
+        let paths = SigMfPathPair::resolve(path);
+        let file = File::create(&paths.data).map_err(|err| {
+            HwError::Io(format!(
+                "failed to create '{}': {err}",
+                paths.data.display()
+            ))
+        })?;
+        let meta = SigMfMeta::new(datatype, sample_rate_hz, center_freq_hz);
+        Ok(Self {
+            paths,
+            meta,
+            datatype,
+            writer: Some(BufWriter::new(file)),
+            samples_written: 0,
+            last_freq_hz: center_freq_hz,
+            finalized: false,
+            scratch: Vec::new(),
+        })
+    }
+
+    /// Set `global.core:description`.
+    pub fn set_description(&mut self, description: impl Into<String>) {
+        self.meta.global.description = Some(description.into());
+    }
+
+    /// Set `global.core:hw`.
+    pub fn set_hw(&mut self, hw: impl Into<String>) {
+        self.meta.global.hw = Some(hw.into());
+    }
+
+    /// Set `global.core:author`.
+    pub fn set_author(&mut self, author: impl Into<String>) {
+        self.meta.global.author = Some(author.into());
+    }
+
+    /// Set `global.core:license`.
+    pub fn set_license(&mut self, license: impl Into<String>) {
+        self.meta.global.license = Some(license.into());
+    }
+
+    /// Append a `core` annotation entry to the recording metadata.
+    pub fn add_annotation(&mut self, annotation: SigMfAnnotation) {
+        self.meta.annotations.push(annotation);
+    }
+
+    /// Record a new capture segment at the current sample offset.
+    pub fn record_capture(&mut self, center_freq_hz: u64, datetime: Option<String>) {
+        self.last_freq_hz = center_freq_hz;
+        self.meta.captures.push(SigMfCapture {
+            sample_start: self.samples_written,
+            frequency: Some(center_freq_hz as f64),
+            datetime,
+            extensions: BTreeMap::new(),
+        });
+    }
+
+    /// Stream an [`IqBlock`] into `.sigmf-data`, automatically emitting a new capture
+    /// entry whenever `block.center_freq_hz` changes.
+    pub fn write_block(&mut self, block: &IqBlock) -> Result<(), HwError> {
+        if block.center_freq_hz != self.last_freq_hz {
+            self.record_capture(block.center_freq_hz, None);
+        }
+        self.write_samples(&block.samples)
+    }
+
+    /// Stream raw complex IQ samples into `.sigmf-data`.
+    pub fn write_samples(&mut self, samples: &[Complex32]) -> Result<(), HwError> {
+        let Some(writer) = self.writer.as_mut() else {
+            return Err(HwError::Io("SigMfSink already finalized".to_string()));
+        };
+        let bps = self.datatype.bytes_per_sample();
+        self.scratch.clear();
+        self.scratch.reserve(samples.len().saturating_mul(bps));
+        match self.datatype {
+            SigMfDataType::Cf32Le => {
+                for s in samples {
+                    self.scratch.extend_from_slice(&s.re.to_le_bytes());
+                    self.scratch.extend_from_slice(&s.im.to_le_bytes());
+                }
+            }
+            SigMfDataType::Cu8 => {
+                for s in samples {
+                    self.scratch.extend_from_slice(&complex_to_cu8(*s));
+                }
+            }
+            SigMfDataType::Ci16Le => {
+                for s in samples {
+                    self.scratch.extend_from_slice(&complex_to_ci16_le(*s));
+                }
+            }
+        }
+        writer.write_all(&self.scratch).map_err(|err| {
+            HwError::Io(format!(
+                "failed to write '{}': {err}",
+                self.paths.data.display()
+            ))
+        })?;
+        self.samples_written = self.samples_written.saturating_add(samples.len() as u64);
+        Ok(())
+    }
+
+    /// Flush `.sigmf-data` and write the current `.sigmf-meta` JSON to disk.
+    pub fn flush_meta(&mut self) -> Result<(), HwError> {
+        if let Some(writer) = self.writer.as_mut() {
+            writer.flush().map_err(|err| {
+                HwError::Io(format!(
+                    "failed to flush '{}': {err}",
+                    self.paths.data.display()
+                ))
+            })?;
+        }
+        self.meta.validate()?;
+        let json = self.meta.to_json_pretty()?;
+        fs::write(&self.paths.meta, json).map_err(|err| {
+            HwError::Io(format!(
+                "failed to write '{}': {err}",
+                self.paths.meta.display()
+            ))
+        })?;
+        Ok(())
+    }
+
+    /// Finalize the recording, flushing `.sigmf-data` and writing `.sigmf-meta`.
+    pub fn finish(mut self) -> Result<SigMfMeta, HwError> {
+        self.flush_meta()?;
+        self.writer.take();
+        self.finalized = true;
+        Ok(self.meta.clone())
+    }
+
+    /// Total complex samples written so far.
+    pub fn samples_written(&self) -> u64 {
+        self.samples_written
+    }
+
+    /// Companion `.sigmf-meta` and `.sigmf-data` paths.
+    pub fn paths(&self) -> &SigMfPathPair {
+        &self.paths
+    }
+}
+
+impl Drop for SigMfSink {
+    fn drop(&mut self) {
+        if !self.finalized {
+            let _ = self.flush_meta();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_stem(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let pid = std::process::id();
+        std::env::temp_dir().join(format!("cq_hw_sigmf_{tag}_{pid}_{nanos}"))
+    }
+
+    fn cleanup_pair(pair: &SigMfPathPair) {
+        let _ = fs::remove_file(&pair.meta);
+        let _ = fs::remove_file(&pair.data);
+    }
+
+    #[test]
+    fn round_trip_cf32_cu8_ci16() {
+        let samples: Vec<Complex32> = (0..128)
+            .map(|i| {
+                let t = (i as f32) / 128.0;
+                Complex32::new(
+                    (t * std::f32::consts::TAU).cos() * 0.8,
+                    (t * std::f32::consts::TAU).sin() * 0.8,
+                )
+            })
+            .collect();
+
+        for (dt, tol) in [
+            (SigMfDataType::Cf32Le, 1.0e-6_f32),
+            (SigMfDataType::Ci16Le, 1.0e-4_f32),
+            (SigMfDataType::Cu8, 1.0e-2_f32),
+        ] {
+            let stem = unique_temp_stem(dt.as_str());
+            let pair = SigMfPathPair::resolve(&stem);
+
+            let mut sink = SigMfSink::create(&stem, dt, 2_048_000, 145_775_000).expect("sink");
+            sink.set_description("CQ round-trip test");
+            sink.set_hw("SimDevice");
+            sink.write_samples(&samples[..64]).expect("write first");
+            sink.write_block(&IqBlock::new(
+                samples[64..].to_vec(),
+                438_800_000,
+                2_048_000,
+                0,
+                1,
+                false,
+            ))
+            .expect("write second");
+            sink.add_annotation(SigMfAnnotation {
+                sample_start: 16,
+                sample_count: Some(32),
+                freq_lower_edge: Some(145_770_000.0),
+                freq_upper_edge: Some(145_780_000.0),
+                label: Some("carrier".to_string()),
+                comment: None,
+                extensions: BTreeMap::new(),
+            });
+            let meta = sink.finish().expect("finish");
+            assert_eq!(meta.captures.len(), 2);
+            assert_eq!(meta.global.version, SIGMF_VERSION);
+
+            let mut src = SigMfSource::open(&pair.meta).expect("source");
+            assert_eq!(src.data_type(), dt);
+            let b0 = src.read_block(64).expect("b0");
+            let b1 = src.read_block(64).expect("b1");
+            assert_eq!(b0.center_freq_hz, 145_775_000);
+            assert_eq!(b1.center_freq_hz, 438_800_000);
+            for (orig, got) in samples
+                .iter()
+                .zip(b0.samples.iter().chain(b1.samples.iter()))
+            {
+                assert!((orig.re - got.re).abs() <= tol, "{dt:?} re mismatch");
+                assert!((orig.im - got.im).abs() <= tol, "{dt:?} im mismatch");
+            }
+            assert_eq!(src.read_block(16).err(), Some(HwError::EndOfStream));
+
+            src.set_loop(true);
+            let looped = src.read_block(16).expect("looped");
+            assert_eq!(looped.samples.len(), 16);
+            assert!(looped.discontinuity);
+
+            cleanup_pair(&pair);
+        }
+    }
+
+    #[test]
+    fn meta_validation_rejects_bad_version_datatype_and_order() {
+        let bad_version = r#"{
+            "global": { "core:datatype": "cf32_le", "core:version": "2.0.0", "core:sample_rate": 1000000 },
+            "captures": [{ "core:sample_start": 0 }]
+        }"#;
+        assert!(matches!(
+            SigMfMeta::from_json_str(bad_version),
+            Err(HwError::InvalidSigMf(_))
+        ));
+
+        let bad_dt = r#"{
+            "global": { "core:datatype": "cf64_be", "core:version": "1.0.0", "core:sample_rate": 1000000 },
+            "captures": []
+        }"#;
+        assert!(matches!(
+            SigMfMeta::from_json_str(bad_dt),
+            Err(HwError::InvalidSigMf(_))
+        ));
+
+        let bad_order = r#"{
+            "global": { "core:datatype": "cu8", "core:version": "1.0.0", "core:sample_rate": 2048000 },
+            "captures": [{ "core:sample_start": 100 }, { "core:sample_start": 50 }]
+        }"#;
+        assert!(matches!(
+            SigMfMeta::from_json_str(bad_order),
+            Err(HwError::InvalidSigMf(_))
+        ));
+
+        let with_ext = r#"{
+            "global": {
+                "core:datatype": "ci16_le",
+                "core:version": "1.0.0",
+                "core:sample_rate": 2048000,
+                "cq:station": "EA4JGC"
+            },
+            "captures": [{ "core:sample_start": 0, "core:frequency": 145775000 }]
+        }"#;
+        let parsed = SigMfMeta::from_json_str(with_ext).expect("valid meta with extension");
+        assert_eq!(
+            parsed.global.extensions.get("cq:station"),
+            Some(&Value::String("EA4JGC".to_string()))
+        );
+    }
+}
