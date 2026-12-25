@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#09090b">
+  <title>CQ — Native Rust SDR workstation &amp; daemon (cqradio.app)</title>
+  <meta name="description" content="Home of CQ Studio and CQ Sentinel. A single-binary Rust SDR engine with a thin desktop client. Offline-first, account-free, zero telemetry. Private Alpha.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/" aria-label="CQ Studio home">
+        <img src="/assets/cq-mark.svg" alt="" width="24" height="24">
+        <span class="brand-name">CQ</span>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <span class="brand-sub">cqradio.app</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#architecture">Architecture</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#downloads">Downloads</a>
+        <a href="https://cqradio.dev" rel="noopener">Docs</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <p class="eyebrow">
+          <span class="dot" aria-hidden="true"></span>
+          <span>Private Alpha &middot; AGPL-3.0-or-later &middot; Offline-first</span>
+        </p>
+
+        <h1>Radio engineering,<br>without the duct tape.</h1>
+
+        <p class="lead">
+          <strong>CQ Studio</strong> is a thin desktop workstation powered by
+          <strong>CQ Sentinel</strong> &mdash; a single native Rust binary that runs the DSP,
+          arbitrates real SDR hardware, and serves Thin-Stream frames over localhost or your LAN.
+          No ffmpeg, no Python glue, no accounts, no telemetry.
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#downloads">
+            <span>View release targets</span>
+            <span aria-hidden="true">&darr;</span>
+          </a>
+          <a class="btn btn-ghost" href="https://cqradio.dev" rel="noopener">
+            <span>cqradio.dev docs</span>
+            <span aria-hidden="true">&rarr;</span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/pescrv/cq" rel="noopener" title="Public once v0.1 ships">
+            <span>github.com/pescrv/cq</span>
+            <span class="tag-tiny">private</span>
+          </a>
+        </div>
+
+        <!-- Minimal honest terminal window -->
+        <div class="window" aria-label="CQ Sentinel CLI bootstrap preview">
+          <div class="window-chrome">
+            <div class="window-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="window-title">cq-sentinel &mdash; Phase 0 bootstrap</div>
+            <button type="button" class="copy-btn" data-copy="cq-sentinel doctor --json" aria-label="Copy command">
+              Copy
+            </button>
+          </div>
+          <pre><code><span class="c-prompt">$</span> cq-sentinel doctor --json
+{
+  <span class="c-key">"version"</span>: <span class="c-str">"0.0.1"</span>,
+  <span class="c-key">"os"</span>: <span class="c-str">"linux"</span>,
+  <span class="c-key">"arch"</span>: <span class="c-str">"aarch64"</span>,
+  <span class="c-key">"healthy"</span>: <span class="c-ok">true</span>,
+  <span class="c-key">"checks"</span>: [
+    { <span class="c-key">"id"</span>: <span class="c-str">"linux_udev_rules"</span>,    <span class="c-key">"status"</span>: <span class="c-ok">"pass"</span>, <span class="c-key">"summary"</span>: <span class="c-str">"Found 1 SDR udev rule file(s)"</span> },
+    { <span class="c-key">"id"</span>: <span class="c-str">"linux_dvb_blacklist"</span>, <span class="c-key">"status"</span>: <span class="c-ok">"pass"</span>, <span class="c-key">"summary"</span>: <span class="c-str">"No conflicting DVB module loaded"</span> },
+    { <span class="c-key">"id"</span>: <span class="c-str">"engine_selftest"</span>,     <span class="c-key">"status"</span>: <span class="c-ok">"pass"</span>, <span class="c-key">"summary"</span>: <span class="c-str">"SimDevice+IqRing+DeviceArbiter OK (dropped=0)"</span> }
+  ]
+}</code></pre>
+        </div>
+
+        <!-- Factual spec strip -->
+        <dl class="spec-grid">
+          <div class="spec-item">
+            <dt>Binary target</dt>
+            <dd>~15 MB native</dd>
+            <span class="spec-sub">Planned v0.1 single binary</span>
+          </div>
+          <div class="spec-item">
+            <dt>External daemons</dt>
+            <dd>0 required</dd>
+            <span class="spec-sub">No ffmpeg, Python, or Node</span>
+          </div>
+          <div class="spec-item">
+            <dt>Telemetry</dt>
+            <dd>None</dd>
+            <span class="spec-sub">100% offline &amp; account-free</span>
+          </div>
+          <div class="spec-item">
+            <dt>Wire protocol</dt>
+            <dd>cq-protocol</dd>
+            <span class="spec-sub">MIT OR Apache-2.0</span>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- Family lockups -->
+    <section class="section" id="family">
+      <div class="container">
+        <div class="section-head">
+          <h2>Two parts, one engine</h2>
+          <p>
+            Closing the desktop window never drops a recording, a satellite pass, or an active receiver.
+          </p>
+        </div>
+
+        <div class="pair-grid">
+          <article class="surface">
+            <img class="lockup" src="/assets/cq-sentinel.svg" alt="CQ Sentinel" width="360" height="64">
+            <p>
+              Headless CLI, autonomous <code>watch</code> daemon, Thin-Stream server
+              (<code>serve</code>), and deterministic RX-only MCP server (<code>mcp</code>).
+              Runs next to the antenna on a Raspberry Pi, shack PC, or server.
+            </p>
+            <div class="meta-row">
+              <span>AGPL-3.0-or-later</span>
+              <span>Rust workspace</span>
+            </div>
+          </article>
+
+          <article class="surface">
+            <img class="lockup" src="/assets/cq-studio.svg" alt="CQ Studio" width="360" height="64">
+            <p>
+              Cross-platform Tauri v2 desktop client built as a thin consumer of
+              <code>cq-sentinel serve</code>. Designed for crisp waterfall inspection,
+              multi-VFO tuning, and progressive satellite imagery.
+            </p>
+            <div class="meta-row">
+              <span>AGPL-3.0-or-later</span>
+              <span>Tauri v2 &middot; React 19</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Honest visual placeholder -->
+    <section class="section" id="preview">
+      <div class="container">
+        <div class="section-head">
+          <h2>Field captures</h2>
+          <p>
+            We do not publish synthetic waterfalls as RF screenshots. Real hardware captures and side-by-side reference comparisons land here once Phase 1 soak tests complete.
+          </p>
+        </div>
+
+        <figure class="capture-placeholder" role="group" aria-label="Placeholder for real over-the-air captures">
+          <svg viewBox="0 0 880 220" width="880" height="220" class="diag-svg" aria-hidden="true">
+            <defs>
+              <pattern id="grid" width="44" height="44" patternUnits="userSpaceOnUse">
+                <path d="M 44 0 L 0 0 0 44" fill="none" stroke="#1e222a" stroke-width="1"/>
+              </pattern>
+            </defs>
+            <rect width="880" height="220" fill="#060708"/>
+            <rect width="880" height="220" fill="url(#grid)"/>
+            <!-- Horizontal axis tick frame -->
+            <line x1="44" y1="184" x2="836" y2="184" stroke="#2c313c" stroke-width="1"/>
+            <line x1="44" y1="36" x2="44" y2="184" stroke="#2c313c" stroke-width="1"/>
+            <!-- Subtle schematic noise floor line (clearly diagram, not fake RF data) -->
+            <polyline points="44,160 120,160 190,158 260,160 340,160 440,159 540,160 640,158 740,160 836,160"
+                      fill="none" stroke="#3f4654" stroke-width="1.5" stroke-dasharray="4 4"/>
+            <!-- Center marker -->
+            <line x1="440" y1="36" x2="440" y2="184" stroke="#e89c30" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 3"/>
+            <rect x="275" y="76" width="330" height="62" rx="6" fill="#0d0f13" stroke="#2a2f3a" stroke-width="1"/>
+            <text x="440" y="102" text-anchor="middle" fill="#e4e4e7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">
+              REAL RF CAPTURES PENDING
+            </text>
+            <text x="440" y="122" text-anchor="middle" fill="#a1a1aa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">
+              Capturas reales EA4JGC / IM99UF pendientes de publicación
+            </text>
+          </svg>
+          <figcaption>
+            Schematic placeholder only &mdash; no fabricated waterfall or SNR data. Signed captures from <strong>EA4JGC</strong> (<code>IM99UF</code>) with pinned SigMF fixtures will replace this panel before public launch.
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <h2>Compute where the antenna is</h2>
+          <p>
+            Raw 2.4 MSPS IQ is ~38 Mbps continuous. CQ keeps IQ capture and DSP next to the SDR and streams only compact Thin-Stream frames (80&ndash;300 KB/s) to UI and CLI clients.
+          </p>
+        </div>
+
+        <div class="arch-card">
+          <svg viewBox="0 0 880 230" width="880" height="230" class="arch-svg" role="img" aria-label="CQ daemon and thin client architecture diagram">
+            <rect width="880" height="230" fill="#060708"/>
+            <!-- Top row: Thin clients -->
+            <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">
+              <rect x="30" y="20" width="185" height="44" rx="5" fill="#101216" stroke="#2b303a"/>
+              <text x="122" y="46" text-anchor="middle" fill="#f4f4f5">CLI / TUI</text>
+
+              <rect x="242" y="20" width="185" height="44" rx="5" fill="#101216" stroke="#2b303a"/>
+              <text x="334" y="46" text-anchor="middle" fill="#f4f4f5">MCP (RX-only)</text>
+
+              <rect x="454" y="20" width="185" height="44" rx="5" fill="#101216" stroke="#2b303a"/>
+              <text x="546" y="46" text-anchor="middle" fill="#f4f4f5">watch (SGP4)</text>
+
+              <rect x="666" y="20" width="184" height="44" rx="5" fill="#101216" stroke="#e89c30" stroke-opacity="0.7"/>
+              <text x="758" y="46" text-anchor="middle" fill="#f4f4f5">CQ Studio</text>
+            </g>
+
+            <!-- Connectors to cq-protocol -->
+            <g stroke="#3f4654" stroke-width="1.2">
+              <line x1="122" y1="64" x2="122" y2="86"/>
+              <line x1="334" y1="64" x2="334" y2="86"/>
+              <line x1="546" y1="64" x2="546" y2="86"/>
+              <line x1="758" y1="64" x2="758" y2="86"/>
+              <line x1="122" y1="86" x2="758" y2="86"/>
+              <line x1="440" y1="86" x2="440" y2="104" stroke="#e89c30"/>
+            </g>
+
+            <!-- Protocol bar -->
+            <rect x="210" y="104" width="460" height="36" rx="5" fill="#13161b" stroke="#e89c30" stroke-opacity="0.55"/>
+            <text x="440" y="126" text-anchor="middle" fill="#e89c30" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">
+              cq-protocol &middot; Thin-Stream 80&ndash;300 KB/s (MIT OR Apache-2.0)
+            </text>
+
+            <line x1="440" y1="140" x2="440" y2="158" stroke="#3f4654" stroke-width="1.2"/>
+
+            <!-- Engine bar -->
+            <rect x="30" y="158" width="820" height="52" rx="5" fill="#101216" stroke="#2b303a"/>
+            <text x="440" y="180" text-anchor="middle" fill="#f4f4f5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">
+              cq-sentinel serve  &rarr;  cq-engine (DeviceArbiter: P0&ndash;P4 leases + shared VfoSlice)
+            </text>
+            <text x="440" y="199" text-anchor="middle" fill="#9ca3af" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">
+              cq-dsp (zero-alloc SIMD)   &middot;   cq-hw (SdrBackend + ITU interlock)   &middot;   cq-decoders (clean-room Rust)
+            </text>
+          </svg>
+        </div>
+
+        <div class="note-box">
+          <strong>Honest hardware arbitration:</strong> A single RTL-SDR has one local oscillator (~2 MHz usable span).
+          Consumers inside the same passband share a <code>VfoSlice</code> with zero retuning; conflicting tasks preempt cleanly via
+          <code>HardwareLease</code> priorities (<code>Tx &gt; SatPass &gt; Ui &gt; Mcp &gt; IdleScan</code>).
+        </div>
+      </div>
+    </section>
+
+    <!-- Honest capability matrix -->
+    <section class="section" id="capabilities">
+      <div class="container">
+        <div class="section-head">
+          <h2>Honest capability matrix</h2>
+          <p>
+            No roadmaps dressed up as shipped features. Status reflects what is actually verified in CI or on physical hardware right now.
+          </p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Area</th>
+                <th>Scope</th>
+                <th>Current Status</th>
+                <th>Target</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Engine core</td>
+                <td><code>SimDevice</code>, lock-free <code>IqRing</code>, <code>DeviceArbiter</code>, <code>doctor --json</code></td>
+                <td><span class="badge badge-ok">CI Verified</span></td>
+                <td>Phase 0</td>
+              </tr>
+              <tr>
+                <td>Blog V4 (R828D + HF)</td>
+                <td>Static <code>rtl-sdr-blog</code> + <code>libusb-1.0</code>, 60-min @ 2.4 MSPS soak</td>
+                <td><span class="badge badge-warn">Scaffolding</span></td>
+                <td>v0.1</td>
+              </tr>
+              <tr>
+                <td><code>rtl_tcp</code> / SigMF v1.0.0</td>
+                <td>Pure-Rust network &amp; recording IQ sources/sinks</td>
+                <td><span class="badge badge-warn">In Progress</span></td>
+                <td>v0.1</td>
+              </tr>
+              <tr>
+                <td>Decoders (clean-room)</td>
+                <td>APRS, ADS-B, FT8/FT4, CW, POCSAG, NOAA APT vs reference tools</td>
+                <td><span class="badge badge-muted">Planned</span></td>
+                <td>v0.2</td>
+              </tr>
+              <tr>
+                <td>CQ Studio desktop</td>
+                <td>Tauri v2 + React 19 thin client over <code>cq-protocol</code></td>
+                <td><span class="badge badge-muted">Planned</span></td>
+                <td>v0.3</td>
+              </tr>
+              <tr>
+                <td>Meteor-M2 LRPT</td>
+                <td>Native Rust demodulator (&ge; 95% CADU parity vs SatDump)</td>
+                <td><span class="badge badge-muted">Planned</span></td>
+                <td>v0.4</td>
+              </tr>
+              <tr>
+                <td>TX &amp; MCP safety</td>
+                <td>ITU-region <code>TxSafetyInterlock</code>, 500 ms dead-man switch, RX-only MCP</td>
+                <td><span class="badge badge-ok">Design Locked</span></td>
+                <td>v0.1</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy & zero telemetry -->
+    <section class="section" id="privacy">
+      <div class="container">
+        <div class="section-head">
+          <h2>Privacy &amp; zero telemetry</h2>
+          <p>
+            Software installed on your radio shack stays on your radio shack.
+          </p>
+        </div>
+
+        <div class="three-grid">
+          <div class="surface-compact">
+            <h3>Offline by default</h3>
+            <p>
+              <code>cq-sentinel</code> and CQ Studio require no login, no cloud account, and no internet connection to operate local SDR hardware.
+            </p>
+          </div>
+          <div class="surface-compact">
+            <h3>Zero app telemetry</h3>
+            <p>
+              Neither binary collects usage analytics, crash uploads, IP addresses, or callsigns. Core DSP, decoders, CLI, and MCP stay free forever.
+            </p>
+          </div>
+          <div class="surface-compact">
+            <h3>Cookie-free web metrics</h3>
+            <p>
+              When public, <code>cqradio.app</code> uses only aggregate Cloudflare Web Analytics and per-platform download counters &mdash; zero cookies, zero banners, zero PII.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Downloads / Private Alpha gate -->
+    <section class="section" id="downloads">
+      <div class="container">
+        <div class="section-head">
+          <h2>Downloads &amp; release targets</h2>
+          <p>
+            No unsigned binaries are shipped here. During Private Alpha, installers are prepared for the targets below and will go live once code-signing and HIL soak gates pass.
+          </p>
+        </div>
+
+        <div class="dl-grid" role="list">
+          <div class="dl-row" role="listitem">
+            <div>
+              <strong>Linux x86_64</strong>
+              <span class="dl-meta"><code>cq-sentinel</code> &middot; AppImage / <code>.deb</code> / <code>.rpm</code></span>
+            </div>
+            <span class="badge badge-muted">Private Alpha</span>
+          </div>
+          <div class="dl-row" role="listitem">
+            <div>
+              <strong>Linux ARM64</strong>
+              <span class="dl-meta">Raspberry Pi 4/5 &amp; ARM servers</span>
+            </div>
+            <span class="badge badge-muted">Private Alpha</span>
+          </div>
+          <div class="dl-row" role="listitem">
+            <div>
+              <strong>macOS Apple Silicon</strong>
+              <span class="dl-meta"><code>aarch64-apple-darwin</code> &middot; Developer ID</span>
+            </div>
+            <span class="badge badge-muted">Private Alpha</span>
+          </div>
+          <div class="dl-row" role="listitem">
+            <div>
+              <strong>macOS Intel</strong>
+              <span class="dl-meta"><code>x86_64-apple-darwin</code></span>
+            </div>
+            <span class="badge badge-muted">Private Alpha</span>
+          </div>
+          <div class="dl-row" role="listitem">
+            <div>
+              <strong>Windows x86_64</strong>
+              <span class="dl-meta">WinUSB / Zadig guide &middot; SignPath OSS</span>
+            </div>
+            <span class="badge badge-muted">Private Alpha</span>
+          </div>
+        </div>
+
+        <div class="stats-strip" id="dl-stats" aria-live="polite">
+          <span class="stats-label">Release downloads (privacy-safe aggregate):</span>
+          <span class="stats-value" id="dl-stats-value">Private Alpha &mdash; no public release yet</span>
+        </div>
+
+        <div class="waitlist-note">
+          <strong>Closed Ham Beta (planned):</strong> 10&ndash;20 amateur operators testing Blog V4, Airspy, HackRF, and Pluto setups across Linux/RPi/macOS/Windows. Updates will be posted on <a href="https://cqradio.dev" rel="noopener">cqradio.dev</a> when public tags open.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <img src="/assets/cq-mark.svg" alt="" width="18" height="18">
+        <span><strong>CQ</strong> &middot; <code>cqradio.app</code> &middot; 73 de <strong>EA4JGC</strong></span>
+      </div>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://cqradio.dev" rel="noopener">cqradio.dev (docs)</a>
+        <a href="https://github.com/pescrv/cq" rel="noopener">GitHub</a>
+        <a href="https://github.com/pescrv/cq/blob/main/LICENSE" rel="noopener">AGPL-3.0-or-later</a>
+        <a href="https://github.com/pescrv/cq/blob/main/TRADEMARK.md" rel="noopener">Trademark</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="/app.js" defer></script>
+  <!--
+    Cloudflare Web Analytics (cookieless, no banner, no PII).
+    Uncomment and paste your real site token from the Cloudflare Dashboard after enabling Web Analytics:
+    <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "REPLACE_WITH_CF_WEB_ANALYTICS_TOKEN"}'></script>
+  -->
+</body>
+</html>
