@@ -4,12 +4,14 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Wave 7 Status (Current — `172` Workspace Tests Passing)
-- **Local CI (`B-06`)**: `172` workspace tests passing without hardware (`cq-decoders` 37, `cq-dsp` 27, `cq-engine` 34, `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 21; including `hot_path_dsp_performs_zero_heap_allocations` and all 16 `rf_verification` tests; `SimDevice` + synthetic RF verification).
-- **Wave 7 Hardening & E2E Tests**:
+### Wave 8 Status (Current — `187` Workspace Tests Passing)
+- **Local CI (`B-06`)**: `187` workspace tests passing without hardware (`cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 27 [26 unit + 1 `zero_alloc`], `cq-engine` 34, `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 30 [13 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 11 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification).
+- **Wave 8 Hardening & Edge-Case Tests**:
+  - **W8-1 (`47348ef`)**: `cq-decoders` experimental oracle and edge-case tests (`rf_verification` expanded to 22 tests), plus LoRa chunked streaming and Meteor-M2 LRPT non-finite IQ handling fixes.
+  - **W8-2 (`672a960`)**: `cq-sentinel` MCP JSON-RPC `-32600` (invalid request) and async job cancel-race fixes, plus CLI error and Thin-Stream edge-case tests (`cq-sentinel` expanded to 30 tests).
+- **Prior Wave 7 Highlights**:
   - **W7-1 (`d217e3b`)**: `cq-engine` SigMF replay, watch preemption, and TX interlock edge-case tests (`crates/cq-engine/tests/sigmf_watch_tx_e2e.rs`, 34 `cq-engine` tests).
   - **W7-2 (`5651186`)**: `cq-dsp` & `cq-hw` edge-case and arbiter/framing invariant hardening (27 `cq-dsp` tests, 27 `cq-hw` tests).
-  - **W7-3 (`be79419`)**: Wave 6 doc sync (superseded by Wave 7).
 - **Decoders**: Wave 1 synthetic oracle suite (ADS-B, APRS, AIS, ACARS, CW, POCSAG, FT8/FT4, NOAA APT) plus Wave 2 **Meteor-M2 LRPT** pipeline landed on `main`. Clean-room decoders **`dmr`**, **`lora`**, and **`vor`** (added in Wave 5; edge-case hardened in Wave 6 with invalid-sync/corrupted-burst/CRC rejection, bounded finite SNR, noise/silence/non-finite input stability, and fixed-seed repeatability tests) remain **Experimental** (synthetic RF tests only; pending real RF capture / HIL validation under `B-03`).
 - **Protocol & Sentinel**: Wave 6 aligned `cq-protocol` RPC documentation (`41` typed methods) and `ThinStreamConfig::is_within_budget` upper-bound semantics (`<= 300 KB/s`), and wired per-second Thin-Stream wire budget tracking (`refresh_thin_stream_window` / `encode_frame_with_budget`) into `cq-sentinel serve`.
 - **Engine & CLI**: Multi-SDR integration tests and `cq-sentinel bench` CLI wiring landed on `main`.

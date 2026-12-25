@@ -1,6 +1,6 @@
 # CQ Studio Bridge Protocol Vectors (`cq-sentinel serve` & `cq-protocol`)
 
-> Deterministic wire-format reference generated directly from `origin/main` (`4d3be40`):
+> Deterministic wire-format reference generated directly from `origin/main` (`45c0a1f`, Wave 8):
 > [`crates/cq-protocol/src/frames.rs`](../../crates/cq-protocol/src/frames.rs),
 > [`crates/cq-protocol/src/thin_stream.rs`](../../crates/cq-protocol/src/thin_stream.rs),
 > [`crates/cq-protocol/src/rpc.rs`](../../crates/cq-protocol/src/rpc.rs),
@@ -183,7 +183,7 @@ Bounds: `THIN_STREAM_MIN_BYTES_PER_SEC = 81920` (80 KiB/s), `DEFAULT = 153600` (
 
 ---
 
-## 4. `BridgeRpcCall` JSON-RPC Examples & Wave 3 Dispatch Matrix
+## 4. `BridgeRpcCall` JSON-RPC Examples & Wave 8 Dispatch Matrix
 
 Envelope types (`crates/cq-protocol/src/rpc.rs`):
 - **Request:** `{ "id": <u64>, "method": "<name>", "params"?: { ... } }` (omit `params` for unit variants).
@@ -313,7 +313,7 @@ Envelope types (`crates/cq-protocol/src/rpc.rs`):
 {"id": 99, "ok": false, "error": "unknown or invalid RPC method"}
 ```
 
-### 4.2 Wave 3 `serve.rs` Dispatch Coverage (41 `BridgeRpcCall` Variants)
+### 4.2 Wave 8 `serve.rs` Dispatch Coverage (41 `BridgeRpcCall` Variants)
 
 | Status in `serve.rs` | Methods |
 | :--- | :--- |
