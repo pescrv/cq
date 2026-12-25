@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "cq-studio"
+version = "0.0.1"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "CQ Studio desktop shell (Tauri v2 host for cq-sentinel serve)"
+repository = "https://github.com/pescrv/cq"
+
+[lib]
+name = "cq_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
