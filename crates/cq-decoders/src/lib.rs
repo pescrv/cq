@@ -1,4 +1,26 @@
-//! Declarative decoder registry and traits for streaming and UTC-windowed protocols.
+//! Declarative decoder registry, traits, and clean-room protocol decoders for CQ.
+//!
+//! Status notes (zero-hype verification tracking):
+//! - **Synthetic golden fixture verified (`DecoderStatus::Experimental`)**:
+//!   `adsb`, `ais`, `aprs`, `acars`, `cw`, `pocsag`, `ft8`, `ft4`, `noaa-apt`.
+//!   These are verified against deterministic synthesized RF oracle fixtures in
+//!   `tests/rf_verification.rs`. Real external captures (WA8LMF TNC Test CD, WSJT-X `jt9`
+//!   files, `readsb` IQ recordings, `SatDump` passes, and HIL soak tests) are **pending**;
+//!   decoders remain `Experimental` until external reference parity is run.
+//! - **Planned (`DecoderStatus::Planned`)**:
+//!   `dmr`, `lora`, `vor`, `meteor-lrpt`.
+
+pub mod acars;
+pub mod adsb;
+pub mod ais;
+pub mod aprs;
+pub mod cw;
+pub mod fft;
+pub mod ft4;
+pub mod ft8;
+pub mod ft8_common;
+pub mod noaa_apt;
+pub mod pocsag;
 
 use cq_protocol::ItuRegion;
 use serde::{Deserialize, Serialize};
@@ -51,7 +73,7 @@ pub struct DecodedEvent {
     pub payload: serde_json::Value,
 }
 
-/// Trait implemented by continuous streaming decoders (ADS-B, APRS, AIS, CW, DMR, etc.).
+/// Trait implemented by continuous streaming decoders (ADS-B, APRS, AIS, CW, POCSAG, NOAA APT, etc.).
 pub trait StreamingDecoder: Send {
     fn spec(&self) -> &DecoderSpec;
     fn push_audio_or_iq(&mut self, samples: &[f32], sample_rate_hz: u32) -> Vec<DecodedEvent>;
@@ -77,7 +99,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 1_090_000_000,
         default_freq_r2_hz: 1_090_000_000,
         bandwidth_hz: 2_000_000,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "ais",
@@ -86,7 +108,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 161_975_000,
         default_freq_r2_hz: 161_975_000,
         bandwidth_hz: 25_000,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "aprs",
@@ -95,7 +117,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 144_800_000,
         default_freq_r2_hz: 144_390_000,
         bandwidth_hz: 12_500,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "acars",
@@ -104,7 +126,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 131_725_000,
         default_freq_r2_hz: 131_550_000,
         bandwidth_hz: 12_500,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "cw",
@@ -113,7 +135,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 7_020_000,
         default_freq_r2_hz: 7_020_000,
         bandwidth_hz: 2_400,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "dmr",
@@ -131,7 +153,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 7_074_000,
         default_freq_r2_hz: 7_074_000,
         bandwidth_hz: 3_000,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "ft4",
@@ -140,7 +162,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 7_047_500,
         default_freq_r2_hz: 7_047_500,
         bandwidth_hz: 3_000,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "lora",
@@ -158,7 +180,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 169_650_000,
         default_freq_r2_hz: 152_480_000,
         bandwidth_hz: 12_500,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "vor",
@@ -176,7 +198,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
         default_freq_r1_hz: 137_620_000,
         default_freq_r2_hz: 137_620_000,
         bandwidth_hz: 40_000,
-        status: DecoderStatus::Planned,
+        status: DecoderStatus::Experimental,
     },
     DecoderSpec {
         id: "meteor-lrpt",
@@ -189,7 +211,7 @@ const CANONICAL_DECODERS: &[DecoderSpec] = &[
     },
 ];
 
-/// Read-only registry of all canonical CQ clean-room decoder specifications.
+/// Read-only registry and factory for all canonical CQ clean-room decoder specifications.
 #[derive(Debug, Default)]
 pub struct DecoderRegistry;
 
@@ -200,6 +222,31 @@ impl DecoderRegistry {
 
     pub fn get(&self, id: &str) -> Option<&'static DecoderSpec> {
         CANONICAL_DECODERS.iter().find(|d| d.id == id)
+    }
+
+    /// Instantiates a streaming decoder implementation if available for `id`.
+    pub fn create_streaming(&self, id: &str) -> Option<Box<dyn StreamingDecoder>> {
+        let spec = self.get(id)?.clone();
+        match id {
+            "adsb" => Some(Box::new(adsb::AdsbDecoder::new(spec))),
+            "ais" => Some(Box::new(ais::AisDecoder::new(spec))),
+            "aprs" => Some(Box::new(aprs::AprsDecoder::new(spec))),
+            "acars" => Some(Box::new(acars::AcarsDecoder::new(spec))),
+            "cw" => Some(Box::new(cw::CwDecoder::new(spec))),
+            "pocsag" => Some(Box::new(pocsag::PocsagDecoder::new(spec))),
+            "noaa-apt" => Some(Box::new(noaa_apt::NoaaAptDecoder::new(spec))),
+            _ => None,
+        }
+    }
+
+    /// Instantiates a UTC-windowed decoder implementation if available for `id`.
+    pub fn create_utc_windowed(&self, id: &str) -> Option<Box<dyn UtcWindowedDecoder>> {
+        let spec = self.get(id)?.clone();
+        match id {
+            "ft8" => Some(Box::new(ft8::Ft8Decoder::new(spec))),
+            "ft4" => Some(Box::new(ft4::Ft4Decoder::new(spec))),
+            _ => None,
+        }
     }
 }
 
@@ -214,16 +261,38 @@ mod tests {
 
         let adsb = reg.get("adsb").expect("adsb");
         assert_eq!(adsb.default_freq_hz(ItuRegion::ItuR1Es), 1_090_000_000);
+        assert_eq!(adsb.status, DecoderStatus::Experimental);
 
         let aprs = reg.get("aprs").expect("aprs");
         assert_eq!(aprs.default_freq_hz(ItuRegion::ItuR1Es), 144_800_000);
         assert_eq!(aprs.default_freq_hz(ItuRegion::ItuR2Us), 144_390_000);
+        assert_eq!(aprs.status, DecoderStatus::Experimental);
 
         let ft8 = reg.get("ft8").expect("ft8");
         assert_eq!(ft8.default_freq_hz(ItuRegion::ItuR1Es), 7_074_000);
         assert_eq!(ft8.kind, DecoderKind::UtcWindowed);
+        assert_eq!(ft8.status, DecoderStatus::Experimental);
 
         let meteor = reg.get("meteor-lrpt").expect("meteor-lrpt");
         assert_eq!(meteor.default_freq_hz(ItuRegion::ItuR1Es), 137_900_000);
+        assert_eq!(meteor.status, DecoderStatus::Planned);
+    }
+
+    #[test]
+    fn registry_factories_construct_all_implemented_decoders() {
+        let reg = DecoderRegistry;
+        for id in ["adsb", "ais", "aprs", "acars", "cw", "pocsag", "noaa-apt"] {
+            let dec = reg.create_streaming(id).expect("streaming factory");
+            assert_eq!(dec.spec().id, id);
+        }
+        for id in ["ft8", "ft4"] {
+            let dec = reg.create_utc_windowed(id).expect("utc windowed factory");
+            assert_eq!(dec.spec().id, id);
+        }
+        for id in ["dmr", "lora", "vor", "meteor-lrpt"] {
+            assert!(reg.create_streaming(id).is_none());
+            assert!(reg.create_utc_windowed(id).is_none());
+            assert_eq!(reg.get(id).expect("spec").status, DecoderStatus::Planned);
+        }
     }
 }
