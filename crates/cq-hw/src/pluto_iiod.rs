@@ -638,9 +638,13 @@ impl PlutoIiodClient {
             )));
         }
         let mut buf = vec![0u8; len];
-        self.reader
-            .read_exact(&mut buf)
-            .map_err(|err| HwError::Io(format!("iiod READ payload error: {err}")))?;
+        self.reader.read_exact(&mut buf).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::UnexpectedEof {
+                HwError::EndOfStream
+            } else {
+                HwError::Io(format!("iiod READ payload error: {err}"))
+            }
+        })?;
         let text = String::from_utf8_lossy(&buf);
         Ok(text.trim_end_matches(['\0', '\r', '\n']).to_string())
     }
@@ -980,5 +984,134 @@ mod tests {
         assert!(!still_open);
         assert!(closed);
         assert!(fir_written);
+    }
+
+    #[test]
+    fn handles_framing_errors_oversized_lengths_and_validation() {
+        // Out-of-range AD9361 12-bit samples clamp cleanly to [-1, 1].
+        let sat_hi = ad9361_ci16_le_to_complex([0xFF, 0x7F, 0x00, 0x80]); // i16::MAX, i16::MIN
+        assert_eq!(sat_hi.re, 1.0);
+        assert_eq!(sat_hi.im, -1.0);
+
+        // Gain mode parser rejects unknown strings.
+        assert!(matches!(
+            PlutoGainMode::parse("invalid_mode"),
+            Err(HwError::Protocol(_))
+        ));
+
+        // FIR profile validation rejects invalid decimation, interpolation, and tap counts.
+        let bad_decim = Ad9361FirProfile {
+            rx_decimation: 3,
+            ..PLUTO_FIR_DECIM2
+        };
+        assert!(matches!(bad_decim.validate(), Err(HwError::Protocol(_))));
+        let bad_taps = Ad9361FirProfile {
+            rx_taps: &[1, 2, 3],
+            ..PLUTO_FIR_DECIM2
+        };
+        assert!(matches!(bad_taps.validate(), Err(HwError::Protocol(_))));
+
+        // Exercise oversized READ/READBUF, errno, bad status, bad hex mask, zero-len EOF, and unaligned READBUF.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+
+            // 1. Oversized READ length
+            reader.read_line(&mut line).expect("read1");
+            reader
+                .get_mut()
+                .write_all(format!("{}\n", MAX_IIOD_ATTR_BYTES + 1).as_bytes())
+                .expect("reply1");
+
+            // 2. Malformed status line
+            line.clear();
+            reader.read_line(&mut line).expect("read2");
+            reader
+                .get_mut()
+                .write_all(b"NOT_A_NUMBER\n")
+                .expect("reply2");
+
+            // 3. OPEN succeeds
+            line.clear();
+            reader.read_line(&mut line).expect("open");
+            reader.get_mut().write_all(b"0\n").expect("open ok");
+
+            // 4. Oversized READBUF length
+            line.clear();
+            reader.read_line(&mut line).expect("rb1");
+            reader
+                .get_mut()
+                .write_all(format!("{}\n", MAX_IIOD_READBUF_BYTES + 1).as_bytes())
+                .expect("rb1 reply");
+
+            // 5. READBUF returning 0 -> EndOfStream
+            line.clear();
+            reader.read_line(&mut line).expect("rb2");
+            reader.get_mut().write_all(b"0\n").expect("rb2 reply");
+
+            // 6. READBUF returning negative errno -> DeviceError
+            line.clear();
+            reader.read_line(&mut line).expect("rb3");
+            reader.get_mut().write_all(b"-110\n").expect("rb3 reply");
+
+            // 7. READBUF returning invalid hex mask -> Protocol
+            line.clear();
+            reader.read_line(&mut line).expect("rb4");
+            reader
+                .get_mut()
+                .write_all(b"4\nZZZZZZZZ\n")
+                .expect("rb4 reply");
+
+            // 8. READBUF returning unaligned byte count (6 bytes = 1 complete complex sample)
+            line.clear();
+            reader.read_line(&mut line).expect("rb5");
+            reader
+                .get_mut()
+                .write_all(b"6\n00000003\n\x00\x04\x00\xfc\xaa\xbb")
+                .expect("rb5 reply");
+
+            // 9. Truncated READ payload -> EndOfStream
+            line.clear();
+            reader.read_line(&mut line).expect("read3");
+            reader.get_mut().write_all(b"16\nabcd").expect("reply3");
+        });
+
+        let mut client = PlutoIiodClient::connect(addr).expect("connect");
+        assert!(matches!(
+            client.read_device_attr(PLUTO_PHY_DEVICE, "big"),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.read_device_attr(PLUTO_PHY_DEVICE, "bad"),
+            Err(HwError::Protocol(_))
+        ));
+        client.open_rx_buffer(4).expect("open");
+        assert!(matches!(client.read_block(2), Err(HwError::Protocol(_))));
+        assert_eq!(client.read_block(2).err(), Some(HwError::EndOfStream));
+        assert!(matches!(client.read_block(2), Err(HwError::DeviceError(_))));
+        assert!(matches!(client.read_block(2), Err(HwError::Protocol(_))));
+        let unaligned = client.read_block(2).expect("unaligned read");
+        assert_eq!(unaligned.samples.len(), 1);
+        assert!((unaligned.samples[0].re - 0.5).abs() < 1.0e-5);
+        assert!((unaligned.samples[0].im + 0.5).abs() < 1.0e-5);
+
+        assert_eq!(
+            client.set_sample_rate(0).err(),
+            Some(HwError::InvalidSampleRate(0))
+        );
+        assert_eq!(
+            client.set_rf_bandwidth(0).err(),
+            Some(HwError::InvalidSampleRate(0))
+        );
+
+        assert_eq!(
+            client.read_device_attr(PLUTO_PHY_DEVICE, "trunc").err(),
+            Some(HwError::EndOfStream)
+        );
+        drop(client);
+        server.join().expect("server join");
     }
 }

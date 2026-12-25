@@ -464,4 +464,83 @@ mod tests {
         assert_eq!(received[2], RtlTcpCommand::SetGainMode(true).encode());
         assert_eq!(received[3], RtlTcpCommand::SetGain(421).encode());
     }
+
+    #[test]
+    fn rejects_truncated_handshake_bad_magic_and_out_of_range_params() {
+        // Negative ppm and negative IF gain encode as two's complement big-endian.
+        assert_eq!(
+            RtlTcpCommand::SetFreqCorrection(-5).encode(),
+            [0x05, 0xFF, 0xFF, 0xFF, 0xFB]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetIfGain {
+                stage: 2,
+                gain_tenth_db: -10
+            }
+            .encode(),
+            [0x06, 0x00, 0x02, 0xFF, 0xF6]
+        );
+
+        // Truncated handshake (< 12 bytes).
+        let short_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let short_addr = short_listener.local_addr().expect("addr");
+        let short_srv = thread::spawn(move || {
+            let (mut sock, _) = short_listener.accept().expect("accept");
+            sock.write_all(b"RTL0\x00\x00").expect("short hdr");
+        });
+        assert!(matches!(
+            RtlTcpSource::connect(short_addr),
+            Err(HwError::Protocol(_))
+        ));
+        short_srv.join().expect("join");
+
+        // Bad magic header.
+        let bad_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let bad_addr = bad_listener.local_addr().expect("addr");
+        let bad_srv = thread::spawn(move || {
+            let (mut sock, _) = bad_listener.accept().expect("accept");
+            sock.write_all(b"BAD!\x00\x00\x00\x05\x00\x00\x00\x1d")
+                .expect("bad hdr");
+        });
+        assert!(matches!(
+            RtlTcpSource::connect(bad_addr),
+            Err(HwError::Protocol(_))
+        ));
+        bad_srv.join().expect("join");
+
+        // Valid handshake followed by parameter errors, auto-gain, zero-len read, and truncated IQ EOF.
+        let eof_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let eof_addr = eof_listener.local_addr().expect("addr");
+        let eof_srv = thread::spawn(move || {
+            let (mut sock, _) = eof_listener.accept().expect("accept");
+            let hdr = RtlTcpDongleInfo {
+                tuner_type: RtlTcpTunerType::R820T,
+                gain_count: 10,
+            };
+            sock.write_all(&hdr.encode()).expect("hdr");
+            // Only 1 sample (2 bytes) before closing, while client asks for 4 samples.
+            sock.write_all(&[128, 128]).expect("partial iq");
+            let mut cmd = [0u8; 5];
+            sock.read_exact(&mut cmd).expect("read auto gain cmd");
+            cmd
+        });
+
+        let mut client = RtlTcpSource::connect(eof_addr).expect("connect");
+        assert_eq!(client.info().min_freq_hz, 24_000_000);
+        assert!(matches!(
+            client.tune(u64::from(u32::MAX) + 1),
+            Err(HwError::Protocol(_))
+        ));
+        assert_eq!(
+            client.set_sample_rate(0).err(),
+            Some(HwError::InvalidSampleRate(0))
+        );
+        client.set_gain(None).expect("auto gain");
+        let empty = client.read_block(0).expect("zero-len read");
+        assert_eq!(empty.samples.len(), 0);
+        assert_eq!(client.read_block(4).err(), Some(HwError::EndOfStream));
+
+        let auto_cmd = eof_srv.join().expect("join");
+        assert_eq!(auto_cmd, RtlTcpCommand::SetGainMode(false).encode());
+    }
 }
