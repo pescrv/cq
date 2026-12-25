@@ -83,6 +83,9 @@ pub const MSG_TYPE_PONG: u32 = 400;
 /// Upper bound on server message payload bytes to guard against malformed headers.
 const MAX_SPYSERVER_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+/// Upper bound on samples requested in a single `read_block` call.
+const MAX_SPYSERVER_BLOCK_SAMPLES: usize = 16 * 1024 * 1024;
+
 /// Maximum number of handshake non-`DEVICE_INFO` frames skipped before giving up.
 const MAX_HANDSHAKE_FRAMES: usize = 16;
 
@@ -591,12 +594,24 @@ impl SdrBackend for SpyServerSource {
     fn set_gain(&mut self, gain_db: Option<f32>) -> Result<(), HwError> {
         let index = match gain_db {
             None => 0,
-            Some(db) => (db.round().max(0.0) as u32).min(self.server_info.maximum_gain_index),
+            Some(db) => {
+                if !db.is_finite() {
+                    return Err(HwError::Protocol(format!(
+                        "SpyServer gain must be finite, got {db}"
+                    )));
+                }
+                (db.round().max(0.0) as u32).min(self.server_info.maximum_gain_index)
+            }
         };
         self.set_setting(SETTING_GAIN, index)
     }
 
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
+        if num_samples > MAX_SPYSERVER_BLOCK_SAMPLES {
+            return Err(HwError::Protocol(format!(
+                "SpyServer read_block size {num_samples} exceeds limit {MAX_SPYSERVER_BLOCK_SAMPLES}"
+            )));
+        }
         if !self.streaming_enabled {
             self.set_streaming_enabled(true)?;
         }
@@ -647,7 +662,16 @@ fn read_msg_header(stream: &mut TcpStream) -> Result<SpyServerMessageHeader, HwE
             HwError::Io(format!("failed to read SpyServer message header: {err}"))
         }
     })?;
-    Ok(SpyServerMessageHeader::parse(hdr))
+    let parsed = SpyServerMessageHeader::parse(hdr);
+    let expected_major = SPYSERVER_PROTOCOL_VERSION >> 24;
+    let actual_major = parsed.protocol_id >> 24;
+    if actual_major != expected_major {
+        return Err(HwError::Protocol(format!(
+            "invalid SpyServer protocol version 0x{:08x} (expected major {expected_major})",
+            parsed.protocol_id
+        )));
+    }
+    Ok(parsed)
 }
 
 fn read_msg_body(stream: &mut TcpStream, body_size: u32, buf: &mut Vec<u8>) -> Result<(), HwError> {
@@ -971,5 +995,119 @@ mod tests {
             Some(HwError::InvalidSampleRate(0))
         );
         mal_srv.join().expect("join");
+    }
+
+    #[test]
+    fn rejects_invalid_protocol_version_truncated_headers_and_bad_requests() {
+        // Command framing helpers.
+        let hello = encode_hello("test-cli");
+        assert_eq!(read_u32_le(&hello, 0), CMD_HELLO);
+        assert_eq!(read_u32_le(&hello, 4) as usize, 4 + "test-cli".len());
+        assert_eq!(read_u32_le(&hello, 8), SPYSERVER_PROTOCOL_VERSION);
+        assert_eq!(&hello[12..], b"test-cli");
+
+        let get_pkt = encode_get_setting(SETTING_GAIN);
+        assert_eq!(read_u32_le(&get_pkt, 0), CMD_GET_SETTING);
+        assert_eq!(read_u32_le(&get_pkt, 4), 4);
+        assert_eq!(read_u32_le(&get_pkt, 8), SETTING_GAIN);
+
+        let set_pkt = encode_set_setting(SETTING_IQ_FREQUENCY, 145_775_000);
+        assert_eq!(read_u32_le(&set_pkt, 0), CMD_SET_SETTING);
+        assert_eq!(read_u32_le(&set_pkt, 4), 8);
+        assert_eq!(read_u32_le(&set_pkt, 8), SETTING_IQ_FREQUENCY);
+        assert_eq!(read_u32_le(&set_pkt, 12), 145_775_000);
+
+        assert_eq!(
+            SpyServerDeviceType::from_u32(77),
+            SpyServerDeviceType::Other(77)
+        );
+        assert_eq!(SpyServerDeviceType::Other(77).as_u32(), 77);
+
+        // Wrong protocol major version must fail before allocating/reading body_size.
+        let bad_ver_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let bad_ver_addr = bad_ver_listener.local_addr().expect("addr");
+        let bad_ver_srv = thread::spawn(move || {
+            let (mut sock, _) = bad_ver_listener.accept().expect("accept");
+            let _ = read_cmd(&mut sock);
+            let hdr = SpyServerMessageHeader {
+                protocol_id: 0xDEAD_BEEF,
+                message_type: MSG_TYPE_DEVICE_INFO,
+                stream_type: 0,
+                sequence_number: 0,
+                body_size: u32::MAX,
+            };
+            sock.write_all(&hdr.encode()).expect("write hdr");
+        });
+        assert!(matches!(
+            SpyServerSource::connect(bad_ver_addr),
+            Err(HwError::Protocol(_))
+        ));
+        bad_ver_srv.join().expect("join");
+
+        // Truncated 20-byte message header returns EndOfStream.
+        let trunc_hdr_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let trunc_hdr_addr = trunc_hdr_listener.local_addr().expect("addr");
+        let trunc_hdr_srv = thread::spawn(move || {
+            let (mut sock, _) = trunc_hdr_listener.accept().expect("accept");
+            let _ = read_cmd(&mut sock);
+            sock.write_all(&[0u8; 10]).expect("write short hdr");
+        });
+        assert_eq!(
+            SpyServerSource::connect(trunc_hdr_addr).err(),
+            Some(HwError::EndOfStream)
+        );
+        trunc_hdr_srv.join().expect("join");
+
+        // Empty 0-byte header EOF returns EndOfStream.
+        let eof_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let eof_addr = eof_listener.local_addr().expect("addr");
+        let eof_srv = thread::spawn(move || {
+            let (mut sock, _) = eof_listener.accept().expect("accept");
+            let _ = read_cmd(&mut sock);
+        });
+        assert_eq!(
+            SpyServerSource::connect(eof_addr).err(),
+            Some(HwError::EndOfStream)
+        );
+        eof_srv.join().expect("join");
+
+        // Non-finite gain and oversized read_block are rejected cleanly.
+        let ok_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let ok_addr = ok_listener.local_addr().expect("addr");
+        let ok_srv = thread::spawn(move || {
+            let (mut sock, _) = ok_listener.accept().expect("accept");
+            let _ = read_cmd(&mut sock);
+            let dev = SpyServerDeviceInfo {
+                device_type: SpyServerDeviceType::AirspyHf,
+                device_serial: 42,
+                maximum_sample_rate: 768_000,
+                maximum_bandwidth: 600_000,
+                decimation_stage_count: 3,
+                gain_stage_count: 1,
+                maximum_gain_index: 8,
+                minimum_frequency: 9_000,
+                maximum_frequency: 31_000_000,
+                resolution: 18,
+                minimum_iq_decimation: 0,
+                forced_iq_format: STREAM_FORMAT_INT16,
+            };
+            write_frame(&mut sock, MSG_TYPE_DEVICE_INFO, 0, 0, &dev.encode());
+            let _ = read_cmd(&mut sock);
+            let _ = read_cmd(&mut sock);
+        });
+        let mut client = SpyServerSource::connect(ok_addr).expect("connect");
+        assert!(matches!(
+            client.set_gain(Some(f32::NAN)),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.set_gain(Some(f32::NEG_INFINITY)),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.read_block(MAX_SPYSERVER_BLOCK_SAMPLES + 1),
+            Err(HwError::Protocol(_))
+        ));
+        ok_srv.join().expect("join");
     }
 }
