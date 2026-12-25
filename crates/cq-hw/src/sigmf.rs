@@ -17,6 +17,9 @@ use crate::{HwError, SdrBackend};
 /// Current `SigMF` specification version emitted by [`SigMfSink`].
 pub const SIGMF_VERSION: &str = "1.0.0";
 
+/// Maximum byte size accepted in a single `SigMfSource::read_block` request.
+const MAX_SIGMF_BLOCK_BYTES: usize = 64 * 1024 * 1024;
+
 /// Supported `SigMF` complex IQ sample datatypes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SigMfDataType {
@@ -75,7 +78,13 @@ pub fn cu8_to_complex(i: u8, q: u8) -> Complex32 {
 /// Convert a normalized `Complex32` sample into unsigned 8-bit `(I, Q)`.
 #[inline]
 pub fn complex_to_cu8(s: Complex32) -> [u8; 2] {
-    let to_u8 = |v: f32| (v.clamp(-1.0, 1.0) * 127.5 + 127.5).round() as u8;
+    let to_u8 = |v: f32| {
+        if v.is_nan() {
+            128
+        } else {
+            (v.clamp(-1.0, 1.0) * 127.5 + 127.5).round() as u8
+        }
+    };
     [to_u8(s.re), to_u8(s.im)]
 }
 
@@ -91,9 +100,13 @@ pub fn ci16_le_to_complex(bytes: [u8; 4]) -> Complex32 {
 #[inline]
 pub fn complex_to_ci16_le(s: Complex32) -> [u8; 4] {
     let to_i16 = |v: f32| {
-        (v.clamp(-1.0, 1.0) * 32_768.0)
-            .round()
-            .clamp(-32_768.0, 32_767.0) as i16
+        if v.is_nan() {
+            0
+        } else {
+            (v.clamp(-1.0, 1.0) * 32_768.0)
+                .round()
+                .clamp(-32_768.0, 32_767.0) as i16
+        }
     };
     let i = to_i16(s.re).to_le_bytes();
     let q = to_i16(s.im).to_le_bytes();
@@ -227,7 +240,8 @@ impl SigMfMeta {
             let core = p.split(['-', '+']).next().unwrap_or("");
             core.parse::<u32>().is_ok()
         });
-        if !major_ok || !minor_ok || !patch_ok {
+        let no_extra = parts.next().is_none();
+        if !major_ok || !minor_ok || !patch_ok || !no_extra {
             return Err(HwError::InvalidSigMf(format!(
                 "unsupported core:version '{version}' (expected SigMF 1.x)"
             )));
@@ -270,8 +284,22 @@ impl SigMfMeta {
         }
 
         for (idx, ann) in self.annotations.iter().enumerate() {
+            if let Some(lo) = ann.freq_lower_edge {
+                if !lo.is_finite() {
+                    return Err(HwError::InvalidSigMf(format!(
+                        "annotations[{idx}].core:freq_lower_edge must be finite, got {lo}"
+                    )));
+                }
+            }
+            if let Some(hi) = ann.freq_upper_edge {
+                if !hi.is_finite() {
+                    return Err(HwError::InvalidSigMf(format!(
+                        "annotations[{idx}].core:freq_upper_edge must be finite, got {hi}"
+                    )));
+                }
+            }
             if let (Some(lo), Some(hi)) = (ann.freq_lower_edge, ann.freq_upper_edge) {
-                if !lo.is_finite() || !hi.is_finite() || lo > hi {
+                if lo > hi {
                     return Err(HwError::InvalidSigMf(format!(
                         "annotations[{idx}] has invalid frequency bounds ({lo}..={hi})"
                     )));
@@ -341,14 +369,19 @@ impl SigMfSource {
             )));
         }
 
-        let sample_rate_hz = meta
-            .global
-            .sample_rate
-            .map(|r| r.round() as u32)
-            .filter(|&r| r > 0)
-            .ok_or_else(|| {
-                HwError::InvalidSigMf("missing or invalid core:sample_rate".to_string())
-            })?;
+        let sample_rate_raw = meta.global.sample_rate.ok_or_else(|| {
+            HwError::InvalidSigMf("missing or invalid core:sample_rate".to_string())
+        })?;
+        let sample_rate_rounded = sample_rate_raw.round();
+        if !sample_rate_rounded.is_finite()
+            || sample_rate_rounded < 1.0
+            || sample_rate_rounded > f64::from(u32::MAX)
+        {
+            return Err(HwError::InvalidSigMf(format!(
+                "core:sample_rate out of u32 range: {sample_rate_raw}"
+            )));
+        }
+        let sample_rate_hz = sample_rate_rounded as u32;
 
         let center_freq_hz = meta
             .captures
@@ -359,6 +392,18 @@ impl SigMfSource {
         let file = File::open(&pair.data).map_err(|err| {
             HwError::Io(format!("failed to open '{}': {err}", pair.data.display()))
         })?;
+        let data_len = file
+            .metadata()
+            .map_err(|err| HwError::Io(format!("failed to stat '{}': {err}", pair.data.display())))?
+            .len();
+        let bps = datatype.bytes_per_sample() as u64;
+        if data_len % bps != 0 {
+            return Err(HwError::InvalidSigMf(format!(
+                "data file '{}' length {data_len} is not a multiple of {bps} bytes ({})",
+                pair.data.display(),
+                datatype.as_str()
+            )));
+        }
 
         let info = DeviceInfo {
             id: format!("sigmf:{}", pair.data.display()),
@@ -488,7 +533,14 @@ impl SdrBackend for SigMfSource {
 
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
         let bps = self.datatype.bytes_per_sample();
-        let requested_bytes = num_samples.saturating_mul(bps);
+        let requested_bytes = num_samples.checked_mul(bps).ok_or_else(|| {
+            HwError::InvalidSigMf(format!("SigMF read_block size {num_samples} overflows"))
+        })?;
+        if requested_bytes > MAX_SIGMF_BLOCK_BYTES {
+            return Err(HwError::InvalidSigMf(format!(
+                "SigMF read_block bytes {requested_bytes} exceeds limit {MAX_SIGMF_BLOCK_BYTES}"
+            )));
+        }
         self.scratch.resize(requested_bytes, 0);
 
         let mut samples = Vec::with_capacity(num_samples);
@@ -883,5 +935,103 @@ mod tests {
             Err(HwError::InvalidSigMf(_))
         ));
         cleanup_pair(&pair);
+    }
+
+    #[test]
+    fn rejects_nonfinite_scaling_malformed_json_mismatched_data_len_and_oversized_reads() {
+        // Non-finite complex sample scaling produces deterministic neutral/clamped outputs.
+        assert_eq!(
+            complex_to_cu8(Complex32::new(f32::NAN, f32::NAN)),
+            [128, 128]
+        );
+        assert_eq!(
+            complex_to_cu8(Complex32::new(f32::INFINITY, f32::NEG_INFINITY)),
+            [255, 0]
+        );
+        assert_eq!(
+            complex_to_ci16_le(Complex32::new(f32::NAN, f32::NAN)),
+            [0, 0, 0, 0]
+        );
+
+        // Missing required fields, invalid JSON, extra version segment, and non-finite annotation edge.
+        for bad in [
+            "{not valid json",
+            "{}",
+            r#"{"global":{"core:version":"1.0.0"}}"#,
+            r#"{"global":{"core:datatype":"cf32_le"}}"#,
+            r#"{"global":{"core:datatype":"cf32_le","core:version":"1.0.0.4","core:sample_rate":1000}}"#,
+            r#"{"global":{"core:datatype":"cf32_le","core:version":"1.0.0","core:sample_rate":1000},"annotations":[{"core:sample_start":0,"core:freq_lower_edge":1e309}]}"#,
+            r#"{"global":{"core:datatype":"cf32_le","core:version":"1.0.0","core:sample_rate":1e309}}"#,
+            r#"{"global":{"core:datatype":"cf32_le","core:version":"1.0.0","core:sample_rate":1000},"captures":[{"core:sample_start":0,"core:frequency":-1.0}]}"#,
+        ] {
+            assert!(
+                matches!(SigMfMeta::from_json_str(bad), Err(HwError::InvalidSigMf(_))),
+                "expected InvalidSigMf for: {bad}"
+            );
+        }
+
+        // sample_rate exceeding u32::MAX rejected by SigMfSource::open.
+        let stem = unique_temp_stem("edge");
+        let pair = SigMfPathPair::resolve(&stem);
+        let huge_sr = r#"{"global":{"core:datatype":"cf32_le","core:version":"1.0.0","core:sample_rate":1e20},"captures":[]}"#;
+        fs::write(&pair.meta, huge_sr).expect("write meta");
+        fs::write(&pair.data, []).expect("write data");
+        assert!(matches!(
+            SigMfSource::open(&pair.meta),
+            Err(HwError::InvalidSigMf(_))
+        ));
+        cleanup_pair(&pair);
+
+        // Mismatched .sigmf-data byte length rejected by SigMfSource::open.
+        for (dt, bad_bytes) in [
+            ("cf32_le", &[0u8; 5][..]),
+            ("ci16_le", &[0u8; 3][..]),
+            ("cu8", &[0u8; 1][..]),
+        ] {
+            let s = unique_temp_stem(&format!("mismatch_{dt}"));
+            let p = SigMfPathPair::resolve(&s);
+            let meta = format!(
+                r#"{{"global":{{"core:datatype":"{dt}","core:version":"1.0.0","core:sample_rate":1000000}},"captures":[]}}"#
+            );
+            fs::write(&p.meta, meta).expect("write meta");
+            fs::write(&p.data, bad_bytes).expect("write data");
+            assert!(matches!(
+                SigMfSource::open(&p.meta),
+                Err(HwError::InvalidSigMf(_))
+            ));
+            cleanup_pair(&p);
+        }
+
+        // Missing core:sample_rate rejected by SigMfSource::open.
+        let no_sr = unique_temp_stem("no_sr");
+        let no_sr_pair = SigMfPathPair::resolve(&no_sr);
+        fs::write(
+            &no_sr_pair.meta,
+            r#"{"global":{"core:datatype":"cu8","core:version":"1.0.0"},"captures":[]}"#,
+        )
+        .expect("write meta");
+        fs::write(&no_sr_pair.data, []).expect("write data");
+        assert!(matches!(
+            SigMfSource::open(&no_sr_pair.meta),
+            Err(HwError::InvalidSigMf(_))
+        ));
+        cleanup_pair(&no_sr_pair);
+
+        // Oversized read_block rejected cleanly without allocating.
+        let ov_stem = unique_temp_stem("oversized");
+        let ov_pair = SigMfPathPair::resolve(&ov_stem);
+        let sink = SigMfSink::create(&ov_stem, SigMfDataType::Cf32Le, 1_000_000, 145_775_000)
+            .expect("sink");
+        sink.finish().expect("finish");
+        let mut src = SigMfSource::open(&ov_pair.meta).expect("open");
+        assert!(matches!(
+            src.read_block(MAX_SIGMF_BLOCK_BYTES / 8 + 1),
+            Err(HwError::InvalidSigMf(_))
+        ));
+        assert!(matches!(
+            src.read_block(usize::MAX),
+            Err(HwError::InvalidSigMf(_))
+        ));
+        cleanup_pair(&ov_pair);
     }
 }
