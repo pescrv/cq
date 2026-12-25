@@ -3,18 +3,30 @@ set -euo pipefail
 
 # Reproducible golden RF verification harness skeleton for CQ.
 # Aligned with docs/RF_VERIFICATION.md:
-#   --tier 1 : CI-safe (cq-dsp fmt, clippy, unit tests, zero-alloc gate)
-#   --tier 2 : HIL self-hosted RTL-SDR Blog V4 soak test skeleton
+#   --tier 1  : CI-safe (cq-dsp fmt, clippy, unit tests, zero-alloc gate)
+#   --tier 2  : HIL self-hosted RTL-SDR Blog V4 soak test skeleton
+#   --compare : Run reference-tool comparison harnesses (jt9, direwolf, readsb)
+#   --dry-run : Forward --dry-run to comparison harnesses when using --compare
 
 TIER="1"
+COMPARE="false"
+DRY_RUN="false"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --tier)
       TIER="${2:-}"
       shift 2
       ;;
+    --compare)
+      COMPARE="true"
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN="true"
+      shift
+      ;;
     -h|--help)
-      echo "Usage: $0 [--tier 1|2]"
+      echo "Usage: $0 [--tier 1|2] [--compare [--dry-run]]"
       exit 0
       ;;
     *)
@@ -27,6 +39,18 @@ done
 export PATH="${HOME}/.cargo/bin:${PATH}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
+
+run_compare() {
+  local extra_args=()
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    extra_args+=(--dry-run)
+  fi
+  echo "=== CQ Benchmarks: Reference Comparison Harnesses ===" >&2
+  "${ROOT_DIR}/benchmarks/compare_wsjtx.sh" --mode ft8 "${extra_args[@]}"
+  "${ROOT_DIR}/benchmarks/compare_wsjtx.sh" --mode ft4 "${extra_args[@]}"
+  "${ROOT_DIR}/benchmarks/compare_direwolf.sh" "${extra_args[@]}"
+  "${ROOT_DIR}/benchmarks/compare_readsb.sh" "${extra_args[@]}"
+}
 
 run_tier1() {
   echo "=== CQ Benchmarks: Tier 1 (cq-dsp + zero-alloc gate) ==="
@@ -53,6 +77,11 @@ run_tier2() {
 
   echo "HIL soak runner pending Phase 1 cq-hw integration (see docs/RF_VERIFICATION.md)."
 }
+
+if [[ "${COMPARE}" == "true" ]]; then
+  run_compare
+  exit 0
+fi
 
 case "${TIER}" in
   1) run_tier1 ;;
