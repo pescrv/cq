@@ -1,0 +1,467 @@
+//! Standard `rtl_tcp` network SDR client (`RTL0` 12-byte handshake + 5-byte commands).
+
+use std::fmt;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
+use cq_dsp::IqBlock;
+use cq_protocol::{DeviceInfo, DeviceRole};
+
+use crate::sigmf::cu8_to_complex;
+use crate::{HwError, SdrBackend};
+
+/// Magic header sent by `rtl_tcp` servers during connection handshake.
+pub const RTL_TCP_MAGIC: [u8; 4] = *b"RTL0";
+
+/// Exact length of the `rtl_tcp` handshake header in bytes.
+pub const RTL_TCP_HEADER_LEN: usize = 12;
+
+/// Default read/write timeout for `rtl_tcp` TCP sockets.
+pub const DEFAULT_RTL_TCP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Tuner IC identifiers reported in bytes `4..8` of the `RTL0` header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RtlTcpTunerType {
+    Unknown,
+    E4000,
+    Fc0012,
+    Fc0013,
+    Fc2580,
+    R820T,
+    R828D,
+    Other(u32),
+}
+
+impl RtlTcpTunerType {
+    /// Decode the big-endian `u32` tuner type code from `RTL0`.
+    pub const fn from_u32(value: u32) -> Self {
+        match value {
+            0 => Self::Unknown,
+            1 => Self::E4000,
+            2 => Self::Fc0012,
+            3 => Self::Fc0013,
+            4 => Self::Fc2580,
+            5 => Self::R820T,
+            6 => Self::R828D,
+            other => Self::Other(other),
+        }
+    }
+
+    /// Encode this tuner type back to its wire integer value.
+    pub const fn as_u32(self) -> u32 {
+        match self {
+            Self::Unknown => 0,
+            Self::E4000 => 1,
+            Self::Fc0012 => 2,
+            Self::Fc0013 => 3,
+            Self::Fc2580 => 4,
+            Self::R820T => 5,
+            Self::R828D => 6,
+            Self::Other(v) => v,
+        }
+    }
+}
+
+impl fmt::Display for RtlTcpTunerType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown => f.write_str("Unknown"),
+            Self::E4000 => f.write_str("E4000"),
+            Self::Fc0012 => f.write_str("FC0012"),
+            Self::Fc0013 => f.write_str("FC0013"),
+            Self::Fc2580 => f.write_str("FC2580"),
+            Self::R820T => f.write_str("R820T"),
+            Self::R828D => f.write_str("R828D"),
+            Self::Other(v) => write!(f, "Tuner({v})"),
+        }
+    }
+}
+
+/// Parsed 12-byte `RTL0` dongle metadata header received on connect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtlTcpDongleInfo {
+    pub tuner_type: RtlTcpTunerType,
+    pub gain_count: u32,
+}
+
+impl RtlTcpDongleInfo {
+    /// Parse and validate a 12-byte `RTL0` header.
+    pub fn parse(header: [u8; RTL_TCP_HEADER_LEN]) -> Result<Self, HwError> {
+        if header[0..4] != RTL_TCP_MAGIC {
+            return Err(HwError::Protocol(format!(
+                "invalid rtl_tcp magic: expected {:?}, got {:?}",
+                RTL_TCP_MAGIC,
+                &header[0..4]
+            )));
+        }
+        let tuner_raw = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+        let gain_count = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+        Ok(Self {
+            tuner_type: RtlTcpTunerType::from_u32(tuner_raw),
+            gain_count,
+        })
+    }
+
+    /// Encode this dongle header back to the 12-byte `RTL0` wire representation.
+    pub fn encode(self) -> [u8; RTL_TCP_HEADER_LEN] {
+        let mut out = [0u8; RTL_TCP_HEADER_LEN];
+        out[0..4].copy_from_slice(&RTL_TCP_MAGIC);
+        out[4..8].copy_from_slice(&self.tuner_type.as_u32().to_be_bytes());
+        out[8..12].copy_from_slice(&self.gain_count.to_be_bytes());
+        out
+    }
+}
+
+/// Standard 5-byte `rtl_tcp` control commands (`[opcode: u8][param: u32 BE]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RtlTcpCommand {
+    /// `0x01`: set center frequency in Hz.
+    SetFreq(u32),
+    /// `0x02`: set sample rate in Hz.
+    SetSampleRate(u32),
+    /// `0x03`: set tuner gain mode (`false` = auto, `true` = manual).
+    SetGainMode(bool),
+    /// `0x04`: set manual tuner gain in tenths of a dB.
+    SetGain(i32),
+    /// `0x05`: set frequency correction in ppm.
+    SetFreqCorrection(i32),
+    /// `0x06`: set IF stage gain (stage in upper 16 bits, tenths of dB in lower 16 bits).
+    SetIfGain { stage: u16, gain_tenth_db: i16 },
+    /// `0x07`: enable/disable RTL2832 test counter mode.
+    SetTestMode(bool),
+    /// `0x08`: enable/disable RTL2832 digital AGC.
+    SetAgcMode(bool),
+    /// `0x09`: direct sampling mode (`0` = off, `1` = I-ADC, `2` = Q-ADC).
+    SetDirectSampling(u32),
+    /// `0x0a`: enable/disable offset tuning.
+    SetOffsetTuning(bool),
+    /// `0x0b`: set RTL2832 crystal frequency in Hz.
+    SetRtlXtal(u32),
+    /// `0x0c`: set tuner crystal frequency in Hz.
+    SetTunerXtal(u32),
+    /// `0x0d`: set gain by table index.
+    SetGainByIndex(u32),
+    /// `0x0e`: enable/disable bias tee (`rtl-sdr-blog` extension).
+    SetBiasTee(bool),
+}
+
+impl RtlTcpCommand {
+    /// Encode command as the 5-byte wire packet `[opcode][param BE]`.
+    pub const fn encode(self) -> [u8; 5] {
+        let (opcode, param): (u8, u32) = match self {
+            Self::SetFreq(hz) => (0x01, hz),
+            Self::SetSampleRate(hz) => (0x02, hz),
+            Self::SetGainMode(manual) => (0x03, if manual { 1 } else { 0 }),
+            Self::SetGain(tenth_db) => (0x04, tenth_db as u32),
+            Self::SetFreqCorrection(ppm) => (0x05, ppm as u32),
+            Self::SetIfGain {
+                stage,
+                gain_tenth_db,
+            } => (
+                0x06,
+                ((stage as u32) << 16) | ((gain_tenth_db as u16) as u32),
+            ),
+            Self::SetTestMode(on) => (0x07, if on { 1 } else { 0 }),
+            Self::SetAgcMode(on) => (0x08, if on { 1 } else { 0 }),
+            Self::SetDirectSampling(mode) => (0x09, mode),
+            Self::SetOffsetTuning(on) => (0x0a, if on { 1 } else { 0 }),
+            Self::SetRtlXtal(hz) => (0x0b, hz),
+            Self::SetTunerXtal(hz) => (0x0c, hz),
+            Self::SetGainByIndex(idx) => (0x0d, idx),
+            Self::SetBiasTee(on) => (0x0e, if on { 1 } else { 0 }),
+        };
+        let p = param.to_be_bytes();
+        [opcode, p[0], p[1], p[2], p[3]]
+    }
+}
+
+/// Network `rtl_tcp` client implementing [`SdrBackend`].
+pub struct RtlTcpSource {
+    stream: TcpStream,
+    info: DeviceInfo,
+    dongle: RtlTcpDongleInfo,
+    center_freq_hz: u64,
+    sample_rate_hz: u32,
+    sample_cursor: u64,
+    sequence: u64,
+    raw_buf: Vec<u8>,
+}
+
+impl RtlTcpSource {
+    /// Connect to an `rtl_tcp` server using [`DEFAULT_RTL_TCP_TIMEOUT`].
+    pub fn connect(addr: impl ToSocketAddrs) -> Result<Self, HwError> {
+        Self::connect_timeout(addr, DEFAULT_RTL_TCP_TIMEOUT)
+    }
+
+    /// Connect to an `rtl_tcp` server with an explicit connect and I/O timeout.
+    pub fn connect_timeout(addr: impl ToSocketAddrs, timeout: Duration) -> Result<Self, HwError> {
+        let mut addrs = addr.to_socket_addrs().map_err(|err| {
+            HwError::Unavailable(format!("failed to resolve rtl_tcp address: {err}"))
+        })?;
+        let sock_addr = addrs.next().ok_or_else(|| {
+            HwError::Unavailable("rtl_tcp address resolved to no sockets".to_string())
+        })?;
+        let stream = TcpStream::connect_timeout(&sock_addr, timeout).map_err(|err| {
+            HwError::Unavailable(format!(
+                "failed to connect to rtl_tcp at {sock_addr}: {err}"
+            ))
+        })?;
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        let _ = stream.set_nodelay(true);
+        Self::from_stream(stream)
+    }
+
+    /// Perform the 12-byte `RTL0` handshake over an already-connected [`TcpStream`].
+    pub fn from_stream(mut stream: TcpStream) -> Result<Self, HwError> {
+        let mut header = [0u8; RTL_TCP_HEADER_LEN];
+        stream.read_exact(&mut header).map_err(|err| {
+            HwError::Protocol(format!("failed to read rtl_tcp RTL0 handshake: {err}"))
+        })?;
+        let dongle = RtlTcpDongleInfo::parse(header)?;
+
+        let peer = stream
+            .peer_addr()
+            .map_or_else(|_| "unknown".to_string(), |a| a.to_string());
+        let min_freq_hz = if dongle.tuner_type == RtlTcpTunerType::R828D {
+            500_000
+        } else {
+            24_000_000
+        };
+        let info = DeviceInfo {
+            id: format!("rtl_tcp:{peer}"),
+            label: format!(
+                "rtl_tcp ({}, {} gains)",
+                dongle.tuner_type, dongle.gain_count
+            ),
+            driver: "rtl_tcp".to_string(),
+            min_freq_hz,
+            max_freq_hz: 1_766_000_000,
+            max_sample_rate_hz: 3_200_000,
+            role: DeviceRole::Shared,
+            can_tx: false,
+        };
+
+        Ok(Self {
+            stream,
+            info,
+            dongle,
+            center_freq_hz: 100_000_000,
+            sample_rate_hz: 2_048_000,
+            sample_cursor: 0,
+            sequence: 0,
+            raw_buf: Vec::new(),
+        })
+    }
+
+    /// Parsed `RTL0` handshake header reported by the server.
+    pub fn dongle_info(&self) -> RtlTcpDongleInfo {
+        self.dongle
+    }
+
+    /// Send a raw 5-byte [`RtlTcpCommand`] to the server.
+    pub fn send_command(&mut self, cmd: RtlTcpCommand) -> Result<(), HwError> {
+        let packet = cmd.encode();
+        self.stream
+            .write_all(&packet)
+            .map_err(|err| HwError::Io(format!("failed to send rtl_tcp command: {err}")))
+    }
+
+    /// Set crystal frequency correction in parts-per-million (ppm).
+    pub fn set_freq_correction_ppm(&mut self, ppm: i32) -> Result<(), HwError> {
+        self.send_command(RtlTcpCommand::SetFreqCorrection(ppm))
+    }
+
+    /// Enable or disable internal RTL2832 digital AGC.
+    pub fn set_agc_mode(&mut self, enabled: bool) -> Result<(), HwError> {
+        self.send_command(RtlTcpCommand::SetAgcMode(enabled))
+    }
+
+    /// Configure direct sampling mode (`0` = off, `1` = I-ADC, `2` = Q-ADC).
+    pub fn set_direct_sampling(&mut self, mode: u32) -> Result<(), HwError> {
+        self.send_command(RtlTcpCommand::SetDirectSampling(mode))
+    }
+
+    /// Enable or disable offset tuning.
+    pub fn set_offset_tuning(&mut self, enabled: bool) -> Result<(), HwError> {
+        self.send_command(RtlTcpCommand::SetOffsetTuning(enabled))
+    }
+
+    /// Enable or disable bias tee (`rtl-sdr-blog` extension command `0x0e`).
+    pub fn set_bias_tee(&mut self, enabled: bool) -> Result<(), HwError> {
+        self.send_command(RtlTcpCommand::SetBiasTee(enabled))
+    }
+
+    /// Enable or disable RTL2832 test counter mode.
+    pub fn set_test_mode(&mut self, enabled: bool) -> Result<(), HwError> {
+        self.send_command(RtlTcpCommand::SetTestMode(enabled))
+    }
+}
+
+impl SdrBackend for RtlTcpSource {
+    fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+
+    fn tune(&mut self, center_freq_hz: u64) -> Result<(), HwError> {
+        let freq_u32 = u32::try_from(center_freq_hz).map_err(|_| {
+            HwError::Protocol(format!(
+                "rtl_tcp frequency {center_freq_hz} Hz exceeds u32 protocol range"
+            ))
+        })?;
+        self.send_command(RtlTcpCommand::SetFreq(freq_u32))?;
+        self.center_freq_hz = center_freq_hz;
+        Ok(())
+    }
+
+    fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), HwError> {
+        if sample_rate_hz == 0 {
+            return Err(HwError::InvalidSampleRate(sample_rate_hz));
+        }
+        self.send_command(RtlTcpCommand::SetSampleRate(sample_rate_hz))?;
+        self.sample_rate_hz = sample_rate_hz;
+        Ok(())
+    }
+
+    fn set_gain(&mut self, gain_db: Option<f32>) -> Result<(), HwError> {
+        match gain_db {
+            None => self.send_command(RtlTcpCommand::SetGainMode(false)),
+            Some(db) => {
+                let tenth_db = (db * 10.0).round() as i32;
+                self.send_command(RtlTcpCommand::SetGainMode(true))?;
+                self.send_command(RtlTcpCommand::SetGain(tenth_db))
+            }
+        }
+    }
+
+    fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
+        let needed_bytes = num_samples.saturating_mul(2);
+        self.raw_buf.resize(needed_bytes, 0);
+        self.stream
+            .read_exact(&mut self.raw_buf[..needed_bytes])
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::UnexpectedEof {
+                    HwError::EndOfStream
+                } else {
+                    HwError::Io(format!("failed to read rtl_tcp IQ stream: {err}"))
+                }
+            })?;
+
+        let mut samples = Vec::with_capacity(num_samples);
+        for pair in self.raw_buf[..needed_bytes].chunks_exact(2) {
+            samples.push(cu8_to_complex(pair[0], pair[1]));
+        }
+
+        let timestamp_ns = ((u128::from(self.sample_cursor) * 1_000_000_000u128)
+            / u128::from(self.sample_rate_hz.max(1))) as u64;
+        self.sample_cursor = self.sample_cursor.saturating_add(num_samples as u64);
+        let seq = self.sequence;
+        self.sequence += 1;
+
+        Ok(IqBlock::new(
+            samples,
+            self.center_freq_hz,
+            self.sample_rate_hz,
+            timestamp_ns,
+            seq,
+            false,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn header_and_command_wire_encoding() {
+        let info = RtlTcpDongleInfo {
+            tuner_type: RtlTcpTunerType::R828D,
+            gain_count: 29,
+        };
+        let encoded = info.encode();
+        assert_eq!(&encoded[0..4], b"RTL0");
+        assert_eq!(RtlTcpDongleInfo::parse(encoded).expect("parse"), info);
+
+        let mut bad = encoded;
+        bad[0..4].copy_from_slice(b"NOPE");
+        assert!(matches!(
+            RtlTcpDongleInfo::parse(bad),
+            Err(HwError::Protocol(_))
+        ));
+
+        assert_eq!(
+            RtlTcpCommand::SetFreq(145_775_000).encode(),
+            [0x01, 0x08, 0xB0, 0x59, 0x98]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetSampleRate(2_048_000).encode(),
+            [0x02, 0x00, 0x1F, 0x40, 0x00]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetGainMode(true).encode(),
+            [0x03, 0x00, 0x00, 0x00, 0x01]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetGain(421).encode(),
+            [0x04, 0x00, 0x00, 0x01, 0xA5]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetBiasTee(true).encode(),
+            [0x0e, 0x00, 0x00, 0x00, 0x01]
+        );
+    }
+
+    #[test]
+    fn loopback_handshake_commands_and_iq_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let hdr = RtlTcpDongleInfo {
+                tuner_type: RtlTcpTunerType::R828D,
+                gain_count: 29,
+            };
+            sock.write_all(&hdr.encode()).expect("write hdr");
+            // Stream 4 complex cu8 samples: (255, 128), (0, 127), (128, 255), (127, 0)
+            sock.write_all(&[255, 128, 0, 127, 128, 255, 127, 0])
+                .expect("write iq");
+
+            let mut cmds = [[0u8; 5]; 4];
+            for cmd in &mut cmds {
+                sock.read_exact(cmd).expect("read cmd");
+            }
+            cmds
+        });
+
+        let mut client = RtlTcpSource::connect(addr).expect("connect");
+        assert_eq!(client.dongle_info().tuner_type, RtlTcpTunerType::R828D);
+        assert_eq!(client.dongle_info().gain_count, 29);
+
+        client.tune(145_775_000).expect("tune");
+        client.set_sample_rate(2_048_000).expect("sr");
+        client.set_gain(Some(42.1)).expect("gain");
+
+        let block = client.read_block(4).expect("read block");
+        assert_eq!(block.samples.len(), 4);
+        assert_eq!(block.center_freq_hz, 145_775_000);
+        assert_eq!(block.sample_rate_hz, 2_048_000);
+        assert!((block.samples[0].re - 1.0).abs() < 1.0e-5);
+        assert!((block.samples[1].re + 1.0).abs() < 1.0e-5);
+        assert!((block.samples[2].im - 1.0).abs() < 1.0e-5);
+        assert!((block.samples[3].im + 1.0).abs() < 1.0e-5);
+
+        let received = server.join().expect("server join");
+        assert_eq!(received[0], RtlTcpCommand::SetFreq(145_775_000).encode());
+        assert_eq!(
+            received[1],
+            RtlTcpCommand::SetSampleRate(2_048_000).encode()
+        );
+        assert_eq!(received[2], RtlTcpCommand::SetGainMode(true).encode());
+        assert_eq!(received[3], RtlTcpCommand::SetGain(421).encode());
+    }
+}
