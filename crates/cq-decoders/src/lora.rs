@@ -479,6 +479,11 @@ pub struct LoraDecoder {
     elapsed_sec: f64,
 }
 
+enum DecodeMiss {
+    NoMatch,
+    NeedMore,
+}
+
 impl LoraDecoder {
     pub fn new(spec: DecoderSpec) -> Self {
         Self::with_config(spec, LoraConfig::default())
@@ -547,7 +552,10 @@ impl LoraDecoder {
         (gray_encode(raw as u16), snr)
     }
 
-    fn detect_preamble_and_sfd(&mut self, start_idx: usize) -> Option<(usize, i32, u8, f32)> {
+    fn detect_preamble_and_sfd(
+        &mut self,
+        start_idx: usize,
+    ) -> Result<(usize, i32, u8, f32), DecodeMiss> {
         let n = self.config.symbol_bins();
         let ni = n as i32;
         let min_snr = f32::from(self.config.min_snr_db);
@@ -556,7 +564,7 @@ impl LoraDecoder {
         let mut pos = start_idx;
         let (p_bin0, _, p_snr0) = self.dechirp_up_at(pos);
         if p_snr0 < min_snr {
-            return None;
+            return Err(DecodeMiss::NoMatch);
         }
         let mut streak = 1usize;
         let mut ref_bin = p_bin0;
@@ -577,7 +585,7 @@ impl LoraDecoder {
         }
 
         if streak < self.config.min_preamble_symbols {
-            return None;
+            return Err(DecodeMiss::NoMatch);
         }
 
         // 2. Skip the 2 sync-word upchirps and find the SFD downchirps.
@@ -598,7 +606,11 @@ impl LoraDecoder {
             scan += n;
         }
         if !found_sfd {
-            return None;
+            return if pos + 6 * n > self.iq_buf.len() {
+                Err(DecodeMiss::NeedMore)
+            } else {
+                Err(DecodeMiss::NoMatch)
+            };
         }
 
         // 3. Joint integer CFO + sample timing recovery using preamble upchirp & SFD downchirp.
@@ -616,29 +628,32 @@ impl LoraDecoder {
                 sfd_start -= n;
             }
         }
-        if sfd_start < 2 * n || sfd_start > self.iq_buf.len() {
-            return None;
+        if sfd_start < 2 * n {
+            return Err(DecodeMiss::NoMatch);
+        }
+        if sfd_start > self.iq_buf.len() {
+            return Err(DecodeMiss::NeedMore);
         }
 
         // Verify sync word right before SFD.
         let (sw0_bin, _, sw0_snr) = self.dechirp_up_at(sfd_start - 2 * n);
         let (sw1_bin, _, sw1_snr) = self.dechirp_up_at(sfd_start - n);
         if sw0_snr < min_snr * 0.5 || sw1_snr < min_snr * 0.5 {
-            return None;
+            return Err(DecodeMiss::NoMatch);
         }
         let sw_hi = (((sw0_bin as i32 - cfo_bins).rem_euclid(ni) + 4) / 8) & 0x0F;
         let sw_lo = (((sw1_bin as i32 - cfo_bins).rem_euclid(ni) + 4) / 8) & 0x0F;
         let sync_word = ((sw_hi << 4) | sw_lo) as u8;
         if let Some(expected_sw) = self.config.sync_word {
             if sync_word != expected_sw {
-                return None;
+                return Err(DecodeMiss::NoMatch);
             }
         }
 
-        Some((sfd_start, cfo_bins, sync_word, snr_sum / streak as f32))
+        Ok((sfd_start, cfo_bins, sync_word, snr_sum / streak as f32))
     }
 
-    fn try_decode_from(&mut self, start_idx: usize) -> Option<(LoraPacket, usize)> {
+    fn try_decode_from(&mut self, start_idx: usize) -> Result<(LoraPacket, usize), DecodeMiss> {
         let sf = self.config.spreading_factor;
         let n = self.config.symbol_bins();
         let (sfd_start, cfo_bins, sync_word, avg_snr) = self.detect_preamble_and_sfd(start_idx)?;
@@ -646,7 +661,7 @@ impl LoraDecoder {
         // 4. Decode 8 explicit header symbols (reduced rate, CR=4/8) after 2.25-symbol SFD.
         let hdr_start = sfd_start + 2 * n + n / 4;
         if hdr_start + 8 * n > self.iq_buf.len() {
-            return None;
+            return Err(DecodeMiss::NeedMore);
         }
 
         let mut hdr_syms = Vec::with_capacity(8);
@@ -660,7 +675,7 @@ impl LoraDecoder {
         let mut hdr_nibbles = Vec::with_capacity(ppm_hdr);
         let mut corrected_errors = 0u32;
         for &cw in &hdr_cws {
-            let (nib, errs) = hamming_decode(cw, 4)?;
+            let (nib, errs) = hamming_decode(cw, 4).ok_or(DecodeMiss::NoMatch)?;
             hdr_nibbles.push(nib);
             corrected_errors += errs;
         }
@@ -671,7 +686,7 @@ impl LoraDecoder {
         let has_crc = (cr_crc & 1) != 0;
         let rx_hdr_crc = ((hdr_nibbles[3] << 4) | hdr_nibbles[4]) & 0x1F;
         if !(1..=4).contains(&cr) || header_checksum5(payload_len as u8, cr_crc) != rx_hdr_crc {
-            return None;
+            return Err(DecodeMiss::NoMatch);
         }
 
         // 5. Collect payload nibbles (starting with any leftover nibbles from header block).
@@ -694,7 +709,7 @@ impl LoraDecoder {
         let mut sym_pos = hdr_start + 8 * n;
         while pay_nibbles.len() < total_nibbles {
             if sym_pos + rdd_pay * n > self.iq_buf.len() {
-                return None;
+                return Err(DecodeMiss::NeedMore);
             }
             let mut block_syms = Vec::with_capacity(rdd_pay);
             for i in 0..rdd_pay {
@@ -704,7 +719,7 @@ impl LoraDecoder {
             sym_pos += rdd_pay * n;
             let cws = diagonal_deinterleave(&block_syms, ppm_pay, rdd_pay);
             for &cw in &cws {
-                let (nib, errs) = hamming_decode(cw, cr)?;
+                let (nib, errs) = hamming_decode(cw, cr).ok_or(DecodeMiss::NoMatch)?;
                 pay_nibbles.push(nib);
                 corrected_errors += errs;
             }
@@ -721,14 +736,14 @@ impl LoraDecoder {
         let crc_valid = if has_crc {
             let rx_crc = u16::from_be_bytes([body[payload_len], body[payload_len + 1]]);
             if rx_crc != crc16_ccitt(&payload) {
-                return None;
+                return Err(DecodeMiss::NoMatch);
             }
             Some(true)
         } else {
             None
         };
 
-        Some((
+        Ok((
             LoraPacket {
                 sf,
                 bandwidth_hz: self.config.bandwidth_hz,
@@ -782,12 +797,16 @@ impl LoraDecoder {
         // arbitrary non-aligned packet arrivals still lock cleanly!
         let step = (n / 4).max(1);
         while self.cursor + min_frame <= self.iq_buf.len() {
-            if let Some((pkt, end_pos)) = self.try_decode_from(self.cursor) {
-                self.packet_count += 1;
-                out.push(pkt);
-                self.cursor = end_pos;
-            } else {
-                self.cursor += step;
+            match self.try_decode_from(self.cursor) {
+                Ok((pkt, end_pos)) => {
+                    self.packet_count += 1;
+                    out.push(pkt);
+                    self.cursor = end_pos;
+                }
+                Err(DecodeMiss::NeedMore) => break,
+                Err(DecodeMiss::NoMatch) => {
+                    self.cursor += step;
+                }
             }
         }
 
