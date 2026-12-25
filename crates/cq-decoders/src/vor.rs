@@ -66,11 +66,15 @@ pub fn estimate_bearing_deg(
     let sr = f64::from(sample_rate_hz);
     let phi_ref = tone_phase_30hz(&ref_30hz[..n], sr);
     let phi_var = tone_phase_30hz(&var_30hz[..n], sr);
-    let mut diff_deg = (phi_ref - phi_var).to_degrees() % 360.0;
-    if diff_deg < 0.0 {
-        diff_deg += 360.0;
+    let mut diff_deg = (phi_ref - phi_var).to_degrees().rem_euclid(360.0);
+    if !diff_deg.is_finite() {
+        return None;
     }
-    Some(diff_deg as f32)
+    if diff_deg >= 360.0 {
+        diff_deg = 0.0;
+    }
+    let out = diff_deg as f32;
+    Some(if out >= 360.0 { 0.0 } else { out })
 }
 
 /// Designs an odd-length Hamming-windowed sinc lowpass FIR filter (unit DC gain).
@@ -172,7 +176,7 @@ pub fn decode_morse_id_1020hz(samples: &[f32], sample_rate_hz: u32) -> Option<St
     sorted.sort_by(f64::total_cmp);
     let p25 = sorted[sorted.len() / 4];
     let p95 = sorted[(sorted.len() * 95) / 100];
-    if p95 < 0.01 || p95 < p25 * 4.0 {
+    if !p25.is_finite() || !p95.is_finite() || p95 < 0.01 || p95 < p25 * 4.0 {
         return None;
     }
     let thresh = p25 + (p95 - p25) * 0.45;
@@ -250,7 +254,7 @@ pub fn analyze_vor_composite(samples: &[f32], sample_rate_hz: u32) -> Option<Vor
     }
     let sr = f64::from(sample_rate_hz);
     let min_len = (sr * 0.25) as usize;
-    if samples.len() < min_len {
+    if samples.len() < min_len || !samples.iter().all(|x| x.is_finite()) {
         return None;
     }
 
@@ -335,9 +339,12 @@ pub fn analyze_vor_composite(samples: &[f32], sample_rate_hz: u32) -> Option<Vor
     let disc_lag_rad = TAU * TONE_30HZ * 0.5 / sr;
     let phi_ref = phi_ref_raw + disc_lag_rad;
 
-    let mut bearing_deg = (phi_ref - phi_var).to_degrees() % 360.0;
-    if bearing_deg < 0.0 {
-        bearing_deg += 360.0;
+    let mut bearing_deg = (phi_ref - phi_var).to_degrees().rem_euclid(360.0) as f32;
+    if !bearing_deg.is_finite() {
+        return None;
+    }
+    if bearing_deg >= 360.0 {
+        bearing_deg = 0.0;
     }
 
     // Quality score blends AM 30 Hz SNR, subcarrier SNR, ref 30 Hz SNR, and deviation accuracy.
@@ -350,7 +357,7 @@ pub fn analyze_vor_composite(samples: &[f32], sample_rate_hz: u32) -> Option<Vor
     let station_id = decode_morse_id_1020hz(&ac, sample_rate_hz);
 
     Some(VorReading {
-        bearing_deg: bearing_deg as f32,
+        bearing_deg,
         station_id,
         am_30hz_snr_db: am_snr as f32,
         subcarrier_snr_db: sc_snr as f32,
@@ -523,13 +530,19 @@ impl StreamingDecoder for VorDecoder {
                     .am_30hz_snr_db
                     .min(r.ref_30hz_snr_db)
                     .min(r.subcarrier_snr_db);
+                let rounded_bearing = (r.bearing_deg * 100.0).round() / 100.0;
+                let bearing_json = if rounded_bearing >= 360.0 {
+                    0.0
+                } else {
+                    rounded_bearing
+                };
                 DecodedEvent {
                     decoder_id: self.spec.id.to_string(),
                     timestamp_utc: format!("{ts:.3}s"),
                     freq_hz: self.spec.default_freq_r1_hz,
                     snr_db_x10: Some((snr_min * 10.0).round() as i32),
                     payload: serde_json::json!({
-                        "bearing_deg": (r.bearing_deg * 100.0).round() / 100.0,
+                        "bearing_deg": bearing_json,
                         "station_id": r.station_id,
                         "am_30hz_snr_db": (r.am_30hz_snr_db * 10.0).round() / 10.0,
                         "subcarrier_snr_db": (r.subcarrier_snr_db * 10.0).round() / 10.0,
@@ -578,5 +591,130 @@ mod tests {
         let sig_id = synthesize_vor_composite(270.0, Some("MAD"), 4.0, fs);
         let r = analyze_vor_composite(&sig_id, fs).expect("vor with station id");
         assert_eq!(r.station_id.as_deref(), Some("MAD"));
+    }
+
+    fn simple_noise(seed: u64, len: usize, scale: f32) -> Vec<f32> {
+        let mut s = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        (0..len)
+            .map(|_| {
+                s ^= s >> 12;
+                s ^= s << 25;
+                s ^= s >> 27;
+                let u =
+                    ((s.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as f32) / (1u32 << 24) as f32;
+                (u * 2.0 - 1.0) * scale
+            })
+            .collect()
+    }
+
+    #[test]
+    fn invalid_subcarrier_deviation_and_short_inputs_rejected() {
+        let fs = 48_000u32;
+
+        // Unmodulated 9960 Hz carrier + 30 Hz AM (zero FM deviation).
+        let unmod_sc: Vec<f32> = (0..fs)
+            .map(|i| {
+                let t = f64::from(i) / f64::from(fs);
+                (1.0 + 0.30 * (TAU * 30.0 * t).cos() + 0.30 * (TAU * 9_960.0 * t).cos()) as f32
+            })
+            .collect();
+        assert!(analyze_vor_composite(&unmod_sc, fs).is_none());
+
+        // Out-of-spec FM deviations: ±100 Hz (< 240 Hz gate) and ±900 Hz (> 720 Hz gate).
+        for dev_hz in [100.0f64, 900.0] {
+            let beta = dev_hz / TONE_30HZ;
+            let sig: Vec<f32> = (0..fs)
+                .map(|i| {
+                    let t = f64::from(i) / f64::from(fs);
+                    let am = 0.30 * (TAU * TONE_30HZ * t).cos();
+                    let sc = 0.30
+                        * (TAU * SUBCARRIER_9960HZ * t + beta * (TAU * TONE_30HZ * t).sin()).cos();
+                    (1.0 + am + sc) as f32
+                })
+                .collect();
+            assert!(
+                analyze_vor_composite(&sig, fs).is_none(),
+                "expected rejection for ±{dev_hz} Hz deviation"
+            );
+        }
+
+        // Pure 1020 Hz audio tone alone, sub-Nyquist SR, and too-short buffer.
+        let cw_only: Vec<f32> = (0..fs)
+            .map(|i| (0.5 * (TAU * ID_TONE_HZ * f64::from(i) / f64::from(fs)).cos()) as f32)
+            .collect();
+        assert!(analyze_vor_composite(&cw_only, fs).is_none());
+
+        let valid = synthesize_vor_composite(90.0, None, 1.0, fs);
+        assert!(analyze_vor_composite(&valid, 16_000).is_none());
+        assert!(analyze_vor_composite(&valid[..4_000], fs).is_none());
+    }
+
+    #[test]
+    fn noise_silence_non_finite_and_low_snr_stability() {
+        let spec = crate::DecoderRegistry.get("vor").expect("vor").clone();
+        let fs = 48_000u32;
+
+        // Non-finite inputs to low-level helpers must return None (never Some(NaN)).
+        let good_tone: Vec<f32> = (0..1_200)
+            .map(|i| (TAU * 30.0 * f64::from(i) / 3_600.0).cos() as f32)
+            .collect();
+        let mut nan_tone = good_tone.clone();
+        nan_tone[10] = f32::NAN;
+        assert!(estimate_bearing_deg(&good_tone, &nan_tone, 3_600).is_none());
+        assert!(estimate_bearing_deg(&[f32::INFINITY; 128], &good_tone, 3_600).is_none());
+        assert!(decode_morse_id_1020hz(&vec![f32::NAN; 24_000], fs).is_none());
+        assert!(decode_morse_id_1020hz(&vec![f32::INFINITY; 24_000], fs).is_none());
+
+        // Bearing wrap boundary stays strictly in [0.0, 360.0).
+        let tiny_neg_var: Vec<f32> = (0..3_600)
+            .map(|i| (TAU * 30.0 * f64::from(i) / 3_600.0 + 1e-9).cos() as f32)
+            .collect();
+        let ref_tone: Vec<f32> = (0..3_600)
+            .map(|i| (TAU * 30.0 * f64::from(i) / 3_600.0).cos() as f32)
+            .collect();
+        let b = estimate_bearing_deg(&ref_tone, &tiny_neg_var, 3_600).expect("wrap bearing");
+        assert!((0.0..360.0).contains(&b), "out-of-range bearing {b}");
+
+        for buf in [
+            vec![0.0f32; fs as usize],
+            vec![1.0f32; fs as usize],
+            vec![f32::NAN; fs as usize],
+            vec![f32::INFINITY; fs as usize],
+            vec![f32::NEG_INFINITY; fs as usize],
+            simple_noise(0x1357_2468, fs as usize, 1.0),
+        ] {
+            assert!(analyze_vor_composite(&buf, fs).is_none());
+            let mut dec = VorDecoder::new(spec.clone());
+            assert_eq!(dec.process_baseband(&buf, fs), []);
+        }
+
+        // Heavy AWGN on valid VOR either rejects cleanly or yields strictly bounded finite fields.
+        let mut degraded = synthesize_vor_composite(180.0, None, 1.0, fs);
+        let awgn = simple_noise(0xBEEF_0042, degraded.len(), 0.9);
+        for (s, n) in degraded.iter_mut().zip(awgn) {
+            *s += n;
+        }
+        if let Some(r) = analyze_vor_composite(&degraded, fs) {
+            assert!(r.bearing_deg.is_finite() && (0.0..360.0).contains(&r.bearing_deg));
+            assert!(r.carrier_quality.is_finite() && (0.0..=1.0).contains(&r.carrier_quality));
+            assert!(r.am_30hz_snr_db.is_finite());
+            assert!(r.subcarrier_snr_db.is_finite());
+            assert!(r.ref_30hz_snr_db.is_finite());
+            assert!(r.fm_deviation_hz.is_finite());
+        }
+    }
+
+    #[test]
+    fn deterministic_repeatability_fixed_seed() {
+        let spec = crate::DecoderRegistry.get("vor").expect("vor").clone();
+        let fs = 48_000u32;
+        let mut sig = synthesize_vor_composite(237.5, None, 1.0, fs);
+        let noise = simple_noise(0xCAFE_BABE, sig.len(), 0.15);
+        for (s, n) in sig.iter_mut().zip(noise) {
+            *s += n;
+        }
+        let mut d1 = VorDecoder::new(spec.clone());
+        let mut d2 = VorDecoder::new(spec);
+        assert_eq!(d1.push_audio_or_iq(&sig, fs), d2.push_audio_or_iq(&sig, fs));
     }
 }
