@@ -1,10 +1,41 @@
-//! Control-plane engine orchestration, including honest `DeviceArbiter` lease management.
+//! Control-plane engine orchestration, including honest `DeviceArbiter` lease management,
+//! multi-VFO channelizer fan-out, SGP4 pass prediction & sub-Hz Doppler scheduling,
+//! `SigMF` v1.0.0 pre-trigger Instant Replay, autonomous `watch`, WAV/Opus recording,
+//! and supervised `TxPipeline`.
+
+pub mod channelizer;
+pub mod recorder;
+pub mod replay;
+pub mod sgp4;
+pub mod tx;
+pub mod watch;
 
 use std::collections::HashMap;
 
 use cq_protocol::{DeviceInfo, LeasePriority};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use channelizer::{
+    within_usable_passband, ChannelizerError, MultiVfoChannelizer, VfoChannelConfig, VfoDemodKind,
+    VfoOutput,
+};
+pub use recorder::{
+    AudioFormat, AudioRecorder, OpusEncoder, OpusEncoderStub, RecorderError, WavWriter,
+};
+pub use replay::{
+    InstantReplayBuffer, InstantReplayConfig, ReplayDumpSummary, ReplayError,
+    DEFAULT_MAX_REPLAY_BYTES, MAX_REPLAY_DURATION_SECS, MIN_REPLAY_DURATION_SECS,
+};
+pub use sgp4::{
+    generate_doppler_schedule, predict_passes, CachedTle, DopplerSchedule, DopplerScheduleEntry,
+    ObserverLocation, OrbitError, PassWindow, SatLookAngles, Tle, TleDiskCache,
+};
+pub use tx::{TxPipeline, TxPipelineError, TxPipelineState};
+pub use watch::{
+    EventLogSink, JsonlEventLog, MemoryEventLog, UiWarnHook, WatchConfig, WatchError, WatchEvent,
+    WatchEventKind, WatchMachine, WatchState, DEFAULT_SAT_PRE_WARN_SECS,
+};
 
 /// Usable fraction of the LO sample rate on each side of center (`±0.42 * Fs`).
 pub const USABLE_PASSBAND_RATIO: f64 = 0.42;

@@ -17,5 +17,7 @@ cq-decoders.workspace = true
 cq-dsp.workspace = true
 cq-hw.workspace = true
 cq-protocol.workspace = true
+num-complex.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
