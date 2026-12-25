@@ -1068,3 +1068,160 @@ fn mcp_stdio_recovers_from_malformed_and_invalid_requests() {
     let status = child.wait().expect("wait mcp");
     assert!(status.success());
 }
+
+fn assert_auto_id_json_valid(auto_id: &Value, context: &str) {
+    assert!(
+        auto_id["mode"].as_str().is_some_and(|s| !s.is_empty()),
+        "{context}: missing mode: {auto_id}"
+    );
+    for key in [
+        "obw99Hz",
+        "paprDb",
+        "spectralFlatness",
+        "envelopeVariation",
+        "constantEnvelopeScore",
+        "carrierScore",
+        "snrDb",
+    ] {
+        assert!(
+            auto_id[key].as_f64().is_some_and(f64::is_finite),
+            "{context}: {key} missing or non-finite in {auto_id}"
+        );
+    }
+    assert!(
+        auto_id["carrierPresent"].is_boolean(),
+        "{context}: carrierPresent missing in {auto_id}"
+    );
+    let cands = auto_id["candidates"].as_array().expect("candidates array");
+    assert!(
+        !cands.is_empty(),
+        "{context}: candidates empty in {auto_id}"
+    );
+    assert!(
+        auto_id["decoderHints"].is_array(),
+        "{context}: decoderHints missing in {auto_id}"
+    );
+}
+
+#[test]
+fn cli_spectrum_and_scan_json_include_auto_id_metadata() {
+    let spec = Command::new(bin_path())
+        .args(["spectrum", "--fft-size", "1024", "--json"])
+        .output()
+        .expect("spectrum --json");
+    assert!(
+        spec.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&spec.stderr)
+    );
+    let spec_json: Value = serde_json::from_slice(&spec.stdout).expect("valid spectrum json");
+    assert_eq!(spec_json["command"], "spectrum");
+    assert!(spec_json["noiseFloorDbfs"]
+        .as_f64()
+        .is_some_and(f64::is_finite));
+    assert!(spec_json["peaks"].is_array());
+    assert_auto_id_json_valid(&spec_json["autoId"], "spectrum --json");
+
+    let scan = Command::new(bin_path())
+        .args([
+            "scan",
+            "--start",
+            "144000000",
+            "--end",
+            "146000000",
+            "--threshold-db",
+            "0.0",
+            "--json",
+        ])
+        .output()
+        .expect("scan --json");
+    assert!(
+        scan.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&scan.stdout);
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert!(!lines.is_empty(), "expected at least one scan hit");
+    for line in lines {
+        let hit: Value = serde_json::from_str(line).expect("valid scan NDJSON line");
+        assert!(hit["centerFreqHz"].is_number());
+        assert!(hit["peakFreqHz"].is_number());
+        assert!(hit["snrDb"].as_f64().is_some_and(f64::is_finite));
+        assert_auto_id_json_valid(&hit["autoId"], "scan --json hit");
+    }
+}
+
+#[test]
+fn mcp_stdio_identify_and_survey_return_real_auto_id_within_budget() {
+    let mut child = Command::new(bin_path())
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp");
+
+    let mut stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut reader = BufReader::new(stdout);
+
+    let reqs = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "rf_identify_signal", "arguments": { "freqHz": 145_775_000.0 } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "rf_survey_band", "arguments": { "startHz": 144_000_000.0, "endHz": 146_000_000.0, "topK": 8 } } }),
+    ];
+    for r in &reqs {
+        writeln!(stdin, "{r}").expect("write req");
+    }
+    stdin.flush().expect("flush");
+    drop(stdin);
+
+    let mut read_tool = || -> (Value, Value) {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read reply");
+        let resp: Value = serde_json::from_str(&line).expect("valid json");
+        let text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text content");
+        assert!(
+            text.len() <= cq_protocol::MCP_RESPONSE_BUDGET_BYTES,
+            "exceeded budget: {}",
+            text.len()
+        );
+        let payload: Value = serde_json::from_str(text).expect("tool json");
+        (resp, payload)
+    };
+
+    let (id_resp, id_payload) = read_tool();
+    assert_eq!(id_resp["id"], 1);
+    assert_eq!(id_resp["result"]["isError"], false);
+    assert_eq!(id_resp["result"]["_meta"]["truncated"], false);
+    assert!(id_payload["obw99Hz"].as_f64().is_some_and(f64::is_finite));
+    assert!(id_payload["paprDb"].as_f64().is_some_and(f64::is_finite));
+    assert!(id_payload["spectralFlatness"]
+        .as_f64()
+        .is_some_and(f64::is_finite));
+    assert!(id_payload["envelopeVariation"]
+        .as_f64()
+        .is_some_and(f64::is_finite));
+    assert!(id_payload["constantEnvelopeScore"]
+        .as_f64()
+        .is_some_and(f64::is_finite));
+    assert!(id_payload["carrierPresent"].is_boolean());
+    assert!(
+        !id_payload["candidates"]
+            .as_array()
+            .expect("candidates")
+            .is_empty(),
+        "candidates must not be empty"
+    );
+
+    let (sv_resp, sv_payload) = read_tool();
+    assert_eq!(sv_resp["id"], 2);
+    assert_eq!(sv_resp["result"]["isError"], false);
+    assert_eq!(sv_resp["result"]["_meta"]["truncated"], false);
+    assert_auto_id_json_valid(&sv_payload["autoId"], "stdio rf_survey_band");
+
+    let status = child.wait().expect("wait mcp");
+    assert!(status.success());
+}
