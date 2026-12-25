@@ -1,6 +1,6 @@
 //! Typed JSON-RPC request/response/event structs for the `SDRStudio` Bridge protocol.
 //!
-//! Covers all 36 methods exposed by `studio_bridge/src/main.cpp` while keeping
+//! Covers all 41 methods exposed by `studio_bridge/src/main.cpp` while keeping
 //! wire field names camelCase-compatible with `SdrppBridgeClient.ts`.
 
 use serde::{Deserialize, Serialize};
