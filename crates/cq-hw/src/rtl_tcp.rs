@@ -20,6 +20,9 @@ pub const RTL_TCP_HEADER_LEN: usize = 12;
 /// Default read/write timeout for `rtl_tcp` TCP sockets.
 pub const DEFAULT_RTL_TCP_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Maximum number of complex samples accepted in a single `read_block` call.
+const MAX_RTL_TCP_BLOCK_SAMPLES: usize = 8 * 1024 * 1024;
+
 /// Tuner IC identifiers reported in bytes `4..8` of the `RTL0` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RtlTcpTunerType {
@@ -328,6 +331,11 @@ impl SdrBackend for RtlTcpSource {
         match gain_db {
             None => self.send_command(RtlTcpCommand::SetGainMode(false)),
             Some(db) => {
+                if !db.is_finite() {
+                    return Err(HwError::Protocol(format!(
+                        "rtl_tcp gain must be finite, got {db}"
+                    )));
+                }
                 let tenth_db = (db * 10.0).round() as i32;
                 self.send_command(RtlTcpCommand::SetGainMode(true))?;
                 self.send_command(RtlTcpCommand::SetGain(tenth_db))
@@ -336,7 +344,14 @@ impl SdrBackend for RtlTcpSource {
     }
 
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
-        let needed_bytes = num_samples.saturating_mul(2);
+        if num_samples > MAX_RTL_TCP_BLOCK_SAMPLES {
+            return Err(HwError::Protocol(format!(
+                "rtl_tcp read_block size {num_samples} exceeds limit {MAX_RTL_TCP_BLOCK_SAMPLES}"
+            )));
+        }
+        let needed_bytes = num_samples.checked_mul(2).ok_or_else(|| {
+            HwError::Protocol(format!("rtl_tcp read_block size {num_samples} overflows"))
+        })?;
         self.raw_buf.resize(needed_bytes, 0);
         self.stream
             .read_exact(&mut self.raw_buf[..needed_bytes])
@@ -542,5 +557,86 @@ mod tests {
 
         let auto_cmd = eof_srv.join().expect("join");
         assert_eq!(auto_cmd, RtlTcpCommand::SetGainMode(false).encode());
+    }
+
+    #[test]
+    fn handles_empty_handshake_oversized_reads_nonfinite_gain_and_all_commands() {
+        // Tuner enum round-trip and Display for unknown vendor ID.
+        let other = RtlTcpTunerType::from_u32(99);
+        assert_eq!(other, RtlTcpTunerType::Other(99));
+        assert_eq!(other.as_u32(), 99);
+        assert_eq!(other.to_string(), "Tuner(99)");
+
+        // Verify remaining 5-byte command wire framings.
+        assert_eq!(
+            RtlTcpCommand::SetTestMode(true).encode(),
+            [0x07, 0x00, 0x00, 0x00, 0x01]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetAgcMode(true).encode(),
+            [0x08, 0x00, 0x00, 0x00, 0x01]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetDirectSampling(2).encode(),
+            [0x09, 0x00, 0x00, 0x00, 0x02]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetOffsetTuning(true).encode(),
+            [0x0a, 0x00, 0x00, 0x00, 0x01]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetRtlXtal(28_800_000).encode(),
+            [0x0b, 0x01, 0xB7, 0x74, 0x00]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetTunerXtal(28_800_000).encode(),
+            [0x0c, 0x01, 0xB7, 0x74, 0x00]
+        );
+        assert_eq!(
+            RtlTcpCommand::SetGainByIndex(12).encode(),
+            [0x0d, 0x00, 0x00, 0x00, 0x0C]
+        );
+
+        // Immediate 0-byte EOF during handshake.
+        let eof_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let eof_addr = eof_listener.local_addr().expect("addr");
+        let eof_srv = thread::spawn(move || {
+            let (_sock, _) = eof_listener.accept().expect("accept");
+        });
+        assert!(matches!(
+            RtlTcpSource::connect(eof_addr),
+            Err(HwError::Protocol(_))
+        ));
+        eof_srv.join().expect("join");
+
+        // Oversized read_block and non-finite gain are rejected before touching the wire.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let hdr = RtlTcpDongleInfo {
+                tuner_type: RtlTcpTunerType::E4000,
+                gain_count: 14,
+            };
+            sock.write_all(&hdr.encode()).expect("hdr");
+        });
+        let mut client = RtlTcpSource::connect(addr).expect("connect");
+        assert!(matches!(
+            client.set_gain(Some(f32::NAN)),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.set_gain(Some(f32::INFINITY)),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.read_block(MAX_RTL_TCP_BLOCK_SAMPLES + 1),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.read_block(usize::MAX),
+            Err(HwError::Protocol(_))
+        ));
+        srv.join().expect("join");
     }
 }
