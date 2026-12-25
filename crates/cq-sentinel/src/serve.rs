@@ -65,8 +65,8 @@ pub struct ServeState {
     pub tx: TxState,
     pub tx_interlock: TxSafetyInterlock,
     pub thin_stream: ThinStreamConfig,
-    #[allow(dead_code)]
     pub thin_stream_budget: ThinStreamBudget,
+    pub thin_stream_window_start: Instant,
     pub audio_streaming: bool,
     pub audio_vfo: Option<String>,
     #[allow(dead_code)]
@@ -164,6 +164,7 @@ impl ServeState {
             tx_interlock: TxSafetyInterlock::new(ItuRegion::ItuR1Es),
             thin_stream,
             thin_stream_budget: budget,
+            thin_stream_window_start: Instant::now(),
             audio_streaming: false,
             audio_vfo: Some("Radio".to_string()),
             arbiter,
@@ -281,6 +282,44 @@ impl ServeState {
             timestamp_ms: 0,
             pixels: vec![128u8; 8],
         }
+    }
+
+    /// Reset the Thin-Stream accounting window once at least one second has elapsed.
+    pub fn refresh_thin_stream_window(&mut self) {
+        if self.thin_stream_window_start.elapsed() >= Duration::from_secs(1) {
+            self.thin_stream_budget.reset_window();
+            self.thin_stream_window_start = Instant::now();
+        }
+    }
+
+    /// Encode a binary frame (optionally wrapped in a Thin-Stream envelope) and account
+    /// its byte length against `thin_stream_budget` when `thin_stream` is enabled.
+    /// Returns `None` if the encoded frame is empty or exceeds the remaining budget.
+    pub fn encode_frame_with_budget(
+        &mut self,
+        tag: BinaryFrameTag,
+        seq: u32,
+        raw: Vec<u8>,
+        thin_stream: bool,
+    ) -> Option<Vec<u8>> {
+        let frame = if thin_stream {
+            ThinStreamPacket::new(tag, seq, raw)
+                .map(|p| p.encode())
+                .unwrap_or_default()
+        } else {
+            raw
+        };
+        if frame.is_empty() {
+            return None;
+        }
+        if thin_stream {
+            self.refresh_thin_stream_window();
+            let len = u32::try_from(frame.len()).unwrap_or(u32::MAX);
+            if !self.thin_stream_budget.try_consume(len) {
+                return None;
+            }
+        }
+        Some(frame)
     }
 }
 
@@ -564,21 +603,6 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
     }
 }
 
-fn encode_frame_maybe_thin(
-    tag: BinaryFrameTag,
-    seq: u32,
-    raw: Vec<u8>,
-    thin_stream: bool,
-) -> Vec<u8> {
-    if thin_stream {
-        ThinStreamPacket::new(tag, seq, raw)
-            .map(|p| p.encode())
-            .unwrap_or_default()
-    } else {
-        raw
-    }
-}
-
 #[allow(clippy::too_many_lines)]
 fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_stream: bool) {
     let Ok(mut reader) = ws::server_handshake(&mut stream) else {
@@ -627,7 +651,7 @@ fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_
                 }
 
                 if push_frames {
-                    let frames = {
+                    let frames: Vec<Vec<u8>> = {
                         let mut st = state.lock().expect("state lock");
                         let (sfft, smtr) = st.sample_sfft_and_smtr();
                         let seq1 = st.next_seq();
@@ -638,41 +662,44 @@ fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_
                         let seq3 = st.next_seq();
                         let seq4 = st.next_seq();
                         let seq5 = st.next_seq();
-                        vec![
-                            encode_frame_maybe_thin(
+                        [
+                            st.encode_frame_with_budget(
                                 BinaryFrameTag::Fft,
                                 seq1,
                                 sfft.encode().unwrap_or_default(),
                                 thin_stream,
                             ),
-                            encode_frame_maybe_thin(
+                            st.encode_frame_with_budget(
                                 BinaryFrameTag::Meter,
                                 seq2,
                                 smtr.encode().to_vec(),
                                 thin_stream,
                             ),
-                            encode_frame_maybe_thin(
+                            st.encode_frame_with_budget(
                                 BinaryFrameTag::Audio,
                                 seq3,
                                 saud.encode().unwrap_or_default(),
                                 thin_stream,
                             ),
-                            encode_frame_maybe_thin(
+                            st.encode_frame_with_budget(
                                 BinaryFrameTag::Constellation,
                                 seq4,
                                 scon.encode().unwrap_or_default(),
                                 thin_stream,
                             ),
-                            encode_frame_maybe_thin(
+                            st.encode_frame_with_budget(
                                 BinaryFrameTag::SatelliteImage,
                                 seq5,
                                 simg.encode().unwrap_or_default(),
                                 thin_stream,
                             ),
                         ]
+                        .into_iter()
+                        .flatten()
+                        .collect()
                     };
                     for frame in frames {
-                        if !frame.is_empty() && ws::write_binary(&mut stream, &frame).is_err() {
+                        if ws::write_binary(&mut stream, &frame).is_err() {
                             break;
                         }
                     }
@@ -681,30 +708,33 @@ fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_
             WsMessage::Binary(data) => {
                 // Allow clients to request a fresh SFFT+SMTR snapshot with b"SYNC".
                 if data == b"SYNC" {
-                    let (f1, f2) = {
+                    let frames: Vec<Vec<u8>> = {
                         let mut st = state.lock().expect("state lock");
                         let (sfft, smtr) = st.sample_sfft_and_smtr();
                         let seq1 = st.next_seq();
                         let seq2 = st.next_seq();
-                        (
-                            encode_frame_maybe_thin(
+                        [
+                            st.encode_frame_with_budget(
                                 BinaryFrameTag::Fft,
                                 seq1,
                                 sfft.encode().unwrap_or_default(),
                                 thin_stream,
                             ),
-                            encode_frame_maybe_thin(
+                            st.encode_frame_with_budget(
                                 BinaryFrameTag::Meter,
                                 seq2,
                                 smtr.encode().to_vec(),
                                 thin_stream,
                             ),
-                        )
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect()
                     };
-                    if ws::write_binary(&mut stream, &f1).is_err()
-                        || ws::write_binary(&mut stream, &f2).is_err()
-                    {
-                        break;
+                    for frame in frames {
+                        if ws::write_binary(&mut stream, &frame).is_err() {
+                            break;
+                        }
                     }
                 }
             }
@@ -867,4 +897,51 @@ pub fn run_serve(cfg: ServeConfig) -> ExitCode {
     shutdown.store(true, Ordering::SeqCst);
     let _ = fs::remove_file(&session_path);
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_frame_with_budget_accounts_and_drops_when_thin_stream_enabled() {
+        let mut state = ServeState::new(0, "127.0.0.1".to_string(), 0, false);
+        state.thin_stream_budget = ThinStreamBudget::new(32);
+
+        // First 20-byte payload wrapped in 16-byte header = 36 bytes > 32-byte limit.
+        let dropped = state.encode_frame_with_budget(BinaryFrameTag::Meter, 1, vec![0u8; 20], true);
+        assert!(dropped.is_none());
+        assert_eq!(state.thin_stream_budget.dropped_frames, 1);
+        assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 0);
+
+        // 8-byte payload wrapped in 16-byte header = 24 bytes <= 32-byte limit.
+        let accepted = state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 2, vec![1u8; 8], true)
+            .expect("frame within budget");
+        assert_eq!(accepted.len(), 24);
+        assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 24);
+        assert_eq!(state.thin_stream_budget.remaining_bytes(), 8);
+
+        // Window resets after >= 1s has elapsed.
+        state.thin_stream_window_start = Instant::now()
+            .checked_sub(Duration::from_secs(2))
+            .expect("instant subtraction");
+        state.refresh_thin_stream_window();
+        assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 0);
+        assert_eq!(state.thin_stream_budget.remaining_bytes(), 32);
+    }
+
+    #[test]
+    fn encode_frame_with_budget_bypasses_accounting_when_thin_stream_disabled() {
+        let mut state = ServeState::new(0, "127.0.0.1".to_string(), 0, false);
+        state.thin_stream_budget = ThinStreamBudget::new(4);
+
+        let raw = vec![42u8; 20];
+        let frame = state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 1, raw.clone(), false)
+            .expect("raw frame bypasses budget");
+        assert_eq!(frame, raw);
+        assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 0);
+        assert_eq!(state.thin_stream_budget.dropped_frames, 0);
+    }
 }

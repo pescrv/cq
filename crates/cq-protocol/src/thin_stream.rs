@@ -51,7 +51,8 @@ impl ThinStreamConfig {
         fft_bps.saturating_add(audio_bps).saturating_add(meter_bps)
     }
 
-    /// Returns true if the profile fits inside the 80–300 KB/s Thin-Stream envelope.
+    /// Returns true if the estimated throughput does not exceed
+    /// `THIN_STREAM_MAX_BYTES_PER_SEC` (300 KB/s, upper bound only).
     pub fn is_within_budget(&self) -> bool {
         let bps = self.estimated_bytes_per_sec();
         bps <= THIN_STREAM_MAX_BYTES_PER_SEC
@@ -189,6 +190,27 @@ mod tests {
         assert_eq!(budget.remaining_bytes(), 400);
         budget.reset_window();
         assert_eq!(budget.remaining_bytes(), 1000);
+    }
+
+    #[test]
+    fn thin_stream_is_within_budget_checks_upper_bound_only() {
+        let minimal = ThinStreamConfig {
+            fft_fps: 1,
+            fft_bins: 64,
+            audio_bitrate_kbps: 0,
+            allow_raw_iq_on_lan: false,
+        };
+        assert!(minimal.estimated_bytes_per_sec() < THIN_STREAM_MIN_BYTES_PER_SEC);
+        assert!(minimal.is_within_budget());
+
+        let excessive = ThinStreamConfig {
+            fft_fps: 60,
+            fft_bins: 4096,
+            audio_bitrate_kbps: 128,
+            allow_raw_iq_on_lan: false,
+        };
+        assert!(excessive.estimated_bytes_per_sec() > THIN_STREAM_MAX_BYTES_PER_SEC);
+        assert!(!excessive.is_within_budget());
     }
 
     #[test]
