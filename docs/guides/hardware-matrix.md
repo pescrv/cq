@@ -17,17 +17,18 @@ CQ publishes an **honest hardware matrix**. A device is never listed as *support
 
 ---
 
-## Current Matrix (Waves 1–3)
+## Current Matrix (Wave 3 — `origin/main` `d9738c1`)
 
 | Device / Source | Status in V2 | Driver Strategy | Target Tier | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | Synthetic `SimDevice` | **Tested (CI)** | Pure Rust (`cq-hw`) | Built-in | Generates calibrated IQ blocks for `doctor`, DSP unit tests, and CI. |
 | `rtl_tcp` & `SigMF` v1.0.0 files | **Tested (CI / Loopback)** | Pure Rust (`cq-hw`) | Built-in | Verified with synthetic loopback and round-trip CI tests; live remote hardware soak pending (`B-03`). |
+| **ADALM-Pluto (PlutoSDR)** | **Tested (CI / Loopback)** | Pure Rust TCP `iiod` + embedded AD9361 FIR | Tier 1 | Loopback mock `iiod` server verified in CI (attrs, FIR, open/readbuf/close, errors); zero `libiio` / `libxml2` dependency. Physical HIL still pending (`B-03`). |
+| **SpyServer** (network source) | **Tested (CI / Loopback)** | Pure Rust TCP (`cq-hw`) | Built-in | Loopback mock server verified in CI (handshake, settings, `int16`/`uint8` IQ, discontinuity tracking). Physical HIL still pending (`B-03`). |
 | **RTL-SDR Blog V4** (R828D + HF) | **Scaffolding Ready** | Static `rtl-sdr-blog` + `libusb-1.0` (`hw-rtlsdr-c`) | Tier 1 | udev & DVB blacklist rules shipped in `packaging/linux/`. Live 60-min `2.048 MSPS` soak gate is pending physical HIL (`B-03`). |
-| **ADALM-Pluto (PlutoSDR)** | **In Progress** | Pure Rust TCP `iiod` + embedded AD9361 FIR | Tier 1 | Being implemented in `W3-1`; zero `libiio` / `libxml2` dependency. Physical HIL pending (`B-03`). |
-| **SpyServer** (network source) | **In Progress** | Pure Rust TCP (`cq-hw`) | Built-in | Being implemented in `W3-1`; physical HIL pending (`B-03`). |
-| **Airspy R2 / Mini / HF+** | **Planned** | Static `libairspy` / `libairspyhf` | Tier 1 | Feature-gated C driver behind `SdrBackend`. |
-| **HackRF One** | **Planned** | Static `libhackrf` | Tier 1 | RX/TX hardware; TX gated by `TxSafetyInterlock`. |
+| **HackRF One** | **Scaffolding Ready** | Static `libhackrf` (`hw-hackrf`) | Tier 1 | Feature-gated C boundary compile/clippy-verified only; no host libs or physical HIL yet. TX gated by `TxSafetyInterlock`. |
+| **Airspy R2 / Mini** | **Scaffolding Ready** | Static `libairspy` (`hw-airspy`) | Tier 1 | Feature-gated C boundary compile/clippy-verified only; no host libs or physical HIL yet. |
+| **Airspy HF+** | **Scaffolding Ready** | Static `libairspyhf` (`hw-airspyhf`) | Tier 1 | Feature-gated C boundary compile/clippy-verified only; no host libs or physical HIL yet. |
 | **LimeSDR** | **Untested** | Runtime `dlopen` of `libSoapySDR` (`hw-soapy-dlopen`) | Tier 2 | Testers welcome. |
 | **BladeRF** | **Untested** | Runtime `dlopen` of `libSoapySDR` (`hw-soapy-dlopen`) | Tier 2 | Testers welcome. |
 | **USRP (Ettus)** | **Untested** | Runtime `dlopen` of `libSoapySDR` (`hw-soapy-dlopen`) | Tier 2 | Testers welcome. |
@@ -56,8 +57,10 @@ A single RTL-SDR has **one local oscillator (LO)** with roughly **2 MHz** usable
 ## What Does NOT Work Yet
 
 - **Physical RTL-SDR Blog V4 soak & live USB capture (`B-03`):** `hw-rtlsdr-c` scaffolding and synthetic `SimDevice` / `rtl_tcp` / `SigMF v1.0.0` loopback tests pass in CI, but live 60-minute `2.048 MSPS` physical hardware soak testing is still pending HIL.
-- **Physical `PlutoSDR iiod` and `SpyServer` verification:** Active implementation is underway (`W3-1`); no physical hardware verification yet.
-- **Automated `cq-sentinel doctor --fix` remediation:** Scheduled after bootstrap.
+- **Physical `PlutoSDR iiod` and `SpyServer` verification (`B-03`):** Both pure-Rust TCP clients pass loopback mock tests in CI; physical hardware testing is still pending HIL.
+- **Host-linked C driver libraries & HIL for `hw-hackrf`, `hw-airspy`, `hw-airspyhf`:** Feature-gated static C boundaries are compile/clippy-verified only; no host libs or physical HIL verification yet.
+- **Automated system file mutation in `cq-sentinel doctor --fix`:** Today `--fix` emits a non-destructive dry-run remediation plan (`fix_plan_*` / `doctor_fix_plan`) without modifying system files.
+- **External reference benchmark measurements (`B-03`):** `benchmarks/` now ships `compare_wsjtx.sh`, `compare_direwolf.sh`, `compare_readsb.sh`, and Draft 2020-12 `results_schema.json`, enforcing honest `dry_run`/`skipped` (`measured: false`) vs `measured` (`measured: true`) records; zero fabricated results are published.
 - **Meteor-M2 LRPT live decoding:** Design tracked in [`docs/rfcs/0001-meteor-m2-lrpt.md`](../rfcs/0001-meteor-m2-lrpt.md); native decoding and real-pass verification remain pending Phase 4.
 - **Hardware-in-the-loop (HIL) nightly CI runner with physical Blog V4:** Pending runner provisioning (`B-03`).
 

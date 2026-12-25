@@ -31,7 +31,7 @@
       <div class="container">
         <div class="status-line">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>Phase 0 bootstrap &middot; private pre-release &middot; AGPL-3.0-or-later</span>
+          <span>Wave 3 merged (<code>d9738c1</code>) &middot; private pre-release &middot; AGPL-3.0-or-later</span>
         </div>
         <h1>One Rust binary for real radio hardware.</h1>
         <p class="pitch">
@@ -46,9 +46,9 @@
           <a class="btn" href="https://github.com/pescrv/cq">github.com/pescrv/cq</a>
         </div>
 
-        <div class="terminal" aria-label="Phase 0 doctor CLI output">
+        <div class="terminal" aria-label="cq-sentinel doctor CLI output">
           <div class="terminal-bar">
-            <span>cq-sentinel &mdash; Phase 0 bootstrap (active subcommand)</span>
+            <span>cq-sentinel &mdash; doctor, spectrum, tune, scan, decode, record, sat, watch, mcp, serve</span>
             <span>exit 0</span>
           </div>
           <pre><code><span class="t-prompt">$</span> cargo run -p cq-sentinel -- doctor --json
@@ -165,33 +165,45 @@
                 <td>Built-in</td>
               </tr>
               <tr>
-                <td>RTL-SDR Blog V4 (R828D + HF)</td>
-                <td><span class="badge badge-warn">Scaffolding Ready</span></td>
-                <td>Static <code>rtl-sdr-blog</code> + <code>libusb-1.0</code> (<code>hw-rtlsdr-c</code>)</td>
-                <td>Tier 1</td>
-              </tr>
-              <tr>
-                <td><code>rtl_tcp</code> / <code>SigMF</code> v1.0.0 files</td>
-                <td><span class="badge badge-warn">In Progress</span></td>
+                <td><code>rtl_tcp</code> &amp; <code>SigMF</code> v1.0.0 files</td>
+                <td><span class="badge badge-ok">Tested (CI / Loopback)</span></td>
                 <td>Pure Rust (<code>cq-hw</code>)</td>
                 <td>Built-in</td>
               </tr>
               <tr>
                 <td>ADALM-Pluto (PlutoSDR)</td>
-                <td><span class="badge badge-muted">Planned</span></td>
-                <td>Pure Rust TCP <code>iiod</code> + AD9361 FIR</td>
+                <td><span class="badge badge-ok">Tested (CI / Loopback)</span></td>
+                <td>Pure Rust TCP <code>iiod</code> + AD9361 FIR (HIL pending <code>B-03</code>)</td>
                 <td>Tier 1</td>
               </tr>
               <tr>
-                <td>Airspy R2 / Mini / HF+</td>
-                <td><span class="badge badge-muted">Planned</span></td>
-                <td>Static <code>libairspy</code> / <code>libairspyhf</code></td>
+                <td>SpyServer (network source)</td>
+                <td><span class="badge badge-ok">Tested (CI / Loopback)</span></td>
+                <td>Pure Rust TCP (<code>cq-hw</code>; HIL pending <code>B-03</code>)</td>
+                <td>Built-in</td>
+              </tr>
+              <tr>
+                <td>RTL-SDR Blog V4 (R828D + HF)</td>
+                <td><span class="badge badge-warn">Scaffolding Ready</span></td>
+                <td>Static <code>rtl-sdr-blog</code> + <code>libusb-1.0</code> (<code>hw-rtlsdr-c</code>; HIL pending <code>B-03</code>)</td>
                 <td>Tier 1</td>
               </tr>
               <tr>
                 <td>HackRF One</td>
-                <td><span class="badge badge-muted">Planned</span></td>
-                <td>Static <code>libhackrf</code> (TX gated by <code>TxSafetyInterlock</code>)</td>
+                <td><span class="badge badge-warn">Scaffolding Ready</span></td>
+                <td>Static <code>libhackrf</code> (<code>hw-hackrf</code>; compile/clippy only)</td>
+                <td>Tier 1</td>
+              </tr>
+              <tr>
+                <td>Airspy R2 / Mini</td>
+                <td><span class="badge badge-warn">Scaffolding Ready</span></td>
+                <td>Static <code>libairspy</code> (<code>hw-airspy</code>; compile/clippy only)</td>
+                <td>Tier 1</td>
+              </tr>
+              <tr>
+                <td>Airspy HF+</td>
+                <td><span class="badge badge-warn">Scaffolding Ready</span></td>
+                <td>Static <code>libairspyhf</code> (<code>hw-airspyhf</code>; compile/clippy only)</td>
                 <td>Tier 1</td>
               </tr>
               <tr>
@@ -210,7 +222,7 @@
       <div class="container">
         <h2>Reproducible Benchmarks</h2>
         <p class="section-lead">
-          No synthetic screenshots or unverified claims. Every decoder and USB pipeline gate compares against established reference tools on pinned SigMF fixtures. Results will be published here as Phases 1&ndash;4 complete.
+          No synthetic screenshots or unverified claims. Comparison harnesses (<code>compare_wsjtx.sh</code>, <code>compare_direwolf.sh</code>, <code>compare_readsb.sh</code>) emit Draft 2020-12 <code>results_schema.json</code> records distinguishing <code>dry_run</code>/<code>skipped</code> (<code>measured: false</code>) from real <code>measured</code> runs. External hardware measurements remain pending (<code>B-03</code>).
         </p>
         <div class="table-wrap">
           <table>
@@ -227,37 +239,37 @@
                 <td>USB / Ring Buffer</td>
                 <td>Physical Blog V4 @ 2.048 / 2.4 MSPS</td>
                 <td>60 min continuous, 0 dropped blocks, bounded RSS</td>
-                <td><span class="badge badge-muted">Pending v0.1</span></td>
+                <td><span class="badge badge-muted">Pending HIL (B-03)</span></td>
               </tr>
               <tr>
                 <td>Hot-Path DSP</td>
-                <td>CI allocator counter test</td>
+                <td>CI allocator counter test (<code>cq-dsp::zero_alloc</code>)</td>
                 <td>0 heap allocations per <code>IqBlock</code></td>
-                <td><span class="badge badge-muted">Pending v0.1</span></td>
+                <td><span class="badge badge-ok">0 alloc (CI, 200 iter)</span></td>
               </tr>
               <tr>
                 <td>FT8 / FT4</td>
-                <td><code>WSJT-X</code> (<code>jt9</code>)</td>
+                <td><code>WSJT-X</code> (<code>jt9</code>) via <code>compare_wsjtx.sh</code></td>
                 <td>Parity at &minus;15 / &minus;18 / &minus;19.0 / &minus;21 dB (AWGN + fading)</td>
-                <td><span class="badge badge-muted">Pending v0.2</span></td>
+                <td><span class="badge badge-warn">Harness Ready (B-03)</span></td>
               </tr>
               <tr>
                 <td>APRS (1200 AFSK)</td>
-                <td><code>Dire Wolf</code> (WA8LMF TNC Test CD)</td>
+                <td><code>Dire Wolf</code> (WA8LMF) via <code>compare_direwolf.sh</code></td>
                 <td>&ge; decoded frame count</td>
-                <td><span class="badge badge-muted">Pending v0.2</span></td>
+                <td><span class="badge badge-warn">Harness Ready (B-03)</span></td>
               </tr>
               <tr>
                 <td>ADS-B (1090 MHz)</td>
-                <td><code>readsb</code> / <code>dump1090</code></td>
+                <td><code>readsb</code> / <code>dump1090</code> via <code>compare_readsb.sh</code></td>
                 <td>Valid CRC frames/min on identical IQ</td>
-                <td><span class="badge badge-muted">Pending v0.2</span></td>
+                <td><span class="badge badge-warn">Harness Ready (B-03)</span></td>
               </tr>
               <tr>
                 <td>NOAA APT &amp; Meteor-M2 LRPT</td>
                 <td><code>SatDump</code></td>
                 <td>&ge; 95% CADU parity on &ge; 5 real M2-3/M2-4 passes</td>
-                <td><span class="badge badge-muted">Pending v0.4</span></td>
+                <td><span class="badge badge-muted">Pending v0.4 / B-03</span></td>
               </tr>
             </tbody>
           </table>

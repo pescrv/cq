@@ -1,14 +1,14 @@
 # MCP Safety & Threat Model
 
-`cq-sentinel mcp` exposes a native **Model Context Protocol (MCP)** server over stdio/HTTP (scheduled for Phase 2 / `v0.2`). Rather than marketing "AI-powered radio", CQ treats MCP as **deterministic, RX-only RPC** in the lineage of Hamlib's `rigctld`.
+`cq-sentinel mcp` now ships a native **Model Context Protocol (MCP)** server over stdio JSON-RPC 2.0 (merged in Wave 3 on `origin/main` `d9738c1`). Rather than marketing "AI-powered radio", CQ treats MCP as **deterministic, RX-only RPC** in the lineage of Hamlib's `rigctld`.
 
 ---
 
 ## Design Lineage: `rigctld` for Modern Clients
 
-Amateur radio has used simple, scriptable control daemons over local sockets for decades (`rigctld` on TCP `:4532`). `cq-sentinel` keeps `rigctl` compatibility and adds a small, typed MCP surface so local tools and coding/operator assistants can inspect spectrum, decode standard protocols, or schedule satellite captures **without** fragile shell-outs, Python glue, or Node.js wrappers.
+Amateur radio has used simple, scriptable control daemons over local sockets for decades (`rigctld` on TCP `:4532`). `cq-sentinel serve` ships a compatible `rigctl` TCP server on `:4532` alongside a pure-Rust RFC 6455 Bridge WebSocket (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames on `:5259`), and `cq-sentinel mcp` auto-attaches to a running daemon via `$XDG_RUNTIME_DIR/cq-sentinel/session.json`. This lets local tools and coding/operator assistants inspect spectrum, decode standard protocols, or schedule satellite captures **without** fragile shell-outs, Python glue, or Node.js wrappers.
 
-Every tool performs deterministic DSP inside `cq-sentinel` and returns bounded, structured JSON (target `~4 KB` response cap) with async `JobId` handles for operations longer than ~5 seconds.
+Every tool performs deterministic DSP inside `cq-sentinel` and returns bounded, structured JSON (`~4 KB` response cap via `enforce_response_budget`) with async `JobId` handles for operations longer than ~5 seconds.
 
 ---
 
@@ -19,7 +19,7 @@ Every tool performs deterministic DSP inside `cq-sentinel` and returns bounded, 
 | Receive / spectrum / demod / decode | Enabled | Read-only observation of RF spectrum. |
 | Satellite prediction & Doppler capture | Enabled (async `JobId`) | Uses `DeviceArbiter` priority leases cleanly. |
 | SigMF recording & replay | Enabled | Bounded disk writes to local storage. |
-| `rf_tx_loopback` | Enabled (loopback / SigMF only) | Lets users test modulation/demodulation chains with zero RF emitted. |
+| `rf_tx_loopback` | Opt-in (`--allow-loopback-tx`, loopback / SigMF only) | Lets users test modulation/demodulation chains with zero RF emitted. |
 | Real RF transmission | **Disabled** | Never triggerable over MCP by default or from untrusted data. |
 
 ---
@@ -50,9 +50,9 @@ If a client feeds decoded RF strings directly into an LLM context, a malicious t
 
 ---
 
-## Curated MCP Tool Surface (~12 Tools)
+## Curated MCP Tool Surface (12 Capabilities / 14 Tool Names)
 
-Target tool catalog documented in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md):
+Shipped in `curated_mcp_tools()` (`crates/cq-protocol/src/mcp.rs`) and handled by `cq-sentinel mcp` (`crates/cq-sentinel/src/mcp.rs`):
 
 | Tool | Purpose |
 | :--- | :--- |
