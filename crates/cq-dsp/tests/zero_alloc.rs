@@ -4,9 +4,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use cq_dsp::{
-    iq_pool, AmDemod, AmMode, ClockDriftLoop, CwDemod, FarrowResamplerF32, HalfBandCascade,
-    HalfBandOrder, Nco, NfmConfig, NfmDemod, Sideband, SpectrumConfig, SpectrumEngine, SsbDemod,
-    WfmDemod, WienerDnr, WienerDnrConfig, WindowType,
+    classify_signal, iq_pool, AmDemod, AmMode, AmModulator, ClockDriftLoop, CwDemod, CwModulator,
+    FarrowResamplerF32, FmModulator, HalfBandCascade, HalfBandOrder, Nco, NfmConfig, NfmDemod,
+    Sideband, SpectrumConfig, SpectrumEngine, SsbDemod, SsbModulator, WfmDemod, WienerDnr,
+    WienerDnrConfig, WindowType,
 };
 use num_complex::Complex32;
 
@@ -87,6 +88,11 @@ fn hot_path_dsp_performs_zero_heap_allocations() {
     let mut resampler = FarrowResamplerF32::new(48_000.0, 48_000.0);
     let mut drift_loop = ClockDriftLoop::for_audio_48k(48_000.0);
     let mut dnr = WienerDnr::new(WienerDnrConfig::default());
+    let mut cw_tx = CwModulator::standard(12_000.0, 20.0);
+    let mut fm_tx = FmModulator::nfm(48_000.0);
+    let mut am_tx = AmModulator::standard(48_000.0);
+    let mut ssb_tx = SsbModulator::new(Sideband::Usb);
+    let mut tx_iq = vec![Complex32::new(0.0, 0.0); BLOCK];
 
     let mut audio_a = vec![0.0_f32; BLOCK];
     let mut audio_b = vec![0.0_f32; BLOCK];
@@ -119,6 +125,11 @@ fn hot_path_dsp_performs_zero_heap_allocations() {
 
             let _ = resampler.process_with_loop(&audio_a, &mut audio_b, &mut drift_loop, 0.25);
             let _ = dnr.process(&audio_b, &mut audio_c);
+            let _ = classify_signal(&blk.samples, &waterfall_row, 48_000.0);
+            let _ = cw_tx.process_key(iter.is_multiple_of(2), &mut tx_iq);
+            let _ = fm_tx.process(&audio_c, &mut tx_iq);
+            let _ = am_tx.process(&audio_c, &mut tx_iq);
+            let _ = ssb_tx.process(&audio_c, &mut tx_iq);
 
             rx.release(blk);
         }
