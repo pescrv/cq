@@ -87,6 +87,10 @@ impl SimpleSquelch {
     pub fn is_open(&self) -> bool {
         self.open
     }
+
+    pub fn reset(&mut self) {
+        self.open = false;
+    }
 }
 
 /// Numerically Controlled Oscillator (NCO) for zero-alloc complex frequency translation.

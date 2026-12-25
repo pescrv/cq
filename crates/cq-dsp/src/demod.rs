@@ -166,9 +166,17 @@ impl FmDiscriminator {
 
     #[inline]
     pub fn process_sample(&mut self, s: Complex32) -> f32 {
+        if !s.re.is_finite() || !s.im.is_finite() {
+            self.prev = Complex32::new(1.0, 0.0);
+            return 0.0;
+        }
         let prod = s * self.prev.conj();
         self.prev = s;
-        prod.im.atan2(prod.re)
+        if prod.re.is_finite() && prod.im.is_finite() {
+            prod.im.atan2(prod.re)
+        } else {
+            0.0
+        }
     }
 }
 
@@ -368,6 +376,7 @@ impl NfmDemod {
         self.de_emph.reset();
         self.lpf.reset();
         self.dc_block.reset();
+        self.squelch.reset();
         self.ctcss.reset();
         self.burst_hold_remaining = 0;
         self.burst_rejected_total = 0;
@@ -388,6 +397,15 @@ impl NfmDemod {
 
     /// Demodulate `input` IQ samples into `output` audio samples (zero allocations).
     pub fn process(&mut self, input: &[Complex32], output: &mut [f32]) -> NfmStats {
+        if input.is_empty() {
+            return NfmStats {
+                rf_power_dbfs: crate::DBFS_FLOOR,
+                squelch_open: self.squelch.is_open(),
+                ctcss_hz: self.ctcss.detected_tone_hz(),
+                ctcss_snr_db: self.ctcss.last_snr_db(),
+                burst_rejected_samples: 0,
+            };
+        }
         let rf_power_dbfs = mean_power_dbfs(input);
         let squelch_open = self.squelch.update(rf_power_dbfs);
         let n = input.len().min(output.len());
@@ -517,7 +535,7 @@ impl AmDemod {
         let denom = 1.0 + 2.0 * zeta * bw + bw * bw;
         let pll_prop = (4.0 * zeta * bw) / denom;
         let pll_integ = (4.0 * bw * bw) / denom;
-        let max_pll_freq = TAU * 2_500.0 / sample_rate_hz.max(1.0);
+        let max_pll_freq = (TAU * 2_500.0 / sample_rate_hz.max(1.0)).min(PI);
 
         Self {
             mode,
@@ -569,7 +587,8 @@ impl AmDemod {
                     let (sin_p, cos_p) = self.pll_phase.sin_cos();
                     let mixed = s * Complex32::new(cos_p, -sin_p);
                     let mag = mixed.norm();
-                    let err = if mag > 1.0e-6 {
+                    let valid_mag = mag > 1.0e-6 && mag.is_finite();
+                    let err = if valid_mag {
                         mixed.im.atan2(mixed.re)
                     } else {
                         0.0
@@ -582,7 +601,7 @@ impl AmDemod {
                     } else if self.pll_phase <= -TAU {
                         self.pll_phase += TAU;
                     }
-                    let coh = if mag > 1.0e-6 {
+                    let coh = if valid_mag {
                         (mixed.re / mag).abs()
                     } else {
                         0.0
@@ -591,6 +610,7 @@ impl AmDemod {
                     mixed.re
                 }
             };
+            let det = if det.is_finite() { det } else { 0.0 };
             let y = self.dc_block.process_sample(det);
             output[i] = self.lpf.process_sample(y);
         }
@@ -919,5 +939,79 @@ mod tests {
 
         let sel_db = 20.0 * (rms_f32(&out_d[512..]) / rms_f32(&out_q[512..]).max(1.0e-7)).log10();
         assert!(sel_db > 45.0, "CW selectivity too low: {sel_db} dB");
+    }
+
+    #[test]
+    fn all_demods_handle_zero_len_silence_and_extreme_amplitude_without_nan() {
+        let sr = 48_000.0_f32;
+        let mut nfm = NfmDemod::new(NfmConfig {
+            squelch_threshold_dbfs: -20.0,
+            ..NfmConfig::standard(sr)
+        });
+        let mut wfm = WfmDemod::broadcast_eu(240_000.0);
+        let mut am_env = AmDemod::new(sr, 4_000.0, AmMode::Envelope);
+        let mut am_sam = AmDemod::new(sr, 4_000.0, AmMode::Synchronous);
+        let mut usb = SsbDemod::new(12_000.0, Sideband::Usb, 3_000.0);
+        let mut lsb = SsbDemod::new(12_000.0, Sideband::Lsb, 3_000.0);
+        let mut cw = CwDemod::new(12_000.0, 700.0, 400.0);
+
+        let mut empty_out = [];
+        assert_eq!(nfm.process(&[], &mut empty_out).burst_rejected_samples, 0);
+        assert_eq!(wfm.process(&[], &mut empty_out), 0);
+        assert_eq!(am_env.process(&[], &mut empty_out), 0);
+        assert_eq!(am_sam.process(&[], &mut empty_out), 0);
+        assert_eq!(usb.process(&[], &mut empty_out), 0);
+        assert_eq!(lsb.process(&[], &mut empty_out), 0);
+        assert_eq!(cw.process(&[], &mut empty_out), 0);
+
+        // Open NFM squelch, then verify zero-length input preserves squelch state and reset closes it.
+        let carrier = vec![Complex32::new(1.0, 0.0); 128];
+        let mut out = vec![0.0_f32; 128];
+        assert!(nfm.process(&carrier, &mut out).squelch_open);
+        assert!(nfm.process(&[], &mut empty_out).squelch_open);
+        nfm.reset();
+        assert!(!nfm.is_squelch_open());
+
+        let silence = vec![Complex32::new(0.0, 0.0); 256];
+        let high_amp: Vec<Complex32> = (0..256)
+            .map(|i| {
+                let p = TAU * 1_000.0 * (i as f32) / sr;
+                Complex32::new(1.0e3 * p.cos(), 1.0e3 * p.sin())
+            })
+            .collect();
+        let overflow_amp = vec![Complex32::new(1.0e20, -1.0e20); 256];
+
+        for buf in [&silence, &high_amp, &overflow_amp] {
+            let mut o = vec![0.0_f32; buf.len()];
+            nfm.process(buf, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()), "NFM non-finite output");
+            wfm.process(buf, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()), "WFM non-finite output");
+            am_env.process(buf, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()), "AM env non-finite output");
+            am_sam.process(buf, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()), "SAM non-finite output");
+            usb.process(buf, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()), "USB non-finite output");
+            lsb.process(buf, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()), "LSB non-finite output");
+            cw.process(buf, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()), "CW non-finite output");
+        }
+
+        // After extreme amplitude, SAM must still track a normal offset carrier without NaN lock_metric.
+        am_sam.reset();
+        let recovery: Vec<Complex32> = (0..24_000)
+            .map(|i| {
+                let t = (i as f32) / sr;
+                let env = 1.0 + 0.5 * (TAU * 1_000.0 * t).sin();
+                let p = TAU * 100.0 * t;
+                Complex32::new(env * p.cos(), env * p.sin())
+            })
+            .collect();
+        let mut rec_out = vec![0.0_f32; recovery.len()];
+        am_sam.process(&recovery, &mut rec_out);
+        assert!(am_sam.is_carrier_locked());
+        assert!(rec_out.iter().all(|x| x.is_finite()));
     }
 }

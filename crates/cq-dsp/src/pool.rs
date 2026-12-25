@@ -364,4 +364,21 @@ mod tests {
         rx.release(b2);
         assert_eq!(tx.reclaimed_blocks(), 3);
     }
+
+    #[test]
+    fn pool_handles_zero_length_and_oversized_slice_push() {
+        let (mut tx, mut rx) = iq_pool(2, 8);
+        assert!(tx.push_slice(&[], 145_775_000, 2_048_000, 10));
+        let empty = rx.try_pop().expect("empty block");
+        assert_eq!(empty.samples.len(), 0);
+        assert_eq!(empty.sequence, 0);
+        rx.release(empty);
+
+        let oversized = [Complex32::new(1.0, -1.0); 32];
+        assert!(tx.push_slice(&oversized, 145_775_000, 2_048_000, 20));
+        let trunc = rx.try_pop().expect("truncated block");
+        assert_eq!(trunc.samples.len(), 8);
+        assert_eq!(trunc.sequence, 1);
+        rx.release(trunc);
+    }
 }

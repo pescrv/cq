@@ -493,10 +493,9 @@ impl SpyServerSource {
 
     /// Set IQ decimation stage (`sample_rate = maximum_sample_rate >> decimation`).
     pub fn set_iq_decimation(&mut self, stage: u32) -> Result<(), HwError> {
-        let clamped = stage.clamp(
-            self.server_info.minimum_iq_decimation,
-            self.server_info.decimation_stage_count,
-        );
+        let min_stage = self.server_info.minimum_iq_decimation;
+        let max_stage = self.server_info.decimation_stage_count.max(min_stage);
+        let clamped = stage.clamp(min_stage, max_stage);
         self.set_setting(SETTING_IQ_DECIMATION, clamped)?;
         self.iq_decimation = clamped;
         self.sample_rate_hz = effective_rate(self.server_info.maximum_sample_rate, clamped);
@@ -860,5 +859,117 @@ mod tests {
                 (SETTING_STREAMING_ENABLED, 1),
             ]
         );
+    }
+
+    #[test]
+    fn rejects_oversized_body_missing_device_info_and_handles_malformed_ranges() {
+        // Odd/unaligned IQ payloads truncate trailing incomplete bytes cleanly.
+        assert_eq!(decode_uint8_iq(&[128, 128, 255]).len(), 1);
+        assert_eq!(decode_int16_iq(&[0, 0, 0, 0, 1, 2]).len(), 1);
+        assert!(matches!(
+            SpyServerDeviceInfo::parse(&[0u8; 10]),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            SpyServerClientSync::parse(&[0u8; 10]),
+            Err(HwError::Protocol(_))
+        ));
+
+        // Oversized body_size (> 16 MiB) must be rejected immediately without allocating.
+        let big_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let big_addr = big_listener.local_addr().expect("addr");
+        let big_srv = thread::spawn(move || {
+            let (mut sock, _) = big_listener.accept().expect("accept");
+            let _ = read_cmd(&mut sock);
+            let hdr = SpyServerMessageHeader {
+                protocol_id: SPYSERVER_PROTOCOL_VERSION,
+                message_type: MSG_TYPE_DEVICE_INFO,
+                stream_type: 0,
+                sequence_number: 0,
+                body_size: (MAX_SPYSERVER_BODY_BYTES + 1) as u32,
+            };
+            sock.write_all(&hdr.encode()).expect("write hdr");
+        });
+        assert!(matches!(
+            SpyServerSource::connect(big_addr),
+            Err(HwError::Protocol(_))
+        ));
+        big_srv.join().expect("join");
+
+        // Missing MSG_TYPE_DEVICE_INFO after MAX_HANDSHAKE_FRAMES returns Protocol error.
+        let no_info_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let no_info_addr = no_info_listener.local_addr().expect("addr");
+        let no_info_srv = thread::spawn(move || {
+            let (mut sock, _) = no_info_listener.accept().expect("accept");
+            let _ = read_cmd(&mut sock);
+            for seq in 0..MAX_HANDSHAKE_FRAMES {
+                write_frame(&mut sock, MSG_TYPE_PONG, 0, seq as u32, &[]);
+            }
+        });
+        assert!(matches!(
+            SpyServerSource::connect(no_info_addr),
+            Err(HwError::Protocol(_))
+        ));
+        no_info_srv.join().expect("join");
+
+        // Truncated frame body returns EndOfStream.
+        let trunc_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let trunc_addr = trunc_listener.local_addr().expect("addr");
+        let trunc_srv = thread::spawn(move || {
+            let (mut sock, _) = trunc_listener.accept().expect("accept");
+            let _ = read_cmd(&mut sock);
+            let hdr = SpyServerMessageHeader {
+                protocol_id: SPYSERVER_PROTOCOL_VERSION,
+                message_type: MSG_TYPE_DEVICE_INFO,
+                stream_type: 0,
+                sequence_number: 0,
+                body_size: SPYSERVER_DEVICE_INFO_LEN as u32,
+            };
+            sock.write_all(&hdr.encode()).expect("write hdr");
+            sock.write_all(&[0u8; 8]).expect("write truncated body");
+        });
+        assert!(matches!(
+            SpyServerSource::connect(trunc_addr),
+            Err(HwError::EndOfStream)
+        ));
+        trunc_srv.join().expect("join");
+
+        // Malformed minimum_iq_decimation > decimation_stage_count must not panic in set_iq_decimation.
+        let mal_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mal_addr = mal_listener.local_addr().expect("addr");
+        let mal_srv = thread::spawn(move || {
+            let (mut sock, _) = mal_listener.accept().expect("accept");
+            let _ = read_cmd(&mut sock);
+            let dev = SpyServerDeviceInfo {
+                device_type: SpyServerDeviceType::RtlSdr,
+                device_serial: 1,
+                maximum_sample_rate: 2_048_000,
+                maximum_bandwidth: 2_048_000,
+                decimation_stage_count: 1,
+                gain_stage_count: 1,
+                maximum_gain_index: 20,
+                minimum_frequency: 24_000_000,
+                maximum_frequency: 1_766_000_000,
+                resolution: 8,
+                minimum_iq_decimation: 3,
+                forced_iq_format: STREAM_FORMAT_UINT8,
+            };
+            write_frame(&mut sock, MSG_TYPE_DEVICE_INFO, 0, 0, &dev.encode());
+            // Read mode, format, and decimation settings.
+            for _ in 0..3 {
+                let _ = read_cmd(&mut sock);
+            }
+        });
+        let mut client = SpyServerSource::connect(mal_addr).expect("connect");
+        client.set_iq_decimation(0).expect("no panic");
+        assert!(matches!(
+            client.tune(u64::from(u32::MAX) + 1),
+            Err(HwError::Protocol(_))
+        ));
+        assert_eq!(
+            client.set_sample_rate(0).err(),
+            Some(HwError::InvalidSampleRate(0))
+        );
+        mal_srv.join().expect("join");
     }
 }

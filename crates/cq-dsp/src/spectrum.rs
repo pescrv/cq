@@ -312,4 +312,36 @@ mod tests {
             "expected ~-3 dB after 50% power avg, got {p1}"
         );
     }
+
+    #[test]
+    fn spectrum_handles_empty_short_oversized_silence_and_high_amp() {
+        let mut engine = SpectrumEngine::new(SpectrumConfig {
+            fft_size: 64,
+            window: WindowType::FlatTop,
+            avg_alpha: 0.0,
+            offset_db: 0.0,
+        });
+
+        let bins = engine.process_block(&[]);
+        assert_eq!(bins.len(), 64);
+        assert!(bins.iter().all(|&b| b == DBFS_FLOOR));
+        assert_eq!(engine.peak_bin(), (0, DBFS_FLOOR));
+        assert_eq!(engine.noise_floor_dbfs(), DBFS_FLOOR);
+
+        let mut short_row = [0.0_f32; 16];
+        assert_eq!(engine.process_waterfall_row(&[], &mut short_row), 16);
+        assert!(short_row.iter().all(|&b| b == DBFS_FLOOR));
+        assert_eq!(engine.process_waterfall_row(&[], &mut []), 0);
+
+        let oversized = complex_tone(128, 8.0, 64.0, 1.0e5);
+        let hi_bins = engine.process_block(&oversized);
+        assert!(hi_bins.iter().all(|b| b.is_finite()));
+
+        assert_eq!(
+            bin_to_freq_hz(5, 0, 145_000_000.0, 2_048_000.0),
+            145_000_000.0
+        );
+        engine.reset();
+        assert!(engine.last_dbfs().iter().all(|&b| b == DBFS_FLOOR));
+    }
 }

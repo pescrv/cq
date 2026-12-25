@@ -175,7 +175,10 @@ impl WienerDnr {
         for k in 0..bins {
             let inst_psd = self.spectrum[k].norm_sqr() * self.inv_fft_size;
 
-            if is_init {
+            if !inst_psd.is_finite() {
+                self.gain[k] = 1.0;
+                self.prev_enh_psd[k] = self.noise_psd[k].max(1.0e-10);
+            } else if is_init {
                 if self.frames_seen == 0 {
                     self.noise_psd[k] = inst_psd.max(1.0e-10);
                 } else {
@@ -197,10 +200,19 @@ impl WienerDnr {
                 let gamma = inst_psd / n_psd;
                 let post_snr = (gamma - 1.0).max(0.0);
                 let xi = alpha_dd * (self.prev_enh_psd[k] / n_psd) + (1.0 - alpha_dd) * post_snr;
-                let target_gain = (xi / (xi + over_sub)).clamp(g_floor, 1.0);
+                let target_gain = if xi.is_finite() {
+                    (xi / (xi + over_sub)).clamp(g_floor, 1.0)
+                } else {
+                    1.0
+                };
                 let g = g_smooth * self.gain[k] + (1.0 - g_smooth) * target_gain;
-                self.gain[k] = g;
-                self.prev_enh_psd[k] = g * g * inst_psd;
+                self.gain[k] = if g.is_finite() {
+                    g.clamp(g_floor, 1.0)
+                } else {
+                    1.0
+                };
+                let enh = self.gain[k] * self.gain[k] * inst_psd;
+                self.prev_enh_psd[k] = if enh.is_finite() { enh } else { n_psd };
             }
 
             self.spectrum[k] *= self.gain[k];
@@ -283,5 +295,50 @@ mod tests {
             out_tone_rms > expected_tone_rms * 0.85,
             "tone attenuated too much: out={out_tone_rms}, expected~{expected_tone_rms}"
         );
+    }
+
+    #[test]
+    fn wiener_dnr_handles_zero_len_silence_high_amp_and_chunking() {
+        let mut dnr = WienerDnr::new(WienerDnrConfig {
+            fft_size: 128,
+            gain_floor: 0.0,
+            init_noise_frames: 0,
+            ..WienerDnrConfig::default()
+        });
+
+        let mut empty_out = [];
+        assert_eq!(dnr.process(&[], &mut empty_out), 0);
+
+        let silence = vec![0.0_f32; 1024];
+        let mut out = vec![0.0_f32; 1024];
+        assert_eq!(dnr.process(&silence, &mut out), 1024);
+        assert!(out.iter().all(|&x| x == 0.0));
+
+        // High-amplitude and overflow-scale bursts must remain finite (no inf/inf or 0*inf NaN).
+        let high_amp: Vec<f32> = (0..1024).map(|i| 1.0e6 * (0.1 * i as f32).sin()).collect();
+        dnr.process(&high_amp, &mut out);
+        assert!(out.iter().all(|x| x.is_finite()));
+
+        let overflow = vec![1.0e20_f32; 512];
+        let mut ov_out = vec![0.0_f32; 512];
+        dnr.process(&overflow, &mut ov_out);
+        assert!(ov_out.iter().all(|x| x.is_finite()));
+
+        // Streaming recovery after extreme amplitude must remain finite.
+        let normal: Vec<f32> = (0..1024).map(|i| 0.3 * (0.05 * i as f32).sin()).collect();
+        dnr.process(&normal, &mut out);
+        assert!(out.iter().all(|x| x.is_finite()));
+
+        // Verify single-sample streaming matches bulk processing bit-for-bit after reset.
+        dnr.reset();
+        let mut bulk = vec![0.0_f32; normal.len()];
+        dnr.process(&normal, &mut bulk);
+
+        dnr.reset();
+        let mut streamed = vec![0.0_f32; normal.len()];
+        for i in 0..normal.len() {
+            dnr.process(&normal[i..=i], &mut streamed[i..=i]);
+        }
+        assert_eq!(bulk, streamed);
     }
 }
