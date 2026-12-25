@@ -1,10 +1,11 @@
 //! One-shot and streaming CLI subcommands (`spectrum`, `tune`, `scan`, `decode`, `record`, `sat`, `watch`).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cq_decoders::{DecoderKind, DecoderRegistry, DecoderStatus};
+use cq_decoders::{DecodedEvent, DecoderKind, DecoderRegistry, DecoderSpec, DecoderStatus};
 use cq_dsp::{
     bin_to_freq_hz, mean_power_dbfs, peak_power_dbfs, SpectrumConfig, SpectrumEngine, WindowType,
 };
@@ -13,9 +14,28 @@ use cq_engine::{
     InstantReplayConfig, JsonlEventLog, MemoryEventLog, MultiVfoChannelizer, ObserverLocation, Tle,
     VfoChannelConfig, VfoDemodKind, WatchConfig, WatchMachine, WavWriter,
 };
-use cq_hw::{SdrBackend, SigMfDataType, SigMfSink, SigMfSource, SimDevice};
+use cq_hw::{SdrBackend, SigMfDataType, SigMfSink, SimDevice};
 use cq_protocol::{ItuRegion, LeasePriority};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+
+use crate::input::{
+    open_decode_input, open_device, resolve_device_uri, DecodedInput, MAX_IN_MEMORY_SAMPLES,
+};
+
+const DECODE_STREAM_CHUNK_SAMPLES: usize = 65_536;
+
+/// Arguments for `cq-sentinel decode`.
+pub struct DecodeArgs<'a> {
+    pub decoder: &'a str,
+    pub input: Option<&'a str>,
+    pub sample_rate: Option<u32>,
+    pub freq_hz: Option<u64>,
+    pub duration_ms: u64,
+    pub list: bool,
+    pub device: Option<&'a str>,
+    pub sigmf: Option<&'a str>,
+    pub json_out: bool,
+}
 
 /// Built-in fallback NOAA 19 TLE used for hardware-free / offline `sat` demonstrations.
 pub const SAMPLE_NOAA19_TLE: &str = "\
@@ -23,24 +43,15 @@ NOAA 19
 1 33591U 09005A   25001.50000000  .00000072  00000-0  64642-4 0  9993
 2 33591  99.1886  17.4201 0014242 292.1112  67.8551 14.12500682820999";
 
-/// Open either a `SigMfSource` (when `--sigmf` is provided) or a deterministic `SimDevice`.
+/// Open a backend resolved from optional `--device` / `--sigmf` flags, defaulting to `SimDevice`.
 pub fn open_source(
+    device: Option<&str>,
     sigmf_path: Option<&str>,
     center_freq_hz: u64,
     sample_rate_hz: u32,
 ) -> Result<Box<dyn SdrBackend>, String> {
-    if let Some(path) = sigmf_path {
-        let mut src =
-            SigMfSource::open(path).map_err(|e| format!("failed to open SigMF '{path}': {e}"))?;
-        let _ = src.tune(center_freq_hz);
-        Ok(Box::new(src))
-    } else {
-        Ok(Box::new(SimDevice::multi_carrier_preset(
-            center_freq_hz,
-            sample_rate_hz,
-            cq_hw::DEFAULT_SIM_SEED,
-        )))
-    }
+    let uri = resolve_device_uri(device, sigmf_path)?;
+    open_device(&uri, center_freq_hz, sample_rate_hz)
 }
 
 /// Extract top-K peaks above `noise_floor + 6 dB` from an FFT-shifted dBFS slice.
@@ -105,10 +116,11 @@ pub fn cmd_spectrum(
     sample_rate_hz: u32,
     fft_size: usize,
     top_k: usize,
+    device: Option<&str>,
     sigmf: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
-    let mut source = match open_source(sigmf, freq_hz, sample_rate_hz) {
+    let mut source = match open_source(device, sigmf, freq_hz, sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("spectrum", &err, json_out),
     };
@@ -172,10 +184,11 @@ pub fn cmd_tune(
     sample_rate_hz: u32,
     duration_s: f64,
     output: Option<&str>,
+    device: Option<&str>,
     sigmf: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
-    let mut source = match open_source(sigmf, freq_hz, sample_rate_hz) {
+    let mut source = match open_source(device, sigmf, freq_hz, sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("tune", &err, json_out),
     };
@@ -287,6 +300,7 @@ pub fn cmd_scan(
     end_hz: u64,
     sample_rate_hz: u32,
     threshold_db: f32,
+    device: Option<&str>,
     sigmf: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
@@ -298,7 +312,7 @@ pub fn cmd_scan(
         );
     }
     let step_hz = (f64::from(sample_rate_hz) * 0.8).max(1.0) as u64;
-    let mut source = match open_source(sigmf, start_hz, sample_rate_hz) {
+    let mut source = match open_source(device, sigmf, start_hz, sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("scan", &err, json_out),
     };
@@ -355,46 +369,292 @@ pub fn cmd_scan(
     ExitCode::SUCCESS
 }
 
-pub fn cmd_decode(
-    protocol: &str,
-    freq_hz: Option<u64>,
-    duration_ms: u64,
-    list: bool,
-    sigmf: Option<&str>,
-    json_out: bool,
-) -> ExitCode {
-    let reg = DecoderRegistry;
-    if list {
-        if json_out {
-            let items: Vec<Value> = reg
-                .all()
-                .iter()
-                .map(|s| {
-                    json!({
-                        "id": s.id,
-                        "displayName": s.display_name,
-                        "kind": s.kind,
-                        "status": s.status,
-                        "defaultFreqR1Hz": s.default_freq_r1_hz,
-                        "defaultFreqR2Hz": s.default_freq_r2_hz,
-                        "bandwidthHz": s.bandwidth_hz,
-                    })
-                })
-                .collect();
-            println!("{}", json!({ "decoders": items }));
-        } else {
-            for s in reg.all() {
-                println!(
-                    "  {:<12} {:<12?} {} Hz  {}",
-                    s.id, s.status, s.default_freq_r1_hz, s.display_name
-                );
+fn default_decoder_sample_rate(spec: &DecoderSpec) -> u32 {
+    match spec.id {
+        "adsb" => 2_048_000,
+        "ft8" | "ft4" => 12_000,
+        "aprs" | "ais" => 48_000,
+        _ => spec.bandwidth_hz.clamp(12_000, 2_048_000),
+    }
+}
+
+fn run_decode_on_input(
+    reg: &DecoderRegistry,
+    spec: &DecoderSpec,
+    args: &DecodeArgs<'_>,
+    input_path: &str,
+) -> Result<(Vec<DecodedEvent>, u32, u64, usize, &'static str), String> {
+    let default_sr = default_decoder_sample_rate(spec);
+    let input = open_decode_input(input_path, args.sample_rate, default_sr)?;
+    let expects_iq = spec.id == "adsb";
+
+    match input {
+        DecodedInput::Audio {
+            samples,
+            sample_rate_hz,
+            format,
+        } => {
+            if expects_iq {
+                return Err(format!(
+                    "decoder '{}' requires complex IQ input (SigMF, cu8, cf32, or ci16), got {format} audio",
+                    spec.id
+                ));
             }
+            let target_freq = args
+                .freq_hz
+                .unwrap_or_else(|| spec.default_freq_hz(ItuRegion::ItuR1Es));
+            let events = match spec.kind {
+                DecoderKind::Streaming => reg
+                    .create_streaming(spec.id)
+                    .map(|mut d| d.push_audio_or_iq(&samples, sample_rate_hz))
+                    .unwrap_or_default(),
+                DecoderKind::UtcWindowed => reg
+                    .create_utc_windowed(spec.id)
+                    .map(|mut d| d.decode_window(&samples, sample_rate_hz, "1970-01-01T00:00:00Z"))
+                    .unwrap_or_default(),
+            };
+            Ok((events, sample_rate_hz, target_freq, samples.len(), format))
         }
+        DecodedInput::Iq(mut reader) => {
+            let sample_rate_hz = reader.sample_rate_hz();
+            let target_freq = args
+                .freq_hz
+                .or_else(|| reader.center_freq_hz())
+                .unwrap_or_else(|| spec.default_freq_hz(ItuRegion::ItuR1Es));
+            let format = reader.format_name();
+            let mut total_samples = 0usize;
+
+            let events = match spec.kind {
+                DecoderKind::Streaming => {
+                    let Some(mut dec) = reg.create_streaming(spec.id) else {
+                        return Ok((Vec::new(), sample_rate_hz, target_freq, 0, format));
+                    };
+                    let mut all_events = Vec::new();
+                    loop {
+                        let iq = reader.read_interleaved_iq(DECODE_STREAM_CHUNK_SAMPLES)?;
+                        if iq.is_empty() {
+                            break;
+                        }
+                        let complex_count = iq.len() / 2;
+                        total_samples += complex_count;
+                        if expects_iq {
+                            all_events.extend(dec.push_audio_or_iq(&iq, sample_rate_hz));
+                        } else {
+                            let real: Vec<f32> = iq.chunks_exact(2).map(|p| p[0]).collect();
+                            all_events.extend(dec.push_audio_or_iq(&real, sample_rate_hz));
+                        }
+                    }
+                    all_events
+                }
+                DecoderKind::UtcWindowed => {
+                    let mut real = Vec::new();
+                    loop {
+                        let iq = reader.read_interleaved_iq(DECODE_STREAM_CHUNK_SAMPLES)?;
+                        if iq.is_empty() {
+                            break;
+                        }
+                        let complex_count = iq.len() / 2;
+                        if total_samples.saturating_add(complex_count) > MAX_IN_MEMORY_SAMPLES {
+                            return Err(format!(
+                                "input '{input_path}' exceeds max in-memory sample limit ({MAX_IN_MEMORY_SAMPLES})"
+                            ));
+                        }
+                        total_samples += complex_count;
+                        real.extend(iq.chunks_exact(2).map(|p| p[0]));
+                    }
+                    reg.create_utc_windowed(spec.id)
+                        .map(|mut d| d.decode_window(&real, sample_rate_hz, "1970-01-01T00:00:00Z"))
+                        .unwrap_or_default()
+                }
+            };
+            Ok((events, sample_rate_hz, target_freq, total_samples, format))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_decode_json(
+    spec: &DecoderSpec,
+    target_freq: u64,
+    sample_rate: u32,
+    samples_processed: usize,
+    input_path: Option<&str>,
+    input_format: Option<&str>,
+    device_id: Option<&str>,
+    events: &[DecodedEvent],
+) -> Value {
+    let mut obj = Map::new();
+    obj.insert("command".to_string(), json!("decode"));
+    obj.insert("protocol".to_string(), json!(spec.id));
+    obj.insert("decoder".to_string(), json!(spec.id));
+    obj.insert("status".to_string(), json!(spec.status));
+    obj.insert("freqHz".to_string(), json!(target_freq));
+    obj.insert("sampleRateHz".to_string(), json!(sample_rate));
+    obj.insert("samplesProcessed".to_string(), json!(samples_processed));
+    obj.insert("decoded_count".to_string(), json!(events.len()));
+    if let Some(p) = input_path {
+        obj.insert("input".to_string(), json!(p));
+    }
+    if let Some(f) = input_format {
+        obj.insert("inputFormat".to_string(), json!(f));
+    }
+    if let Some(d) = device_id {
+        obj.insert("device".to_string(), json!(d));
+    }
+    obj.insert("events".to_string(), json!(events));
+
+    match spec.id {
+        "ft8" | "ft4" => {
+            let min_snr = events
+                .iter()
+                .filter_map(|e| e.payload.get("snr_db").and_then(Value::as_f64))
+                .reduce(f64::min);
+            obj.insert("min_snr_db".to_string(), json!(min_snr));
+        }
+        "aprs" => {
+            let srcs: BTreeSet<&str> = events
+                .iter()
+                .filter_map(|e| e.payload.get("source").and_then(Value::as_str))
+                .filter(|s| !s.is_empty())
+                .collect();
+            obj.insert("unique_callsigns".to_string(), json!(srcs.len()));
+        }
+        "adsb" => {
+            let icaos: BTreeSet<&str> = events
+                .iter()
+                .filter_map(|e| e.payload.get("icao").and_then(Value::as_str))
+                .filter(|s| !s.is_empty())
+                .collect();
+            let cpr_positions = events
+                .iter()
+                .filter(|e| {
+                    e.payload.get("lat").is_some_and(Value::is_number)
+                        && e.payload.get("lon").is_some_and(Value::is_number)
+                })
+                .count();
+            let df11_df4_df5 = events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.payload.get("df").and_then(Value::as_u64),
+                        Some(4 | 5 | 11)
+                    )
+                })
+                .count();
+            let duration_s = if sample_rate > 0 {
+                samples_processed as f64 / f64::from(sample_rate)
+            } else {
+                0.0
+            };
+            let rate = if duration_s > 0.0 {
+                Some(((events.len() as f64 * 60.0 / duration_s) * 1000.0).round() / 1000.0)
+            } else {
+                None
+            };
+            obj.insert("unique_icao".to_string(), json!(icaos.len()));
+            obj.insert("valid_crc_frames_per_min".to_string(), json!(rate));
+            obj.insert("single_bit_fixed_frames".to_string(), Value::Null);
+            obj.insert("cpr_positions_resolved".to_string(), json!(cpr_positions));
+            obj.insert("df11_df4_df5_count".to_string(), json!(df11_df4_df5));
+        }
+        _ => {}
+    }
+
+    Value::Object(obj)
+}
+
+fn run_decode_on_device(
+    reg: &DecoderRegistry,
+    spec: &DecoderSpec,
+    args: &DecodeArgs<'_>,
+) -> Result<(Vec<DecodedEvent>, u32, u64, usize, String), String> {
+    let target_freq = args
+        .freq_hz
+        .unwrap_or_else(|| spec.default_freq_hz(ItuRegion::ItuR1Es));
+    let sample_rate = args
+        .sample_rate
+        .unwrap_or_else(|| spec.bandwidth_hz.clamp(48_000, 2_048_000));
+    if sample_rate == 0 {
+        return Err("--sample-rate must be greater than 0".to_string());
+    }
+    let mut source = open_source(args.device, args.sigmf, target_freq, sample_rate)?;
+    let dev_id = source.info().id.clone();
+
+    let num_samples = ((args.duration_ms.clamp(200, 15_000) as f64 / 1000.0)
+        * f64::from(sample_rate))
+    .round() as usize;
+    let block = source
+        .read_block(num_samples.min(131_072))
+        .map_err(|e| format!("failed to read IQ samples: {e}"))?;
+    let complex_count = block.samples.len();
+
+    let events = match spec.kind {
+        DecoderKind::Streaming => {
+            let buf: Vec<f32> = if spec.id == "adsb" {
+                let mut iq = Vec::with_capacity(complex_count * 2);
+                for c in &block.samples {
+                    iq.push(c.re);
+                    iq.push(c.im);
+                }
+                iq
+            } else {
+                block.samples.iter().map(|c| c.re).collect()
+            };
+            reg.create_streaming(spec.id)
+                .map(|mut d| d.push_audio_or_iq(&buf, sample_rate))
+                .unwrap_or_default()
+        }
+        DecoderKind::UtcWindowed => {
+            let audio: Vec<f32> = block.samples.iter().map(|c| c.re).collect();
+            reg.create_utc_windowed(spec.id)
+                .map(|mut d| d.decode_window(&audio, sample_rate, "1970-01-01T00:00:00Z"))
+                .unwrap_or_default()
+        }
+    };
+    Ok((events, sample_rate, target_freq, complex_count, dev_id))
+}
+
+fn print_decoder_list(reg: &DecoderRegistry, json_out: bool) {
+    if json_out {
+        let items: Vec<Value> = reg
+            .all()
+            .iter()
+            .map(|s| {
+                json!({
+                    "id": s.id,
+                    "displayName": s.display_name,
+                    "kind": s.kind,
+                    "status": s.status,
+                    "defaultFreqR1Hz": s.default_freq_r1_hz,
+                    "defaultFreqR2Hz": s.default_freq_r2_hz,
+                    "bandwidthHz": s.bandwidth_hz,
+                })
+            })
+            .collect();
+        println!("{}", json!({ "decoders": items }));
+    } else {
+        for s in reg.all() {
+            println!(
+                "  {:<12} {:<12?} {} Hz  {}",
+                s.id, s.status, s.default_freq_r1_hz, s.display_name
+            );
+        }
+    }
+}
+
+pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
+    let reg = DecoderRegistry;
+    if args.list {
+        print_decoder_list(&reg, args.json_out);
         return ExitCode::SUCCESS;
     }
 
-    let Some(spec) = reg.get(protocol) else {
-        return emit_err("decode", &format!("unknown decoder '{protocol}'"), json_out);
+    let Some(spec) = reg.get(args.decoder) else {
+        return emit_err(
+            "decode",
+            &format!("unknown decoder '{}'", args.decoder),
+            args.json_out,
+        );
     };
 
     if spec.status == DecoderStatus::Planned {
@@ -402,60 +662,62 @@ pub fn cmd_decode(
             "decoder '{}' ({}) is planned and not yet implemented",
             spec.id, spec.display_name
         );
-        if json_out {
+        if args.json_out {
             println!(
                 "{}",
-                json!({ "command": "decode", "protocol": spec.id, "status": "planned", "events": [], "message": msg })
+                json!({
+                    "command": "decode",
+                    "protocol": spec.id,
+                    "decoder": spec.id,
+                    "status": "planned",
+                    "decoded_count": 0,
+                    "events": [],
+                    "message": msg,
+                })
             );
-            return ExitCode::SUCCESS;
+        } else {
+            eprintln!("decode: {msg}");
         }
-        eprintln!("decode: {msg}");
         return ExitCode::SUCCESS;
     }
 
-    let target_freq = freq_hz.unwrap_or_else(|| spec.default_freq_hz(ItuRegion::ItuR1Es));
-    let sample_rate = spec.bandwidth_hz.clamp(48_000, 2_048_000);
-    let mut source = match open_source(sigmf, target_freq, sample_rate) {
-        Ok(s) => s,
-        Err(err) => return emit_err("decode", &err, json_out),
-    };
-
-    let num_samples = ((duration_ms.clamp(200, 15_000) as f64 / 1000.0) * f64::from(sample_rate))
-        .round() as usize;
-    let Ok(block) = source.read_block(num_samples.min(131_072)) else {
-        return emit_err("decode", "failed to read IQ samples", json_out);
-    };
-
-    let audio: Vec<f32> = block.samples.iter().map(|c| c.re).collect();
-    let events = match spec.kind {
-        DecoderKind::Streaming => reg
-            .create_streaming(spec.id)
-            .map(|mut d| d.push_audio_or_iq(&audio, sample_rate))
-            .unwrap_or_default(),
-        DecoderKind::UtcWindowed => reg
-            .create_utc_windowed(spec.id)
-            .map(|mut d| d.decode_window(&audio, sample_rate, "1970-01-01T00:00:00Z"))
-            .unwrap_or_default(),
-    };
-
-    if json_out {
-        println!(
-            "{}",
-            json!({
-                "command": "decode",
-                "protocol": spec.id,
-                "status": spec.status,
-                "freqHz": target_freq,
-                "sampleRateHz": sample_rate,
-                "samplesProcessed": audio.len(),
-                "events": events,
-            })
+    if args.input.is_some() && (args.device.is_some() || args.sigmf.is_some()) {
+        return emit_err(
+            "decode",
+            "cannot combine --input with --device or --sigmf",
+            args.json_out,
         );
+    }
+
+    let (events, sample_rate, target_freq, samples_processed, input_format, device_id) =
+        if let Some(input_path) = args.input {
+            match run_decode_on_input(&reg, spec, args, input_path) {
+                Ok((ev, sr, freq, count, fmt)) => (ev, sr, freq, count, Some(fmt), None),
+                Err(err) => return emit_err("decode", &err, args.json_out),
+            }
+        } else {
+            match run_decode_on_device(&reg, spec, args) {
+                Ok((ev, sr, freq, count, dev)) => (ev, sr, freq, count, None, Some(dev)),
+                Err(err) => return emit_err("decode", &err, args.json_out),
+            }
+        };
+
+    if args.json_out {
+        let payload = build_decode_json(
+            spec,
+            target_freq,
+            sample_rate,
+            samples_processed,
+            args.input,
+            input_format,
+            device_id.as_deref(),
+            &events,
+        );
+        println!("{payload}");
     } else {
         println!(
-            "decode: protocol={} freq={target_freq} Hz samples={} events={}",
+            "decode: decoder={} freq={target_freq} Hz sr={sample_rate} Hz samples={samples_processed} events={}",
             spec.id,
-            audio.len(),
             events.len()
         );
     }
@@ -471,7 +733,7 @@ pub fn cmd_record(
     sigmf: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
-    let mut source = match open_source(sigmf, freq_hz, sample_rate_hz) {
+    let mut source = match open_source(None, sigmf, freq_hz, sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("record", &err, json_out),
     };
