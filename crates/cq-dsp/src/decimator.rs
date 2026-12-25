@@ -460,4 +460,49 @@ mod tests {
         let gain_db = 20.0 * rms(&out[32..]).log10();
         assert!(gain_db.abs() < 0.15, "got {gain_db} dB");
     }
+
+    #[test]
+    fn half_band_and_cascade_handle_zero_len_silence_and_high_amplitude() {
+        let mut stage = HalfBandStage::new(HalfBandOrder::Fast15);
+        let mut empty = [];
+        assert_eq!(stage.process(&[], &mut empty), 0);
+        let mut out = vec![Complex32::new(0.0, 0.0); 64];
+        assert_eq!(stage.process(&[], &mut out), 0);
+        assert_eq!(
+            stage.process(&[Complex32::new(1.0, 1.0); 10], &mut empty),
+            0
+        );
+
+        let silence = vec![Complex32::new(0.0, 0.0); 128];
+        let n_sil = stage.process(&silence, &mut out);
+        assert_eq!(n_sil, 64);
+        assert!(out.iter().all(|s| s.re == 0.0 && s.im == 0.0));
+
+        let high: Vec<Complex32> = (0..128)
+            .map(|i| {
+                let p = TAU * 0.05 * (i as f32);
+                Complex32::new(1.0e6 * p.cos(), 1.0e6 * p.sin())
+            })
+            .collect();
+        let n_hi = stage.process(&high, &mut out);
+        assert_eq!(n_hi, 64);
+        assert!(out.iter().all(|s| s.re.is_finite() && s.im.is_finite()));
+
+        // Zero-stage cascade acts as a direct copy; single-stage delegates cleanly.
+        let mut pass_through = HalfBandCascade::new(0, HalfBandOrder::Fast15, 64);
+        assert_eq!(pass_through.decimation_factor(), 1);
+        assert_eq!(pass_through.process(&[], &mut out), 0);
+        let copied = pass_through.process(&high[..32], &mut out);
+        assert_eq!(copied, 32);
+        assert_eq!(&out[..32], &high[..32]);
+
+        let mut single = HalfBandCascade::new(1, HalfBandOrder::Standard23, 64);
+        assert_eq!(single.decimation_factor(), 2);
+        assert_eq!(single.process(&high[..64], &mut out), 32);
+        assert!(out[..32]
+            .iter()
+            .all(|s| s.re.is_finite() && s.im.is_finite()));
+        single.reset();
+        assert_eq!(single.process(&[], &mut out), 0);
+    }
 }

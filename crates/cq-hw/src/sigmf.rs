@@ -854,4 +854,34 @@ mod tests {
             Some(&Value::String("EA4JGC".to_string()))
         );
     }
+
+    #[test]
+    fn rejects_invalid_sample_rates_channels_and_annotation_bounds() {
+        let stem = unique_temp_stem("invalid");
+        let pair = SigMfPathPair::resolve(&stem);
+        assert!(matches!(
+            SigMfSink::create(&stem, SigMfDataType::Cf32Le, 0, 145_775_000),
+            Err(HwError::InvalidSampleRate(0))
+        ));
+
+        for bad in [
+            r#"{"global":{"core:datatype":"cf32_le","core:version":"1.0.0","core:sample_rate":-1.0},"captures":[]}"#,
+            r#"{"global":{"core:datatype":"cf32_le","core:version":"1.0.0","core:num_channels":0},"captures":[]}"#,
+            r#"{"global":{"core:datatype":"cf32_le","core:version":"1.0.0","core:sample_rate":1000},"captures":[],"annotations":[{"core:sample_start":0,"core:freq_lower_edge":200.0,"core:freq_upper_edge":100.0}]}"#,
+        ] {
+            assert!(matches!(
+                SigMfMeta::from_json_str(bad),
+                Err(HwError::InvalidSigMf(_))
+            ));
+        }
+
+        let two_ch = r#"{"global":{"core:datatype":"cf32_le","core:version":"1.0.0","core:sample_rate":1000,"core:num_channels":2},"captures":[]}"#;
+        fs::write(&pair.meta, two_ch).expect("write meta");
+        fs::write(&pair.data, []).expect("write data");
+        assert!(matches!(
+            SigMfSource::open(&pair.meta),
+            Err(HwError::InvalidSigMf(_))
+        ));
+        cleanup_pair(&pair);
+    }
 }

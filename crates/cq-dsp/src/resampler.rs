@@ -77,6 +77,9 @@ impl ClockDriftLoop {
     /// A positive error means the input buffer is filling too fast (consume faster).
     /// Returns the new effective resampling ratio `input_step_per_output_sample`.
     pub fn update(&mut self, fill_error: f64) -> f64 {
+        if !fill_error.is_finite() {
+            return self.effective_ratio();
+        }
         self.integrator = (self.integrator + self.ki * fill_error)
             .clamp(-self.max_drift_ratio, self.max_drift_ratio);
         let raw = self.kp * fill_error + self.integrator;
@@ -342,5 +345,65 @@ mod tests {
                 s.norm()
             );
         }
+    }
+
+    #[test]
+    fn farrow_handles_zero_len_silence_high_amp_and_partial_priming() {
+        let mut rs_f = FarrowResamplerF32::new(50_000.0, 48_000.0);
+        let mut empty_f = [];
+        assert_eq!(rs_f.process(&[], &mut empty_f), (0, 0));
+
+        // Partial priming (<4 samples) consumes input without producing output.
+        let mut out_f = [0.0_f32; 16];
+        assert_eq!(rs_f.process(&[1.0, 2.0, 3.0], &mut out_f), (3, 0));
+        assert_eq!(rs_f.process(&[], &mut out_f), (0, 0));
+
+        rs_f.reset();
+        let silence_f = vec![0.0_f32; 64];
+        let mut sil_out_f = vec![0.0_f32; 64];
+        let (_, n) = rs_f.process(&silence_f, &mut sil_out_f);
+        assert!(n > 0);
+        assert!(sil_out_f[..n].iter().all(|&x| x == 0.0));
+
+        let high_f: Vec<f32> = (0..64).map(|i| 1.0e6 * (0.2 * i as f32).sin()).collect();
+        let (_, nh) = rs_f.process(&high_f, &mut sil_out_f);
+        assert!(nh > 0);
+        assert!(sil_out_f[..nh].iter().all(|x| x.is_finite()));
+
+        let mut rs_c = FarrowResamplerC32::new(64_000.0, 48_000.0);
+        let mut empty_c = [];
+        assert_eq!(rs_c.process(&[], &mut empty_c), (0, 0));
+        let mut out_c = vec![Complex32::new(0.0, 0.0); 32];
+        assert_eq!(
+            rs_c.process(&[Complex32::new(1.0, -1.0); 2], &mut out_c),
+            (2, 0)
+        );
+        rs_c.reset();
+        let high_c = vec![Complex32::new(1.0e6, -1.0e6); 32];
+        let (_, nc) = rs_c.process(&high_c, &mut out_c);
+        assert!(nc > 0);
+        assert!(out_c[..nc]
+            .iter()
+            .all(|s| s.re.is_finite() && s.im.is_finite()));
+    }
+
+    #[test]
+    fn pi_loop_clamps_saturation_ignores_non_finite_and_resets() {
+        let mut ctrl = ClockDriftLoop::for_audio_48k(48_000.0);
+        ctrl.update(1.0e9);
+        assert!((ctrl.ppm_estimate() - 100.0).abs() < 1.0e-6);
+        let before = ctrl.effective_ratio();
+        assert_eq!(ctrl.update(f64::NAN), before);
+        assert_eq!(ctrl.update(f64::INFINITY), before);
+        assert_eq!(ctrl.update(f64::NEG_INFINITY), before);
+        ctrl.update(-1.0e9);
+        assert!((ctrl.ppm_estimate() + 100.0).abs() < 1.0e-6);
+        ctrl.reset();
+        assert_eq!(ctrl.ppm_estimate(), 0.0);
+        assert_eq!(ctrl.effective_ratio(), ctrl.nominal_ratio());
+
+        let mut locked = ClockDriftLoop::new(2.0, 1.0e-3, 1.0e-4, 0.0);
+        assert_eq!(locked.update(500.0), 2.0);
+        assert_eq!(locked.ppm_estimate(), 0.0);
     }
 }

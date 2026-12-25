@@ -277,4 +277,34 @@ mod tests {
         assert!(!b1.discontinuity);
         assert_eq!(b0.center_freq_hz, 145_775_000);
     }
+
+    #[test]
+    fn tx_safety_interlock_enforces_exact_band_and_timer_boundaries() {
+        let r1 = TxSafetyInterlock::new(ItuRegion::ItuR1Es);
+        assert!(r1.validate_tx_frequency(0).is_err());
+        assert!(r1.validate_tx_frequency(u64::MAX).is_err());
+        assert!(r1.validate_tx_frequency(7_000_000).is_ok());
+        assert!(r1.validate_tx_frequency(6_999_999).is_err());
+        assert!(r1.validate_tx_frequency(7_200_000).is_ok());
+        assert!(r1.validate_tx_frequency(7_200_001).is_err());
+        assert!(r1.validate_tx_frequency(144_000_000).is_ok());
+        assert!(r1.validate_tx_frequency(143_999_999).is_err());
+        assert!(r1.validate_tx_frequency(146_000_000).is_ok());
+        assert!(r1.validate_tx_frequency(146_000_001).is_err());
+        assert!(r1.check_runtime_limits(179, 500).is_ok());
+        assert!(r1.check_runtime_limits(180, 500).is_err());
+        assert!(r1.check_runtime_limits(179, 501).is_err());
+
+        let r2 = TxSafetyInterlock::new(ItuRegion::ItuR2Us);
+        assert!(r2.validate_tx_frequency(7_300_000).is_ok());
+        assert!(r2.validate_tx_frequency(7_300_001).is_err());
+        assert!(r2.validate_tx_frequency(148_000_000).is_ok());
+        assert!(r2.validate_tx_frequency(148_000_001).is_err());
+
+        let r3 = TxSafetyInterlock::new(ItuRegion::ItuR3Jp);
+        assert!(r3.validate_tx_frequency(1_912_500).is_ok());
+        assert!(r3.validate_tx_frequency(1_912_501).is_err());
+        assert!(r3.validate_tx_frequency(146_000_000).is_ok());
+        assert!(r3.validate_tx_frequency(146_000_001).is_err());
+    }
 }

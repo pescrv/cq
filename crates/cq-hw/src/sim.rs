@@ -130,6 +130,8 @@ pub struct SimDevice {
     carriers: Vec<CarrierState>,
     sample_cursor: u64,
     sequence: u64,
+    running: bool,
+    pending_discontinuity: bool,
 }
 
 impl SimDevice {
@@ -158,6 +160,8 @@ impl SimDevice {
             })],
             sample_cursor: 0,
             sequence: 0,
+            running: true,
+            pending_discontinuity: false,
         }
     }
 
@@ -249,6 +253,40 @@ impl SimDevice {
         }
         self.sample_cursor = 0;
         self.sequence = 0;
+        self.running = true;
+        self.pending_discontinuity = false;
+    }
+
+    /// Stop streaming so subsequent [`SdrBackend::read_block`] calls return [`HwError::EndOfStream`].
+    pub fn stop(&mut self) {
+        self.running = false;
+    }
+
+    /// Resume streaming after [`Self::stop`], flagging the next block with `discontinuity = true`.
+    pub fn start(&mut self) {
+        if !self.running {
+            self.running = true;
+            self.pending_discontinuity = true;
+        }
+    }
+
+    /// Restart the stream from sample 0 and sequence 0.
+    pub fn restart(&mut self) {
+        self.reset();
+    }
+
+    /// Whether the simulated device is currently running.
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// Simulate a sample overrun/drop of `dropped_samples` before the next read.
+    ///
+    /// Advances the sample cursor (and thus timestamps) and flags the next returned
+    /// block with `discontinuity = true`.
+    pub fn inject_overrun(&mut self, dropped_samples: u64) {
+        self.sample_cursor = self.sample_cursor.saturating_add(dropped_samples);
+        self.pending_discontinuity = true;
     }
 
     /// Current deterministic PRNG seed.
@@ -321,6 +359,9 @@ impl SdrBackend for SimDevice {
     }
 
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
+        if !self.running {
+            return Err(HwError::EndOfStream);
+        }
         if self.sample_rate_hz == 0 {
             return Err(HwError::InvalidSampleRate(0));
         }
@@ -337,6 +378,8 @@ impl SdrBackend for SimDevice {
         }
 
         let seq = self.sequence;
+        let discontinuity = self.pending_discontinuity;
+        self.pending_discontinuity = false;
         let timestamp_ns = ((u128::from(self.sample_cursor) * 1_000_000_000u128)
             / u128::from(self.sample_rate_hz)) as u64;
         self.sample_cursor = self.sample_cursor.saturating_add(num_samples as u64);
@@ -348,7 +391,7 @@ impl SdrBackend for SimDevice {
             self.sample_rate_hz,
             timestamp_ns,
             seq,
-            false,
+            discontinuity,
         ))
     }
 }
@@ -427,5 +470,54 @@ mod tests {
                 sample.norm()
             );
         }
+    }
+
+    #[test]
+    fn sim_device_stop_restart_overrun_and_zero_length_semantics() {
+        let mut dev = SimDevice::new(145_775_000, 1_000_000).with_seed(99);
+        assert!(dev.is_running());
+
+        let empty = dev.read_block(0).expect("zero-len read");
+        assert_eq!(empty.samples.len(), 0);
+        assert_eq!(empty.sequence, 0);
+        assert_eq!(dev.samples_produced(), 0);
+
+        assert_eq!(
+            dev.set_sample_rate(0).err(),
+            Some(HwError::InvalidSampleRate(0))
+        );
+        let b1 = dev.read_block(100).expect("b1");
+        assert_eq!(b1.sample_rate_hz, 1_000_000);
+        assert_eq!(b1.sequence, 1);
+        assert!(!b1.discontinuity);
+
+        // Simulated overrun advances cursor/timestamp and sets discontinuity on next block only.
+        dev.inject_overrun(500);
+        let b2 = dev.read_block(100).expect("b2");
+        assert!(b2.discontinuity);
+        assert_eq!(b2.timestamp_ns, 600_000);
+        assert_eq!(dev.samples_produced(), 700);
+        let b3 = dev.read_block(100).expect("b3");
+        assert!(!b3.discontinuity);
+
+        // Stop -> EndOfStream, start -> resumes with discontinuity.
+        dev.stop();
+        assert!(!dev.is_running());
+        assert_eq!(dev.read_block(16).err(), Some(HwError::EndOfStream));
+        dev.start();
+        assert!(dev.is_running());
+        let b4 = dev.read_block(16).expect("b4");
+        assert!(b4.discontinuity);
+
+        // Restart resets back to clean initial state.
+        let mut fresh = SimDevice::new(145_775_000, 1_000_000).with_seed(99);
+        dev.restart();
+        assert!(dev.is_running());
+        assert_eq!(dev.samples_produced(), 0);
+        let r0 = dev.read_block(64).expect("r0");
+        let f0 = fresh.read_block(64).expect("f0");
+        assert_eq!(r0.sequence, 0);
+        assert!(!r0.discontinuity);
+        assert_eq!(r0.samples, f0.samples);
     }
 }
