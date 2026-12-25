@@ -1,0 +1,164 @@
+# CQ Bandplan: United States — FCC Part 97 / IARU Region 2 Reference
+# Regulatory basis: 47 CFR Part 97 (FCC) & ARRL Band Plan
+# Note: Sub-band privileges vary by license class (Technician / General / Extra).
+# CQ Sentinel is RX-only by default.
+
+[meta]
+id = "itu-r2-us"
+name = "United States (FCC Part 97 / IARU Region 2)"
+region = 2
+country = "US"
+regulatory_authority = "Federal Communications Commission (47 CFR Part 97)"
+updated = "2026-12-25"
+sources = [
+  "47 CFR Part 97",
+  "ARRL Band Plan",
+]
+
+[[bands]]
+name = "160m"
+service = "amateur"
+start_hz = 1_800_000
+end_hz = 2_000_000
+segments = [
+  { start_hz = 1_800_000, end_hz = 1_840_000, mode = "CW", max_bw_hz = 500 },
+  { start_hz = 1_840_000, end_hz = 1_843_000, mode = "DIGI", label = "FT8 1840 kHz", max_bw_hz = 2700 },
+  { start_hz = 1_843_000, end_hz = 2_000_000, mode = "LSB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "80m"
+service = "amateur"
+start_hz = 3_500_000
+end_hz = 4_000_000
+segments = [
+  { start_hz = 3_500_000, end_hz = 3_600_000, mode = "CW", label = "CW / RTTY / FT8 3573 kHz", max_bw_hz = 2700 },
+  { start_hz = 3_600_000, end_hz = 4_000_000, mode = "LSB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "40m"
+service = "amateur"
+start_hz = 7_000_000
+end_hz = 7_300_000
+notes = "FCC Part 97 spans 7.000-7.300 MHz (wider than ITU Region 1's 7.200 MHz edge)."
+segments = [
+  { start_hz = 7_000_000, end_hz = 7_125_000, mode = "CW", label = "CW / RTTY / FT8 7074 kHz", max_bw_hz = 2700 },
+  { start_hz = 7_125_000, end_hz = 7_300_000, mode = "LSB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "30m"
+service = "amateur"
+start_hz = 10_100_000
+end_hz = 10_150_000
+segments = [
+  { start_hz = 10_100_000, end_hz = 10_150_000, mode = "CW", label = "CW / Data (FT8 10136 kHz)", max_bw_hz = 500 },
+]
+
+[[bands]]
+name = "20m"
+service = "amateur"
+start_hz = 14_000_000
+end_hz = 14_350_000
+segments = [
+  { start_hz = 14_000_000, end_hz = 14_150_000, mode = "CW", label = "CW / Data (FT8 14074 kHz)", max_bw_hz = 2700 },
+  { start_hz = 14_150_000, end_hz = 14_350_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "17m"
+service = "amateur"
+start_hz = 18_068_000
+end_hz = 18_168_000
+segments = [
+  { start_hz = 18_068_000, end_hz = 18_110_000, mode = "CW", label = "CW / Data (FT8 18100 kHz)", max_bw_hz = 2700 },
+  { start_hz = 18_110_000, end_hz = 18_168_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "15m"
+service = "amateur"
+start_hz = 21_000_000
+end_hz = 21_450_000
+segments = [
+  { start_hz = 21_000_000, end_hz = 21_200_000, mode = "CW", label = "CW / Data (FT8 21074 kHz)", max_bw_hz = 2700 },
+  { start_hz = 21_200_000, end_hz = 21_450_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "12m"
+service = "amateur"
+start_hz = 24_890_000
+end_hz = 24_990_000
+segments = [
+  { start_hz = 24_890_000, end_hz = 24_930_000, mode = "CW", label = "CW / Data (FT8 24915 kHz)", max_bw_hz = 2700 },
+  { start_hz = 24_930_000, end_hz = 24_990_000, mode = "USB", max_bw_hz = 2700 },
+]
+
+[[bands]]
+name = "10m"
+service = "amateur"
+start_hz = 28_000_000
+end_hz = 29_700_000
+segments = [
+  { start_hz = 28_000_000, end_hz = 28_300_000, mode = "CW", label = "CW / Data (FT8 28074 kHz)", max_bw_hz = 2700 },
+  { start_hz = 28_300_000, end_hz = 29_700_000, mode = "USB", label = "SSB / Satellite / FM repeaters", max_bw_hz = 12_500 },
+]
+
+[[bands]]
+name = "2m"
+service = "amateur"
+start_hz = 144_000_000
+end_hz = 148_000_000
+notes = "FCC Part 97 spans 144.000-148.000 MHz (wider than ITU Region 1's 146.000 MHz edge)."
+segments = [
+  { start_hz = 144_000_000, end_hz = 144_100_000, mode = "CW", max_bw_hz = 500 },
+  { start_hz = 144_100_000, end_hz = 144_275_000, mode = "USB", label = "Weak signal SSB / FT8 144.174 MHz", max_bw_hz = 2700 },
+  { start_hz = 144_390_000, end_hz = 144_400_000, mode = "FM", label = "APRS North America 144.390 MHz", max_bw_hz = 12_500 },
+  { start_hz = 145_800_000, end_hz = 146_000_000, mode = "FM", label = "Satellite", max_bw_hz = 12_500 },
+  { start_hz = 146_400_000, end_hz = 146_580_000, mode = "FM", label = "Simplex FM (calling 146.520 MHz)", max_bw_hz = 12_500 },
+  { start_hz = 147_000_000, end_hz = 148_000_000, mode = "FM", label = "Repeater outputs / simplex", max_bw_hz = 12_500 },
+]
+
+[[bands]]
+name = "70cm"
+service = "amateur"
+start_hz = 420_000_000
+end_hz = 450_000_000
+segments = [
+  { start_hz = 432_000_000, end_hz = 432_200_000, mode = "USB", label = "Weak signal CW/SSB", max_bw_hz = 2700 },
+  { start_hz = 435_000_000, end_hz = 438_000_000, mode = "FM", label = "Satellite", max_bw_hz = 25_000 },
+  { start_hz = 440_000_000, end_hz = 450_000_000, mode = "FM", label = "FM repeaters / simplex (446.000 MHz)", max_bw_hz = 12_500 },
+]
+
+[[utility]]
+name = "VHF Airband (AM)"
+start_hz = 118_000_000
+end_hz = 137_000_000
+mode = "AM"
+channel_step_hz = 25_000
+
+[[utility]]
+name = "Weather Satellites (NOAA APT / Meteor LRPT)"
+start_hz = 137_000_000
+end_hz = 138_000_000
+mode = "FM"
+
+[[utility]]
+name = "NOAA Weather Radio"
+start_hz = 162_400_000
+end_hz = 162_550_000
+mode = "NFM"
+
+[[utility]]
+name = "US915 ISM / LoRa"
+start_hz = 902_000_000
+end_hz = 928_000_000
+mode = "LORA"
+
+[[utility]]
+name = "ADS-B 1090ES"
+start_hz = 1_090_000_000
+end_hz = 1_090_000_000
+mode = "ADSB"
