@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MCP Safety &amp; Threat Model &mdash; CQ Docs</title>
+  <meta name="description" content="RX-only + loopback-TX defaults, prompt-injection defense, deterministic DSP tools, and rigctld lineage for cq-sentinel mcp.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/">
+        <img src="/assets/cq-mark.svg" alt="CQ">
+        <span>CQ</span>
+        <span class="brand-domain">cqradio.dev</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="/#architecture">Architecture</a>
+        <a href="/#hardware">Hardware</a>
+        <a href="/#benchmarks">Benchmarks</a>
+        <a href="/docs/" aria-current="page">Docs</a>
+        <a href="https://github.com/pescrv/cq">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container docs-layout">
+    <aside class="docs-sidebar" aria-label="Docs navigation">
+      <h4>Guides</h4>
+      <ul>
+        <li><a href="/docs/">Overview</a></li>
+        <li><a href="/docs/quickstart-blog-v4.html">Quickstart: Blog V4</a></li>
+        <li><a href="/docs/hardware-matrix.html">Hardware Matrix</a></li>
+        <li><a href="/docs/mcp-safety.html" aria-current="page">MCP Safety</a></li>
+      </ul>
+      <h4>Source</h4>
+      <ul>
+        <li><a href="https://github.com/pescrv/cq/blob/main/docs/guides/mcp-safety.md">Markdown source</a></li>
+      </ul>
+    </aside>
+
+    <article class="doc-article">
+      <h1>MCP Safety &amp; Threat Model</h1>
+      <p>
+        <code>cq-sentinel mcp</code> (scheduled for Phase 2 / <code>v0.2</code>) is <strong>deterministic, RX-only RPC</strong>
+        in the lineage of Hamlib&rsquo;s <code>rigctld</code> &mdash; not an unconstrained &ldquo;AI radio&rdquo;.
+      </p>
+
+      <h2>Defaults: RX-Only + Loopback-TX</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Capability</th><th>Default</th><th>Rationale</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Spectrum, demod, decode</td><td><span class="badge badge-ok">Enabled</span></td><td>Read-only RF observation.</td></tr>
+            <tr><td>Satellite prediction / capture</td><td><span class="badge badge-ok">Enabled</span></td><td>Async <code>JobId</code> with <code>DeviceArbiter</code> lease.</td></tr>
+            <tr><td><code>rf_tx_loopback</code></td><td><span class="badge badge-warn">Loopback only</span></td><td>Zero RF emitted; SigMF / loopback test only.</td></tr>
+            <tr><td>Real RF transmission</td><td><span class="badge badge-muted">Disabled</span></td><td>Never triggerable over MCP by default.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Prompt-Injection Threat Model</h2>
+      <p>
+        Over-the-air payloads are <strong>untrusted, anonymous input</strong>. Crafted text can arrive in
+        <strong>APRS</strong> comments, <strong>POCSAG</strong> pages, <strong>ACARS</strong> messages,
+        <strong>WFM RDS</strong> Radiotext, <strong>FT8/FT4</strong> free-text frames, or <strong>ADS-B</strong> metadata.
+      </p>
+      <ul>
+        <li><strong>No real RF TX tool in MCP:</strong> Neither an LLM nor an injected RF string can transmit over the air.</li>
+        <li><strong>Hardware-layer <code>TxSafetyInterlock</code>:</strong> Enforces ITU regional allocations (<code>ItuR1Es</code>, <code>ItuR2Us</code>, <code>ItuR3Jp</code>), Time-Out Timer (TOT), and a 500 ms dead-man&rsquo;s switch.</li>
+        <li><strong>Bounded outputs (~4 KB cap):</strong> Decoded tables are deduplicated and capped to prevent context floods or stdio hangs.</li>
+        <li><strong>Lease preemption:</strong> <code>Mcp (1)</code> sits below <code>Tx (4)</code>, <code>SatPass (3)</code>, and <code>Ui (2)</code>.</li>
+      </ul>
+
+      <h2>Lineage from <code>rigctld</code></h2>
+      <p>
+        Amateur radio has used scriptable local control daemons like <code>rigctld</code> (TCP <code>:4532</code>) for decades.
+        CQ preserves <code>rigctl</code> compatibility while adding ~12 typed MCP tools over stdio/HTTP with zero Node.js or Python wrappers.
+      </p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; 73 de <strong>EA4JGC</strong></div>
+      <div class="footer-links">
+        <a href="/docs/hardware-matrix.html">&larr; Hardware Matrix</a>
+        <a href="/">Home</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

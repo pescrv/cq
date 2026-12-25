@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hardware Matrix &mdash; CQ Docs</title>
+  <meta name="description" content="Honest SDR hardware support matrix for CQ Sentinel: tested, scaffolding, planned, and untested devices.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/">
+        <img src="/assets/cq-mark.svg" alt="CQ">
+        <span>CQ</span>
+        <span class="brand-domain">cqradio.dev</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="/#architecture">Architecture</a>
+        <a href="/#hardware">Hardware</a>
+        <a href="/#benchmarks">Benchmarks</a>
+        <a href="/docs/" aria-current="page">Docs</a>
+        <a href="https://github.com/pescrv/cq">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container docs-layout">
+    <aside class="docs-sidebar" aria-label="Docs navigation">
+      <h4>Guides</h4>
+      <ul>
+        <li><a href="/docs/">Overview</a></li>
+        <li><a href="/docs/quickstart-blog-v4.html">Quickstart: Blog V4</a></li>
+        <li><a href="/docs/hardware-matrix.html" aria-current="page">Hardware Matrix</a></li>
+        <li><a href="/docs/mcp-safety.html">MCP Safety</a></li>
+      </ul>
+      <h4>Source</h4>
+      <ul>
+        <li><a href="https://github.com/pescrv/cq/blob/main/docs/guides/hardware-matrix.md">Markdown source</a></li>
+      </ul>
+    </aside>
+
+    <article class="doc-article">
+      <h1>Hardware Support Matrix</h1>
+      <p>
+        A device is never listed as <em>supported</em> or <em>tested</em> until it passes repeatable verification on physical hardware.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Device / Source</th>
+              <th>Status in V2</th>
+              <th>Driver Strategy</th>
+              <th>Tier</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Synthetic <code>SimDevice</code></td>
+              <td><span class="badge badge-ok">Tested (CI)</span></td>
+              <td>Pure Rust (<code>cq-hw</code>)</td>
+              <td>Built-in</td>
+              <td>Calibrated IQ for CI &amp; <code>doctor</code>.</td>
+            </tr>
+            <tr>
+              <td>RTL-SDR Blog V4 (R828D + HF)</td>
+              <td><span class="badge badge-warn">Scaffolding Ready</span></td>
+              <td>Static <code>rtl-sdr-blog</code> + <code>libusb-1.0</code></td>
+              <td>Tier 1</td>
+              <td>60-min 2.048 MSPS soak gate in v0.1.</td>
+            </tr>
+            <tr>
+              <td><code>rtl_tcp</code> / <code>SigMF</code> v1.0.0</td>
+              <td><span class="badge badge-warn">In Progress</span></td>
+              <td>Pure Rust (<code>cq-hw</code>)</td>
+              <td>Built-in</td>
+              <td>Planned for Phase 1.</td>
+            </tr>
+            <tr>
+              <td>ADALM-Pluto (PlutoSDR)</td>
+              <td><span class="badge badge-muted">Planned</span></td>
+              <td>Pure Rust TCP <code>iiod</code> + AD9361 FIR</td>
+              <td>Tier 1</td>
+              <td>Zero <code>libiio</code> / <code>libxml2</code>.</td>
+            </tr>
+            <tr>
+              <td>Airspy R2 / Mini / HF+</td>
+              <td><span class="badge badge-muted">Planned</span></td>
+              <td>Static <code>libairspy</code> / <code>libairspyhf</code></td>
+              <td>Tier 1</td>
+              <td>Feature-gated behind <code>SdrBackend</code>.</td>
+            </tr>
+            <tr>
+              <td>HackRF One</td>
+              <td><span class="badge badge-muted">Planned</span></td>
+              <td>Static <code>libhackrf</code></td>
+              <td>Tier 1</td>
+              <td>TX gated by <code>TxSafetyInterlock</code>.</td>
+            </tr>
+            <tr>
+              <td>LimeSDR / BladeRF / USRP</td>
+              <td><span class="badge badge-muted">Untested</span></td>
+              <td><code>dlopen</code> <code>libSoapySDR</code></td>
+              <td>Tier 2</td>
+              <td>Community testers welcome.</td>
+            </tr>
+            <tr>
+              <td>SDRplay (RSP family)</td>
+              <td><span class="badge badge-muted">Untested</span></td>
+              <td><code>dlopen</code> <code>libSoapySDR</code></td>
+              <td>Tier 2</td>
+              <td>Proprietary SDK never linked directly.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>What Does NOT Work Yet</h2>
+      <ul>
+        <li>Live RF capture from physical SDRs (Phase 1).</li>
+        <li>Automated <code>cq-sentinel doctor --fix</code> remediation (Phase 1).</li>
+        <li><code>spectrum</code>, <code>tune</code>, <code>scan</code>, and <code>watch</code> CLI subcommands (Phase 1).</li>
+        <li><code>decode</code>, <code>record</code>, <code>mcp</code>, and <code>serve</code> subcommands (Phase 2).</li>
+        <li>Native NOAA APT and Meteor-M2 LRPT decoding (Phase 4).</li>
+      </ul>
+
+      <h2>Contribute Hardware Reports</h2>
+      <p>
+        No Git or Rust required. Run <code>cq-sentinel doctor --json</code> and open a Hardware Bug/Report issue on
+        <a href="https://github.com/pescrv/cq">github.com/pescrv/cq</a> with your OS/arch, dongle revision, and <code>lsusb</code> output.
+      </p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; 73 de <strong>EA4JGC</strong></div>
+      <div class="footer-links">
+        <a href="/docs/quickstart-blog-v4.html">&larr; Quickstart</a>
+        <a href="/docs/mcp-safety.html">Next: MCP Safety &rarr;</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
