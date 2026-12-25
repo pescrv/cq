@@ -18,8 +18,8 @@ use cq_decoders::ft8::{self, Ft8Decoder};
 use cq_decoders::ft8_common::{attach_crc14, encode_ldpc_174_91, pack_std_message_77, LDPC_N};
 use cq_decoders::lora::{self, LoraConfig, LoraDecoder};
 use cq_decoders::meteor_lrpt::{
-    self, CaduFrame, MeteorLrptDecoder, MsuMrPacket, OqpskDemodConfig, OqpskDemodulator,
-    PhaseAmbiguity, RsError, RsFrameStats, SimgTileAssembler, SymbolRate,
+    self, CaduFrame, MeteorLrptDecoder, MsuMrDemux, MsuMrPacket, OqpskDemodConfig,
+    OqpskDemodulator, PhaseAmbiguity, RsError, RsFrameStats, SimgTileAssembler, SymbolRate,
 };
 use cq_decoders::noaa_apt::{self, NoaaAptDecoder};
 use cq_decoders::pocsag::{self, PocsagDecoder, PocsagMsgType};
@@ -1704,4 +1704,591 @@ fn vor_composite_bearing_awgn_morse_id_and_noise_rejection() {
         .collect();
     let mut dec_tone = VorDecoder::new(spec);
     assert_eq!(dec_tone.push_audio_or_iq(&only_30hz, fs), []);
+}
+
+// -------------------------------------------------------------------------
+// 14. Experimental Decoder Oracle & Edge-Case Verification (W8-1)
+//
+// `dmr`, `lora`, `vor`, and `meteor-lrpt` remain `DecoderStatus::Experimental`
+// (verified against deterministic synthetic RF fixtures only; real-world OTA
+// parity and HIL testing under `B-03` remain pending).
+// -------------------------------------------------------------------------
+
+fn make_dmr_crc_payload(head: [u8; 10], dt: DmrDataType) -> [u8; 12] {
+    let mut p = [0u8; 12];
+    p[..10].copy_from_slice(&head);
+    let mask = dmr::crc_mask_for_type(dt).expect("crc mask");
+    let crc = dmr::crc16_ccitt(&p[..10]) ^ mask;
+    p[10..12].copy_from_slice(&crc.to_be_bytes());
+    p
+}
+
+fn expand_dmr_dibits(dibits: &[u8], sps: usize) -> Vec<f32> {
+    dibits
+        .iter()
+        .flat_map(|&d| std::iter::repeat_n(dmr::dibit_to_symbol(d), sps))
+        .collect()
+}
+
+#[test]
+fn dmr_repeated_bursts_awgn_determinism() {
+    let spec = DecoderRegistry.get("dmr").expect("dmr").clone();
+    assert_eq!(spec.status, DecoderStatus::Experimental);
+    let sr = 24_000u32;
+    let sps = 5usize;
+    let mut rng = Rng::new(0xD801_2026);
+
+    let csbk1 = make_dmr_crc_payload([0x87, 0, 1, 2, 3, 4, 5, 6, 7, 8], DmrDataType::Csbk);
+    let csbk2 = make_dmr_crc_payload([0x82, 4, 9, 8, 7, 6, 5, 4, 3, 2], DmrDataType::Csbk);
+    let mbc = make_dmr_crc_payload(
+        [1, 0, 0xDE, 0xAD, 0xBE, 0xEF, 1, 2, 3, 4],
+        DmrDataType::MbcHeader,
+    );
+    let mut term_lc = dmr::rs12_9_encode(&[0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+    term_lc[9] ^= 0x99;
+    term_lc[10] ^= 0x99;
+    term_lc[11] ^= 0x99;
+
+    let mut disc = Vec::new();
+    let specs = [
+        (
+            DmrSyncKind::BsData,
+            7,
+            DmrDataType::Csbk,
+            csbk1,
+            Some((1, 0, 1)),
+        ),
+        (
+            DmrSyncKind::BsData,
+            12,
+            DmrDataType::Csbk,
+            csbk2,
+            Some((0, 1, 2)),
+        ),
+        (
+            DmrSyncKind::BsData,
+            5,
+            DmrDataType::MbcHeader,
+            mbc,
+            Some((1, 1, 0)),
+        ),
+        (
+            DmrSyncKind::MsData,
+            3,
+            DmrDataType::TerminatorLc,
+            term_lc,
+            None,
+        ),
+    ];
+    for (idx, (sync, cc, dt, pay, cach)) in specs.iter().enumerate() {
+        if idx >= 2 {
+            disc.extend((0..35).map(|_| rng.normal(0.10) as f32));
+        }
+        let dibits = dmr::build_data_burst_dibits(*sync, *cc, *dt, pay, *cach);
+        disc.extend(
+            expand_dmr_dibits(&dibits, sps)
+                .into_iter()
+                .map(|x| x + rng.normal(0.08) as f32),
+        );
+    }
+
+    let mut d1 = DmrDecoder::new(spec.clone());
+    let mut d2 = DmrDecoder::new(spec.clone());
+    let ev1 = d1.push_audio_or_iq(&disc, sr);
+    let ev2 = d2.push_audio_or_iq(&disc, sr);
+    assert_eq!(ev1, ev2);
+    assert_eq!(ev1.len(), 4, "expected 4 DMR bursts under moderate AWGN");
+    d1.reset();
+    assert_eq!(d1.total_bursts(), 0);
+    assert_eq!(d1.push_audio_or_iq(&disc, sr), ev1);
+
+    let mut d_chunk = DmrDecoder::new(spec);
+    let ev_chunk: Vec<_> = disc
+        .chunks(137)
+        .flat_map(|c| d_chunk.push_audio_or_iq(c, sr))
+        .collect();
+    assert_eq!(ev_chunk.len(), ev1.len());
+    for (a, b) in ev_chunk.iter().zip(ev1.iter()) {
+        assert_eq!(a.payload, b.payload);
+        assert_eq!(a.snr_db_x10, b.snr_db_x10);
+    }
+
+    let expected = [
+        ("bs_data", 7, "csbk"),
+        ("bs_data", 12, "csbk"),
+        ("bs_data", 5, "mbc_header"),
+        ("ms_data", 3, "terminator_lc"),
+    ];
+    for (ev, &(sync, cc, dt)) in ev1.iter().zip(&expected) {
+        assert_eq!(ev.payload["sync_kind"], sync);
+        assert_eq!(ev.payload["color_code"], cc);
+        assert_eq!(ev.payload["data_type"], dt);
+        assert_eq!(ev.payload["crc_valid"], true);
+        let snr_x10 = ev.snr_db_x10.expect("finite snr");
+        assert!((0..=450).contains(&snr_x10), "out-of-range SNR {snr_x10}");
+    }
+    assert_eq!(ev1[0].payload["cach"]["at"], 1);
+    assert_eq!(ev1[1].payload["cach"]["tc"], 1);
+    assert_eq!(ev1[1].payload["cach"]["lcss"], 2);
+    assert_eq!(ev1[3].payload["link_control"]["dst_id"], 0x0001_0203);
+    assert_eq!(ev1[3].payload["link_control"]["src_id"], 0x0004_0506);
+}
+
+#[test]
+fn dmr_rejection_and_edge_safety() {
+    let spec = DecoderRegistry.get("dmr").expect("dmr").clone();
+    assert_eq!(spec.status, DecoderStatus::Experimental);
+    let sr = 24_000u32;
+    let sps = 5usize;
+
+    let csbk = make_dmr_crc_payload(
+        [0x87, 0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80],
+        DmrDataType::Csbk,
+    );
+    let mut bad_sync = dmr::build_data_burst_dibits(
+        DmrSyncKind::BsData,
+        7,
+        DmrDataType::Csbk,
+        &csbk,
+        Some((1, 0, 0b01)),
+    );
+    bad_sync[66] ^= 0b11;
+    bad_sync[69] ^= 0b01;
+    let mut d_rej = DmrDecoder::new(spec.clone());
+    assert_eq!(
+        d_rej.process_discriminator(&expand_dmr_dibits(&bad_sync, sps), sr),
+        []
+    );
+
+    let mut bad_data_hdr = make_dmr_crc_payload([0x02; 10], DmrDataType::DataHeader);
+    bad_data_hdr[4] ^= 0x55;
+    let bad_hdr_dibits = dmr::build_data_burst_dibits(
+        DmrSyncKind::MsData,
+        2,
+        DmrDataType::DataHeader,
+        &bad_data_hdr,
+        None,
+    );
+    let bursts_hdr = d_rej.process_discriminator(&expand_dmr_dibits(&bad_hdr_dibits, sps), sr);
+    assert_eq!(bursts_hdr.len(), 1);
+    assert_eq!(bursts_hdr[0].crc_valid, Some(false));
+
+    let valid_dibits =
+        dmr::build_data_burst_dibits(DmrSyncKind::MsData, 3, DmrDataType::Csbk, &csbk, None);
+    let valid_sig = expand_dmr_dibits(&valid_dibits, sps);
+
+    // Truncated / empty / low-SR / non-finite safety + recovery of subsequent valid burst.
+    let mut d_edge = DmrDecoder::new(spec);
+    assert_eq!(d_edge.process_discriminator(&[], sr), []);
+    assert_eq!(d_edge.process_discriminator(&[0.75; 10], 8_000), []);
+    assert_eq!(d_edge.process_discriminator(&valid_sig[..85 * sps], sr), []);
+    d_edge.reset();
+    for bad in [
+        vec![f32::NAN; 500],
+        vec![f32::INFINITY; 500],
+        vec![f32::NEG_INFINITY; 500],
+        vec![f32::MAX; 500],
+    ] {
+        assert_eq!(d_edge.process_discriminator(&bad, sr), []);
+    }
+    let recovered = d_edge.process_discriminator(&valid_sig, sr);
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].crc_valid, Some(true));
+    assert!(recovered[0].snr_db.is_finite() && (0.0..=45.0).contains(&recovered[0].snr_db));
+}
+
+#[test]
+fn lora_multiframe_awgn_rejection_and_edge_safety() {
+    let spec = DecoderRegistry.get("lora").expect("lora").clone();
+    assert_eq!(spec.status, DecoderStatus::Experimental);
+    let cfg = LoraConfig {
+        spreading_factor: 7,
+        bandwidth_hz: 125_000,
+        sync_word: Some(0x12),
+        ..LoraConfig::default()
+    };
+    let n = cfg.symbol_bins();
+    let mut rng = Rng::new(0x10FA_8801);
+
+    let add_cfo = |iq: &mut [f32], cfo_bins: i32| {
+        let step = 2.0 * PI * f64::from(cfo_bins) / n as f64;
+        for (k, pair) in iq.chunks_exact_mut(2).enumerate() {
+            let (s, c) = (step * k as f64).sin_cos();
+            let re = f64::from(pair[0]);
+            let im = f64::from(pair[1]);
+            pair[0] = (re * c - im * s) as f32;
+            pair[1] = (re * s + im * c) as f32;
+        }
+    };
+
+    // Build 3 consecutive frames separated by non-aligned gaps (exceeds 32 * n compaction).
+    let messages: [&[u8]; 3] = [b"FRAME-ONE-001", b"FRAME-TWO-002", b"FRAME-THREE-3"];
+    let mut iq = vec![0.0f32; (n / 3 + 7) * 2];
+    for (idx, &msg) in messages.iter().enumerate() {
+        let mut pkt_iq = lora::encode_lora_iq(msg, cfg, 4, true, 8);
+        add_cfo(&mut pkt_iq, 2);
+        iq.extend(pkt_iq);
+        let gap_pairs = if idx == 1 { n * 18 } else { n * 3 + 19 };
+        iq.extend(std::iter::repeat_n(0.0f32, gap_pairs * 2));
+    }
+    for s in &mut iq {
+        *s += rng.normal(0.20) as f32;
+    }
+
+    // Determinism across fresh decoders, reset/replay, and chunked delivery.
+    let mut d1 = LoraDecoder::with_config(spec.clone(), cfg);
+    let mut d2 = LoraDecoder::with_config(spec.clone(), cfg);
+    let ev1 = d1.push_audio_or_iq(&iq, cfg.bandwidth_hz);
+    let ev2 = d2.push_audio_or_iq(&iq, cfg.bandwidth_hz);
+    assert_eq!(ev1, ev2);
+    assert_eq!(ev1.len(), 3, "expected 3 LoRa packets under moderate AWGN");
+
+    d1.reset();
+    assert_eq!(d1.total_packets(), 0);
+    assert_eq!(d1.push_audio_or_iq(&iq, cfg.bandwidth_hz), ev1);
+
+    let mut d_chunk = LoraDecoder::with_config(spec.clone(), cfg);
+    let ev_chunk: Vec<_> = iq
+        .chunks(1024)
+        .flat_map(|c| d_chunk.push_audio_or_iq(c, cfg.bandwidth_hz))
+        .collect();
+    assert_eq!(ev_chunk.len(), ev1.len());
+    for (a, b) in ev_chunk.iter().zip(ev1.iter()) {
+        assert_eq!(a.payload, b.payload);
+        assert_eq!(a.snr_db_x10, b.snr_db_x10);
+    }
+
+    for (ev, &msg) in ev1.iter().zip(&messages) {
+        assert_eq!(
+            ev.payload["payload_ascii"],
+            std::str::from_utf8(msg).expect("ascii")
+        );
+        assert_eq!(ev.payload["crc_valid"], true);
+        assert_eq!(ev.payload["cfo_bins"], 2);
+        let snr_x10 = ev.snr_db_x10.expect("finite snr");
+        assert!((0..=600).contains(&snr_x10), "out-of-range SNR {snr_x10}");
+    }
+
+    // Wrong sync word followed by a valid packet: reject first, recover second.
+    let cfg_wrong_sw = LoraConfig {
+        sync_word: Some(0x34),
+        ..cfg
+    };
+    let mut mixed = lora::encode_lora_iq(b"WRONG-SYNC", cfg_wrong_sw, 4, true, 8);
+    mixed.extend(std::iter::repeat_n(0.0f32, n * 4 * 2));
+    mixed.extend(lora::encode_lora_iq(b"AFTER-WRONG", cfg, 4, true, 8));
+    mixed.extend(std::iter::repeat_n(0.0f32, n * 4 * 2));
+    let mut d_rec = LoraDecoder::with_config(spec.clone(), cfg);
+    let rec_pkts = d_rec.process_iq(&mixed, cfg.bandwidth_hz);
+    assert_eq!(rec_pkts.len(), 1);
+    assert_eq!(rec_pkts[0].payload, b"AFTER-WRONG");
+
+    // Empty, odd-length, zero-SR, truncated, and non-finite inputs + recovery after NaN/Inf.
+    let mut d_edge = LoraDecoder::with_config(spec, cfg);
+    assert_eq!(d_edge.process_iq(&[], cfg.bandwidth_hz), []);
+    assert_eq!(d_edge.process_iq(&[0.5], cfg.bandwidth_hz), []);
+    assert_eq!(d_edge.process_iq(&[0.5, -0.5], 0), []);
+    let valid_iq = lora::encode_lora_iq(b"RECOVER-OK", cfg, 4, true, 8);
+    assert_eq!(
+        d_edge.process_iq(&valid_iq[..(8 + 2 + 3) * n * 2], cfg.bandwidth_hz),
+        []
+    );
+    d_edge.reset();
+    for bad in [
+        vec![f32::NAN; n * 4 * 2],
+        vec![f32::INFINITY; n * 4 * 2],
+        vec![f32::NEG_INFINITY; n * 4 * 2],
+        vec![f32::MAX; n * 4 * 2],
+    ] {
+        assert_eq!(d_edge.process_iq(&bad, cfg.bandwidth_hz), []);
+    }
+    let mut tail = valid_iq;
+    tail.extend(std::iter::repeat_n(0.0f32, n * 6 * 2));
+    let pkts_after = d_edge.process_iq(&tail, cfg.bandwidth_hz);
+    assert_eq!(pkts_after.len(), 1);
+    assert_eq!(pkts_after[0].payload, b"RECOVER-OK");
+    assert!(pkts_after[0].snr_db.is_finite() && (0.0..=60.0).contains(&pkts_after[0].snr_db));
+}
+
+#[test]
+fn vor_multiwindow_awgn_deviation_and_edge_safety() {
+    let spec = DecoderRegistry.get("vor").expect("vor").clone();
+    assert_eq!(spec.status, DecoderStatus::Experimental);
+    let fs = 48_000u32;
+    let mut rng = Rng::new(0xF0A1_2026);
+    let bearings = [15.0f64, 120.5, 248.0, 359.4];
+
+    let mut multi = Vec::with_capacity(fs as usize * bearings.len());
+    for &deg in &bearings {
+        let mut w = vor::synthesize_vor_composite(deg, None, 1.0, fs);
+        for s in &mut w {
+            *s += rng.normal(0.08) as f32;
+        }
+        multi.extend(w);
+    }
+
+    // Determinism across fresh decoders, reset/replay, and arbitrary chunking.
+    let mut d1 = VorDecoder::new(spec.clone());
+    let mut d2 = VorDecoder::new(spec.clone());
+    let ev1 = d1.push_audio_or_iq(&multi, fs);
+    let ev2 = d2.push_audio_or_iq(&multi, fs);
+    assert_eq!(ev1, ev2);
+    assert_eq!(ev1.len(), bearings.len());
+
+    d1.reset();
+    assert_eq!(d1.total_readings(), 0);
+    assert_eq!(d1.push_audio_or_iq(&multi, fs), ev1);
+
+    let mut d_chunk = VorDecoder::new(spec.clone());
+    let mut ev_chunk = Vec::new();
+    for chunk in multi.chunks(7_777) {
+        ev_chunk.extend(d_chunk.push_audio_or_iq(chunk, fs));
+    }
+    assert_eq!(ev_chunk.len(), ev1.len());
+    for (a, b) in ev_chunk.iter().zip(ev1.iter()) {
+        assert_eq!(a.payload, b.payload);
+        assert_eq!(a.snr_db_x10, b.snr_db_x10);
+    }
+
+    for (ev, &target_deg) in ev1.iter().zip(&bearings) {
+        let got = ev.payload["bearing_deg"].as_f64().expect("bearing");
+        assert!((0.0..360.0).contains(&got), "out-of-range bearing {got}");
+        let err = ((got - target_deg + 540.0) % 360.0 - 180.0).abs();
+        assert!(err < 2.0, "target {target_deg}°, got {got}° (err {err}°)");
+        let q = ev.payload["carrier_quality"].as_f64().expect("quality");
+        assert!((0.0..=1.0).contains(&q));
+        let dev = ev.payload["fm_deviation_hz"].as_f64().expect("dev");
+        assert!((240.0..=720.0).contains(&dev));
+        let snr_x10 = ev.snr_db_x10.expect("finite snr");
+        assert!((-100..=600).contains(&snr_x10));
+    }
+
+    // Off-deviation FM subcarriers (±120 Hz and ±850 Hz) must be rejected.
+    for dev_hz in [120.0f64, 850.0] {
+        let beta = dev_hz / vor::TONE_30HZ;
+        let bad_dev: Vec<f32> = (0..fs)
+            .map(|i| {
+                let t = f64::from(i) / f64::from(fs);
+                let am = 0.30 * (2.0 * PI * vor::TONE_30HZ * t).cos();
+                let sc = 0.30
+                    * (2.0 * PI * vor::SUBCARRIER_9960HZ * t
+                        + beta * (2.0 * PI * vor::TONE_30HZ * t).sin())
+                    .cos();
+                (1.0 + am + sc) as f32
+            })
+            .collect();
+        assert!(
+            vor::analyze_vor_composite(&bad_dev, fs).is_none(),
+            "expected rejection for ±{dev_hz} Hz deviation"
+        );
+    }
+
+    // Alternating ±f32::MAX, empty, truncated, NaN/Inf window followed by a valid window.
+    let alt_max: Vec<f32> = (0..fs)
+        .map(|i| if i % 2 == 0 { f32::MAX } else { -f32::MAX })
+        .collect();
+    assert!(vor::analyze_vor_composite(&alt_max, fs).is_none());
+
+    let mut d_edge = VorDecoder::new(spec);
+    assert_eq!(d_edge.process_baseband(&[], fs), []);
+    assert!(d_edge.flush().is_none());
+    let valid_win = vor::synthesize_vor_composite(90.0, None, 1.0, fs);
+    assert_eq!(d_edge.process_baseband(&valid_win, 16_000), []);
+    assert_eq!(d_edge.process_baseband(&valid_win[..4_000], fs), []);
+    assert!(d_edge.flush().is_none());
+    let mut poison_then_valid = vec![f32::NAN; fs as usize];
+    poison_then_valid.extend(vec![f32::INFINITY; fs as usize]);
+    poison_then_valid.extend(alt_max);
+    poison_then_valid.extend(&valid_win);
+    let recovered = d_edge.process_baseband(&poison_then_valid, fs);
+    assert_eq!(recovered.len(), 1);
+    let err = ((f64::from(recovered[0].bearing_deg) - 90.0 + 540.0) % 360.0 - 180.0).abs();
+    assert!(err < 1.0, "recovery bearing err {err}°");
+    assert!(recovered[0].fm_deviation_hz.is_finite());
+}
+
+#[test]
+fn meteor_lrpt_cadu_and_demux_rejection() {
+    let spec = DecoderRegistry
+        .get("meteor-lrpt")
+        .expect("meteor-lrpt")
+        .clone();
+    assert_eq!(spec.status, DecoderStatus::Experimental);
+
+    // 1. CADU rejection on corrupted ASM and uncorrectable RS(255,223).
+    let base_frame = CaduFrame {
+        vcdu_version: 1,
+        scid: 0x1A,
+        vcid: 5,
+        counter: 10,
+        signaling: 0,
+        mpdu_header_ptr: 0,
+        mpdu_data: [0x55u8; meteor_lrpt::MPDU_DATA_LEN],
+        rs_stats: RsFrameStats::default(),
+    };
+    let clean_cadu = meteor_lrpt::encode_cadu(&base_frame, true);
+    let mut bad_asm = clean_cadu;
+    bad_asm[0] ^= 0x01;
+    assert!(meteor_lrpt::decode_cadu(&bad_asm, true).is_none());
+    bad_asm[1] ^= 0xFF;
+    assert!(meteor_lrpt::decode_cadu(&bad_asm, true).is_none());
+
+    // Inject 18 symbol errors into interleave lane 0 (> t = 16).
+    let mut bad_rs = clean_cadu;
+    for k in 0..18 {
+        bad_rs[4 + (k * 12) * meteor_lrpt::RS_INTERLEAVE] ^= 0xA5;
+    }
+    let decoded_bad = meteor_lrpt::decode_cadu(&bad_rs, true).expect("ASM intact");
+    assert!(!decoded_bad.rs_stats.is_valid());
+    assert!(decoded_bad.rs_stats.uncorrectable_blocks >= 1);
+
+    // 2. MsuMrDemux rejects uncorrectable RS frames, VCID 63, invalid FHP, and counter skips.
+    let mut demux = MsuMrDemux::new();
+    assert_eq!(demux.push_cadu(&decoded_bad), []);
+
+    let mut idle_vcid = base_frame.clone();
+    idle_vcid.vcid = 63;
+    assert_eq!(demux.push_cadu(&idle_vcid), []);
+
+    let mut idle_fhp = base_frame.clone();
+    idle_fhp.mpdu_header_ptr = 0x7FE;
+    assert_eq!(demux.push_cadu(&idle_fhp), []);
+
+    let mut invalid_fhp = base_frame;
+    invalid_fhp.mpdu_header_ptr = meteor_lrpt::MPDU_DATA_LEN as u16;
+    assert_eq!(demux.push_cadu(&invalid_fhp), []);
+
+    // Start a partial packet in counter 100, skip counter to 102, ensure no garbled output.
+    let split_pkt = MsuMrPacket {
+        apid: 64,
+        seq_flags: 0b11,
+        seq_count: 7,
+        payload: vec![0x33u8; 950],
+    }
+    .encode();
+    let mut mpdu_a = [0u8; meteor_lrpt::MPDU_DATA_LEN];
+    mpdu_a.copy_from_slice(&split_pkt[..meteor_lrpt::MPDU_DATA_LEN]);
+    let mut mpdu_b = [0u8; meteor_lrpt::MPDU_DATA_LEN];
+    let rem = split_pkt.len() - meteor_lrpt::MPDU_DATA_LEN;
+    mpdu_b[..rem].copy_from_slice(&split_pkt[meteor_lrpt::MPDU_DATA_LEN..]);
+    let f_a = CaduFrame {
+        vcdu_version: 1,
+        scid: 0x1A,
+        vcid: 5,
+        counter: 100,
+        signaling: 0,
+        mpdu_header_ptr: 0,
+        mpdu_data: mpdu_a,
+        rs_stats: RsFrameStats::default(),
+    };
+    let f_skip = CaduFrame {
+        counter: 102,
+        mpdu_header_ptr: 0x7FF,
+        mpdu_data: mpdu_b,
+        ..f_a.clone()
+    };
+    assert_eq!(demux.push_cadu(&f_a), []);
+    assert_eq!(demux.push_cadu(&f_skip), []);
+}
+
+#[test]
+fn meteor_lrpt_non_finite_and_edge_safety() {
+    let spec = DecoderRegistry
+        .get("meteor-lrpt")
+        .expect("meteor-lrpt")
+        .clone();
+    assert_eq!(spec.status, DecoderStatus::Experimental);
+
+    // 1. Pipeline rejection on empty, truncated, corrupted ASM, and uncorrectable RS payload.
+    let mut d_pipe = MeteorLrptDecoder::new(spec.clone());
+    assert_eq!(d_pipe.process_soft_symbols(&[]), (vec![], vec![]));
+    assert_eq!(d_pipe.flush_soft_symbols(), (vec![], vec![]));
+    let bad_asm_syms = meteor_lrpt::conv_encode_bytes(&vec![0x00u8; 1200], false, 64);
+    assert_eq!(d_pipe.process_soft_symbols(&bad_asm_syms), (vec![], vec![]));
+
+    let base_frame = CaduFrame {
+        vcdu_version: 1,
+        scid: 0x1A,
+        vcid: 5,
+        counter: 10,
+        signaling: 0,
+        mpdu_header_ptr: 0,
+        mpdu_data: [0x55u8; meteor_lrpt::MPDU_DATA_LEN],
+        rs_stats: RsFrameStats::default(),
+    };
+    let mut bad_rs = meteor_lrpt::encode_cadu(&base_frame, true);
+    for k in 0..18 {
+        bad_rs[4 + (k * 12) * meteor_lrpt::RS_INTERLEAVE] ^= 0xA5;
+    }
+    let bad_rs_syms = meteor_lrpt::conv_encode_bytes(&bad_rs, false, 128);
+    let mut d_uncorr = MeteorLrptDecoder::new(spec.clone());
+    let (mut c_out, mut p_out) = d_uncorr.process_soft_symbols(&bad_rs_syms);
+    let (c_tail, p_tail) = d_uncorr.flush_soft_symbols();
+    c_out.extend(c_tail);
+    p_out.extend(p_tail);
+    assert_eq!(c_out.len(), 1);
+    assert!(!c_out[0].rs_stats.is_valid());
+    assert_eq!(p_out, []);
+    assert_eq!(d_uncorr.stats().cadus_uncorrectable, 1);
+
+    let mut d_uncorr2 = MeteorLrptDecoder::new(spec.clone());
+    let (c_out2, p_out2) = d_uncorr2.process_soft_symbols(&bad_rs_syms);
+    assert_eq!(c_out2.len(), 1);
+    assert_eq!(c_out2[0].rs_stats, c_out[0].rs_stats);
+    assert_eq!(p_out2, []);
+
+    // 2. Non-finite safety in OqpskDemodulator + quantize_soft_symbols + recovery.
+    assert_eq!(
+        OqpskDemodulator::quantize_soft_symbols(
+            &[(f32::NAN, f32::INFINITY), (f32::NEG_INFINITY, 0.5)],
+            96.0
+        ),
+        vec![(0, 0), (0, 48)]
+    );
+
+    let mut demod = OqpskDemodulator::new(OqpskDemodConfig {
+        sample_rate_hz: 288_000,
+        symbol_rate: SymbolRate::Rate72k,
+        ..OqpskDemodConfig::default()
+    });
+    assert_eq!(demod.push_iq(&[]), []);
+    assert_eq!(demod.push_iq(&[1.0]), []);
+    let _ = demod.push_iq(&[
+        f32::NAN,
+        0.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::MAX,
+        -f32::MAX,
+    ]);
+    assert!(demod.lock_metric().is_finite() && (0.0..=1.0).contains(&demod.lock_metric()));
+
+    let mod_syms: Vec<(f32, f32)> = (0..64)
+        .map(|i| {
+            let si = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let sq = if (i / 2) % 2 == 0 { 1.0 } else { -1.0 };
+            (si, sq)
+        })
+        .collect();
+    let clean_iq = meteor_lrpt::oqpsk_modulate_symbols(&mod_syms, 4, 0.6);
+    let recovered_syms = demod.push_iq(&clean_iq);
+    assert!(
+        recovered_syms.len() >= 50,
+        "demod poisoned after non-finite IQ: recovered only {} symbols",
+        recovered_syms.len()
+    );
+    assert!(recovered_syms
+        .iter()
+        .all(|(i, q)| i.is_finite() && q.is_finite()));
+    assert!(demod.lock_metric().is_finite() && (0.0..=1.0).contains(&demod.lock_metric()));
+
+    // StreamingDecoder edge safety (empty, zero SR, non-finite IQ).
+    let mut d_stream = MeteorLrptDecoder::new(spec);
+    assert_eq!(d_stream.push_audio_or_iq(&[], 288_000), []);
+    assert_eq!(d_stream.push_audio_or_iq(&clean_iq, 0), []);
+    assert_eq!(d_stream.push_audio_or_iq(&vec![f32::NAN; 512], 288_000), []);
+    assert_eq!(
+        d_stream.push_audio_or_iq(&vec![f32::INFINITY; 512], 288_000),
+        []
+    );
 }
