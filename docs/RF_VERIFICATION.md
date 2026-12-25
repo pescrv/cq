@@ -2,13 +2,15 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Wave 7)
+## Current Verification Status (Wave 8)
 
-- **Local CI (`B-06`)**: **`172` workspace tests passing** (`cq-decoders` 37, `cq-dsp` 27, `cq-engine` 34, `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 21; including `hot_path_dsp_performs_zero_heap_allocations` and all 16 `rf_verification` tests) via `SimDevice` and synthetic RF vectors only. No physical SDR / HIL soak claims are made yet (`B-03`).
-- **Wave 7 Engine E2E & DSP/HW Hardening**:
+- **Local CI (`B-06`)**: **`187` workspace tests passing** (`cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 27 [26 unit + 1 `zero_alloc`], `cq-engine` 34, `cq-hw` 27, `cq-protocol` 26, `cq-sentinel` 30 [13 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 11 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests) via `SimDevice` and synthetic RF vectors only. No physical SDR / HIL soak claims are made yet (`B-03`).
+- **Wave 8 Oracle, Streaming & Sentinel Hardening**:
+  - **W8-1 (`47348ef`)**: Expanded `cq-decoders` `rf_verification` to 22 tests with experimental oracle and edge-case coverage; fixed LoRa chunked streaming and Meteor-M2 LRPT non-finite IQ handling.
+  - **W8-2 (`672a960`)**: Fixed `cq-sentinel` MCP JSON-RPC `-32600` (invalid request) and async job cancel-race bugs; added CLI error and Thin-Stream edge-case tests (30 `cq-sentinel` tests).
+- **Prior Wave 7 Highlights**:
   - **W7-1 (`d217e3b`)**: Added `cq-engine` SigMF replay, watch preemption, and TX interlock edge-case tests (`crates/cq-engine/tests/sigmf_watch_tx_e2e.rs`, 34 `cq-engine` tests).
   - **W7-2 (`5651186`)**: Hardened `cq-dsp` and `cq-hw` edge cases and arbiter/framing invariants (27 `cq-dsp` tests, 27 `cq-hw` tests).
-  - **W7-3 (`be79419`)**: Wave 6 doc sync (superseded by Wave 7).
 - **Experimental Decoders (`dmr`, `lora`, `vor`)**: Wave 6 hardened edge-case handling — wrong-sync and corrupted-burst rejection, bounded finite 4FSK SNR estimation (`dmr`), corrupted header/CRC/preamble rejection (`lora`), invalid subcarrier deviation and short-input rejection (`vor`), plus noise/silence/non-finite input stability and fixed-seed repeatability tests. All three remain **Experimental (synthetic RF only)** pending real RF captures under `B-03`.
 - **Protocol & Thin-Stream Cleanup**: Wave 6 aligned `cq-protocol` RPC documentation (`41` typed methods) and `ThinStreamConfig::is_within_budget` upper-bound documentation (`<= 300 KB/s`), and wired unit-tested per-second wire budget accounting (`encode_frame_with_budget`) into `cq-sentinel serve`.
 
