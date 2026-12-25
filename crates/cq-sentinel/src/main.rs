@@ -1,15 +1,16 @@
 //! `cq-sentinel` — Single-binary CLI, MCP server, autonomous watch daemon, and CQ Studio backend.
 
-use std::fs;
-use std::path::Path;
+mod cli_ops;
+mod doctor;
+mod mcp;
+mod serve;
+mod ws;
+
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use cq_decoders::DecoderRegistry;
-use cq_dsp::{iq_ring, mean_power_dbfs};
-use cq_engine::DeviceArbiter;
-use cq_hw::{SdrBackend, SimDevice, TxSafetyInterlock};
-use cq_protocol::{CheckStatus, DoctorCheck, DoctorReport, ItuRegion, LeasePriority};
+use cq_protocol::DEFAULT_RIGCTL_PORT;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -29,280 +30,208 @@ enum Commands {
         /// Emit deterministic JSON (`DoctorReport`).
         #[arg(long)]
         json: bool,
-        /// Attempt safe guided remediation (Phase 1).
+        /// Emit a non-destructive remediation plan (safe dry-run).
         #[arg(long)]
         fix: bool,
     },
-    /// Sweep spectrum range and report noise floor + peaks (Phase 1).
+    /// Sweep spectrum range and report noise floor + peaks.
     Spectrum {
+        /// Center frequency in Hz.
+        #[arg(long, default_value_t = 145_775_000)]
+        freq: u64,
+        /// Sample rate in Hz.
+        #[arg(long, default_value_t = 2_048_000)]
+        sample_rate: u32,
+        /// FFT size.
+        #[arg(long, default_value_t = 1024)]
+        fft_size: usize,
+        /// Number of top peaks to emit.
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        /// Optional `SigMF` recording to replay instead of `SimDevice`.
+        #[arg(long)]
+        sigmf: Option<String>,
         /// Emit JSON output.
         #[arg(long)]
         json: bool,
     },
-    /// Demodulate a frequency to audio / WAV / OGG-Opus (Phase 1).
+    /// Demodulate a frequency to audio / WAV.
     Tune {
+        /// Target frequency in Hz.
+        #[arg(long, default_value_t = 145_775_000)]
+        freq: u64,
+        /// Demodulation mode (wfm, nfm, am, sam, usb, lsb, cw, raw).
+        #[arg(long, default_value = "nfm")]
+        mode: String,
+        /// Sample rate in Hz.
+        #[arg(long, default_value_t = 2_048_000)]
+        sample_rate: u32,
+        /// Capture duration in seconds.
+        #[arg(long, default_value_t = 0.25)]
+        duration: f64,
+        /// Optional output WAV path.
+        #[arg(long)]
+        output: Option<String>,
+        /// Optional `SigMF` recording to replay instead of `SimDevice`.
+        #[arg(long)]
+        sigmf: Option<String>,
         /// Emit JSON output.
         #[arg(long)]
         json: bool,
     },
-    /// Scan a band or parallel multi-VFO channel bank (Phase 1).
+    /// Scan a band and emit peaks exceeding threshold.
     Scan {
-        /// Emit JSON output.
+        /// Range start frequency in Hz.
+        #[arg(long, default_value_t = 144_000_000)]
+        start: u64,
+        /// Range end frequency in Hz.
+        #[arg(long, default_value_t = 146_000_000)]
+        end: u64,
+        /// Sample rate in Hz.
+        #[arg(long, default_value_t = 2_048_000)]
+        sample_rate: u32,
+        /// Detection threshold above noise floor in dB.
+        #[arg(long, default_value_t = 6.0)]
+        threshold_db: f32,
+        /// Optional `SigMF` recording to replay instead of `SimDevice`.
+        #[arg(long)]
+        sigmf: Option<String>,
+        /// Emit NDJSON output.
         #[arg(long)]
         json: bool,
     },
-    /// Run a clean-room digital protocol decoder (Phase 2).
+    /// Run a clean-room digital protocol decoder.
     Decode {
-        /// Emit JSON/NDJSON output.
+        /// Decoder ID (e.g., aprs, adsb, ais, acars, cw, pocsag, ft8, ft4, noaa-apt).
+        #[arg(long, default_value = "aprs")]
+        protocol: String,
+        /// Optional override frequency in Hz.
+        #[arg(long)]
+        freq: Option<u64>,
+        /// Observation window in ms.
+        #[arg(long, default_value_t = 500)]
+        duration_ms: u64,
+        /// List available decoders and their implementation status.
+        #[arg(long)]
+        list: bool,
+        /// Optional `SigMF` recording to replay instead of `SimDevice`.
+        #[arg(long)]
+        sigmf: Option<String>,
+        /// Emit JSON output.
         #[arg(long)]
         json: bool,
     },
-    /// Predict or capture satellite passes with SGP4 + Doppler (Phase 1–4).
+    /// Predict satellite passes with SGP4 + Doppler scheduling.
     Sat {
+        /// Optional path to a 2/3-line TLE file (defaults to built-in NOAA 19 sample TLE).
+        #[arg(long)]
+        tle: Option<String>,
+        /// Observer latitude in degrees.
+        #[arg(long, default_value_t = 40.4168)]
+        lat: f64,
+        /// Observer longitude in degrees.
+        #[arg(long, default_value_t = -3.7038)]
+        lon: f64,
+        /// Observer altitude in meters.
+        #[arg(long, default_value_t = 667.0)]
+        alt: f64,
+        /// Prediction window in hours.
+        #[arg(long, default_value_t = 24.0)]
+        hours: f64,
+        /// Minimum elevation angle in degrees.
+        #[arg(long, default_value_t = 10.0)]
+        min_el: f64,
+        /// Nominal downlink frequency in Hz.
+        #[arg(long, default_value_t = 137_100_000.0)]
+        downlink_hz: f64,
         /// Emit JSON output.
         #[arg(long)]
         json: bool,
     },
-    /// Record IQ to `SigMF` v1.0.0 with optional pre-trigger replay (Phase 2).
+    /// Record IQ to `SigMF` v1.0.0 with optional pre-trigger Instant Replay dump.
     Record {
+        /// Center frequency in Hz.
+        #[arg(long, default_value_t = 145_775_000)]
+        freq: u64,
+        /// Sample rate in Hz.
+        #[arg(long, default_value_t = 2_048_000)]
+        sample_rate: u32,
+        /// Recording duration in seconds.
+        #[arg(long, default_value_t = 0.25)]
+        duration: f64,
+        /// Output stem or `.sigmf-meta` path.
+        #[arg(long, default_value = "capture")]
+        output: String,
+        /// Optional pre-trigger replay window (15..=60 s).
+        #[arg(long)]
+        replay_secs: Option<u32>,
+        /// Optional `SigMF` recording to replay instead of `SimDevice`.
+        #[arg(long)]
+        sigmf: Option<String>,
         /// Emit JSON output.
         #[arg(long)]
         json: bool,
     },
-    /// Run autonomous 24/7 watch daemon (Phase 1).
+    /// Run autonomous watch state machine with optional JSONL event logging.
     Watch {
-        /// Emit JSON/NDJSON output.
+        /// Idle center frequency in Hz.
+        #[arg(long, default_value_t = 145_775_000)]
+        freq: u64,
+        /// Sample rate in Hz.
+        #[arg(long, default_value_t = 2_048_000)]
+        sample_rate: u32,
+        /// Number of state-machine ticks to execute.
+        #[arg(long, default_value_t = 3)]
+        ticks: u32,
+        /// Optional JSONL event log output path.
+        #[arg(long)]
+        log: Option<String>,
+        /// Emit NDJSON output.
         #[arg(long)]
         json: bool,
     },
-    /// Start native RX-only MCP server over stdio/HTTP (Phase 2).
+    /// Start native RX-only MCP server over stdio JSON-RPC 2.0.
     Mcp {
-        /// Emit JSON error payloads when unavailable.
+        /// Allow loopback-only TX actions (real RF TX remains strictly blocked).
+        #[arg(long)]
+        allow_loopback_tx: bool,
+        /// Optional override path for `session.json` auto-attach discovery.
+        #[arg(long)]
+        session: Option<PathBuf>,
+        /// Compatibility flag (stdio output is always JSON-RPC).
         #[arg(long)]
         json: bool,
     },
-    /// Start CQ Studio drop-in WebSocket + Thin-Stream backend (Phase 2).
+    /// Start CQ Studio drop-in WebSocket + Thin-Stream backend and `rigctl` TCP server.
     Serve {
-        /// Emit JSON error payloads when unavailable.
+        /// WebSocket bind host.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// WebSocket bind port.
+        #[arg(long, default_value_t = 5259)]
+        port: u16,
+        /// `rigctl` TCP bind host.
+        #[arg(long, default_value = "127.0.0.1")]
+        rigctl_host: String,
+        /// `rigctl` TCP bind port.
+        #[arg(long, default_value_t = DEFAULT_RIGCTL_PORT)]
+        rigctl_port: u16,
+        /// Disable `rigctl` TCP server.
+        #[arg(long)]
+        no_rigctl: bool,
+        /// Wrap binary frames in `ThinStreamPacket` envelopes.
+        #[arg(long)]
+        thin_stream: bool,
+        /// Optional override path for `session.json` discovery file.
+        #[arg(long)]
+        session: Option<PathBuf>,
+        /// Emit JSON ready record on stdout after binding sockets.
         #[arg(long)]
         json: bool,
     },
 }
 
-fn check_udev_rules() -> DoctorCheck {
-    let dirs = ["/etc/udev/rules.d", "/lib/udev/rules.d"];
-    let mut found = Vec::new();
-    for dir in dirs {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_lowercase();
-                if name.contains("rtl") || name.contains("cq-sdr") || name.contains("sdr") {
-                    found.push(entry.path().display().to_string());
-                }
-            }
-        }
-    }
-    if found.is_empty() {
-        DoctorCheck {
-            id: "linux_udev_rules".to_string(),
-            status: CheckStatus::Warn,
-            summary: "No SDR/RTL udev rules found in /etc/udev/rules.d or /lib/udev/rules.d"
-                .to_string(),
-            remediation: Some(
-                "Install packaging/linux/60-cq-sdr.rules to /lib/udev/rules.d/ and reload udevadm."
-                    .to_string(),
-            ),
-        }
-    } else {
-        DoctorCheck {
-            id: "linux_udev_rules".to_string(),
-            status: CheckStatus::Pass,
-            summary: format!("Found {} SDR udev rule file(s)", found.len()),
-            remediation: None,
-        }
-    }
-}
-
-fn check_dvb_kernel_module() -> DoctorCheck {
-    let proc_modules = Path::new("/proc/modules");
-    let Ok(contents) = fs::read_to_string(proc_modules) else {
-        return DoctorCheck {
-            id: "linux_dvb_blacklist".to_string(),
-            status: CheckStatus::Info,
-            summary: "/proc/modules not readable; skipped kernel DVB conflict check".to_string(),
-            remediation: None,
-        };
-    };
-    let loaded = contents
-        .lines()
-        .any(|line| line.starts_with("dvb_usb_rtl28xxu ") || line.starts_with("rtl2832 "));
-    if loaded {
-        DoctorCheck {
-            id: "linux_dvb_blacklist".to_string(),
-            status: CheckStatus::Warn,
-            summary: "Kernel DVB driver dvb_usb_rtl28xxu/rtl2832 is currently loaded".to_string(),
-            remediation: Some(
-                "Install packaging/linux/cq-blacklist-rtl.conf to /etc/modprobe.d/ and unload the module."
-                    .to_string(),
-            ),
-        }
-    } else {
-        DoctorCheck {
-            id: "linux_dvb_blacklist".to_string(),
-            status: CheckStatus::Pass,
-            summary: "No conflicting RTL-SDR kernel DVB module is loaded".to_string(),
-            remediation: None,
-        }
-    }
-}
-
-fn run_engine_self_test() -> DoctorCheck {
-    let mut sim = SimDevice::new(145_775_000, 2_048_000);
-    let mut arbiter = DeviceArbiter::new();
-    arbiter.register_device(sim.info().clone());
-
-    let lease = match arbiter.acquire_lease(
-        "sim:0",
-        "doctor",
-        LeasePriority::IdleScan,
-        145_775_000,
-        2_048_000,
-    ) {
-        Ok((l, _)) => l,
-        Err(err) => {
-            return DoctorCheck {
-                id: "engine_selftest".to_string(),
-                status: CheckStatus::Fail,
-                summary: format!("DeviceArbiter lease failed: {err}"),
-                remediation: None,
-            };
-        }
-    };
-
-    let (mut tx, mut rx) = iq_ring(4);
-    let block = match sim.read_block(1024) {
-        Ok(b) => b,
-        Err(err) => {
-            return DoctorCheck {
-                id: "engine_selftest".to_string(),
-                status: CheckStatus::Fail,
-                summary: format!("SimDevice read failed: {err}"),
-                remediation: None,
-            };
-        }
-    };
-    let pushed = tx.try_push(block);
-    let popped = rx.try_pop();
-    let released = arbiter.release_lease("sim:0", lease.lease_id);
-
-    let Some(iq) = popped else {
-        return DoctorCheck {
-            id: "engine_selftest".to_string(),
-            status: CheckStatus::Fail,
-            summary: "IqRing pop returned empty block".to_string(),
-            remediation: None,
-        };
-    };
-
-    let power_dbfs = mean_power_dbfs(&iq.samples);
-    let tx_guard = TxSafetyInterlock::new(ItuRegion::ItuR1Es);
-    let oob_blocked = tx_guard.validate_tx_frequency(146_500_000).is_err();
-    let decoders = DecoderRegistry.all().len();
-
-    if pushed && released && oob_blocked && tx.dropped_blocks() == 0 && power_dbfs.is_finite() {
-        DoctorCheck {
-            id: "engine_selftest".to_string(),
-            status: CheckStatus::Pass,
-            summary: format!(
-                "SimDevice+IqRing+DeviceArbiter OK (power={power_dbfs:.1} dBFS, dropped=0, itu_interlock=ok, decoders={decoders})"
-            ),
-            remediation: None,
-        }
-    } else {
-        DoctorCheck {
-            id: "engine_selftest".to_string(),
-            status: CheckStatus::Fail,
-            summary: "Self-test invariant failed".to_string(),
-            remediation: None,
-        }
-    }
-}
-
-fn build_doctor_report(fix: bool) -> DoctorReport {
-    let mut checks = vec![DoctorCheck {
-        id: "host".to_string(),
-        status: CheckStatus::Info,
-        summary: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        remediation: None,
-    }];
-
-    if cfg!(target_os = "linux") {
-        checks.push(check_udev_rules());
-        checks.push(check_dvb_kernel_module());
-    } else {
-        checks.push(DoctorCheck {
-            id: "os_usb_notes".to_string(),
-            status: CheckStatus::Info,
-            summary: "Non-Linux host: automated udev/DVB checks skipped".to_string(),
-            remediation: None,
-        });
-    }
-
-    checks.push(run_engine_self_test());
-
-    if fix {
-        checks.push(DoctorCheck {
-            id: "doctor_fix".to_string(),
-            status: CheckStatus::Info,
-            summary: "Automated --fix remediation is scheduled for Phase 1".to_string(),
-            remediation: None,
-        });
-    }
-
-    let healthy = checks.iter().all(|c| c.status != CheckStatus::Fail);
-    DoctorReport {
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        os: std::env::consts::OS.to_string(),
-        arch: std::env::consts::ARCH.to_string(),
-        healthy,
-        checks,
-    }
-}
-
-fn print_doctor_human(report: &DoctorReport) {
-    println!(
-        "cq-sentinel doctor v{} ({}/{})",
-        report.version, report.os, report.arch
-    );
-    for check in &report.checks {
-        let tag = match check.status {
-            CheckStatus::Pass => "PASS",
-            CheckStatus::Warn => "WARN",
-            CheckStatus::Fail => "FAIL",
-            CheckStatus::Info => "INFO",
-        };
-        println!("  [{tag}] {}: {}", check.id, check.summary);
-        if let Some(rem) = &check.remediation {
-            println!("         remediation: {rem}");
-        }
-    }
-}
-
-fn not_yet_implemented(cmd: &str, phase: &str, json: bool) -> ExitCode {
-    if json {
-        let payload = serde_json::json!({
-            "error": "not_implemented",
-            "command": cmd,
-            "phase": phase,
-            "message": format!("`cq-sentinel {cmd}` is scheduled for {phase} (see ROADMAP.md)"),
-        });
-        println!("{payload}");
-    } else {
-        eprintln!("cq-sentinel {cmd}: not yet implemented (scheduled for {phase}; see ROADMAP.md)");
-    }
-    ExitCode::from(2)
-}
-
+#[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -312,7 +241,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Commands::Doctor { json, fix } => {
-            let report = build_doctor_report(fix);
+            let report = doctor::build_doctor_report(fix);
             if json {
                 match serde_json::to_string_pretty(&report) {
                     Ok(out) => println!("{out}"),
@@ -322,7 +251,7 @@ fn main() -> ExitCode {
                     }
                 }
             } else {
-                print_doctor_human(&report);
+                doctor::print_doctor_human(&report);
             }
             if report.healthy {
                 ExitCode::SUCCESS
@@ -330,14 +259,120 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Commands::Spectrum { json } => not_yet_implemented("spectrum", "Phase 1 (v0.1)", json),
-        Commands::Tune { json } => not_yet_implemented("tune", "Phase 1 (v0.1)", json),
-        Commands::Scan { json } => not_yet_implemented("scan", "Phase 1 (v0.1)", json),
-        Commands::Decode { json } => not_yet_implemented("decode", "Phase 2 (v0.2)", json),
-        Commands::Sat { json } => not_yet_implemented("sat", "Phase 1–4 (v0.1–v0.4)", json),
-        Commands::Record { json } => not_yet_implemented("record", "Phase 2 (v0.2)", json),
-        Commands::Watch { json } => not_yet_implemented("watch", "Phase 1 (v0.1)", json),
-        Commands::Mcp { json } => not_yet_implemented("mcp", "Phase 2 (v0.2)", json),
-        Commands::Serve { json } => not_yet_implemented("serve", "Phase 2 (v0.2)", json),
+        Commands::Spectrum {
+            freq,
+            sample_rate,
+            fft_size,
+            top_k,
+            sigmf,
+            json,
+        } => cli_ops::cmd_spectrum(freq, sample_rate, fft_size, top_k, sigmf.as_deref(), json),
+        Commands::Tune {
+            freq,
+            mode,
+            sample_rate,
+            duration,
+            output,
+            sigmf,
+            json,
+        } => cli_ops::cmd_tune(
+            freq,
+            &mode,
+            sample_rate,
+            duration,
+            output.as_deref(),
+            sigmf.as_deref(),
+            json,
+        ),
+        Commands::Scan {
+            start,
+            end,
+            sample_rate,
+            threshold_db,
+            sigmf,
+            json,
+        } => cli_ops::cmd_scan(
+            start,
+            end,
+            sample_rate,
+            threshold_db,
+            sigmf.as_deref(),
+            json,
+        ),
+        Commands::Decode {
+            protocol,
+            freq,
+            duration_ms,
+            list,
+            sigmf,
+            json,
+        } => cli_ops::cmd_decode(&protocol, freq, duration_ms, list, sigmf.as_deref(), json),
+        Commands::Sat {
+            tle,
+            lat,
+            lon,
+            alt,
+            hours,
+            min_el,
+            downlink_hz,
+            json,
+        } => cli_ops::cmd_sat(
+            tle.as_deref(),
+            lat,
+            lon,
+            alt,
+            hours,
+            min_el,
+            downlink_hz,
+            json,
+        ),
+        Commands::Record {
+            freq,
+            sample_rate,
+            duration,
+            output,
+            replay_secs,
+            sigmf,
+            json,
+        } => cli_ops::cmd_record(
+            freq,
+            sample_rate,
+            duration,
+            &output,
+            replay_secs,
+            sigmf.as_deref(),
+            json,
+        ),
+        Commands::Watch {
+            freq,
+            sample_rate,
+            ticks,
+            log,
+            json,
+        } => cli_ops::cmd_watch(freq, sample_rate, ticks, log.as_deref(), json),
+        Commands::Mcp {
+            allow_loopback_tx,
+            session,
+            json: _,
+        } => mcp::run_mcp_stdio(allow_loopback_tx, session),
+        Commands::Serve {
+            host,
+            port,
+            rigctl_host,
+            rigctl_port,
+            no_rigctl,
+            thin_stream,
+            session,
+            json,
+        } => serve::run_serve(serve::ServeConfig {
+            ws_host: host,
+            ws_port: port,
+            rigctl_host,
+            rigctl_port,
+            enable_rigctl: !no_rigctl,
+            thin_stream,
+            session_path: session,
+            json_ready: json,
+        }),
     }
 }
