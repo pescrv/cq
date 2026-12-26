@@ -2,10 +2,11 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Waves 12–17a)
+## Current Verification Status (Waves 12–17)
 
-- **Local CI (`B-06`)**: **`261` workspace tests passing, `0` failed** (`4444209`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 50 [32 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 34, `cq-protocol` 41, `cq-sentinel` 53 [29 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`]; including both `zero_alloc` tests and all 22 `rf_verification` tests) via `SimDevice` and synthetic RF vectors only. CQ Studio verification: **`31/31` `apps/cq-studio` `npm test` tests passing** (`15` Bridge WS protocol + `16` pure signal/waterfall/SIMG/audio helper tests, zero new npm deps). No physical SDR / HIL soak claims are made yet (`B-03`).
-- **Wave 17a Engine Arbiter Hardening**:
+- **Local CI (`B-06`)**: **`263` workspace tests passing, `0` failed** (`37e9114`: `cq-decoders` 45 [23 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 50 [32 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 34, `cq-protocol` 41, `cq-sentinel` 53 [29 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`]; including both `zero_alloc` tests and all 22 `rf_verification` tests) via `SimDevice` and synthetic RF vectors only. CQ Studio verification: **`31/31` `apps/cq-studio` `npm test` tests passing** (`15` Bridge WS protocol + `16` pure signal/waterfall/SIMG/audio helper tests, zero new npm deps). No physical SDR / HIL soak claims are made yet (`B-03`).
+- **Wave 17 Engine Arbiter & Decoder Hardening**:
+  - **W17-2 (`65f33e5` → `37e9114`)**: `crates/cq-decoders/` Wave 1 decoders non-finite, zero/short-boundary, and malformed-input hardening across `acars`, `adsb`, `ais`, `aprs`, `cw`, `ft4`, `ft8`, `ft8_common`, `noaa_apt`, and `pocsag` (`cq-decoders` 43 → 45; all 22 `rf_verification` golden oracle tests preserved).
   - **W17-1 (`4d0b41b` → `4444209`)**: `crates/cq-engine/` `DeviceArbiter::acquire_lease` zero sample-rate rejection (`ArbiterError::InvalidSampleRate`), saturating `alloc_id`, and `within_usable_passband` zero-rate guard (`cq-engine` 45 → 50).
 - **Wave 16b DSP & Hardware Edge-Case Hardening**:
   - **W16-2 (`a805876` → `b014a05`)**: `crates/cq-dsp/` non-finite, zero-sample-rate, overflow, and 1-sample boundary hardening while preserving zero-alloc (`cq-dsp` 36 → 40).

@@ -33,7 +33,7 @@ On Windows, append `.exe` to both the source and staged filenames.
 
 ## Development
 
-> This directory contains the Tauri v2 + React 19 UI scaffold and live components (`SpectrumWaterfall`, `SMeter`, `DecoderPanel`, `ProgressiveImagePanel`, `VfoControls`, and `useAudioPlayer`), with `package-lock.json` committed after clean `npx tsc --noEmit` and Vite build verification (`npm run build`), plus `31/31` tests (`npm test`: `15` Bridge WS protocol + `16` pure signal/waterfall/SIMG/audio helper tests, zero new npm deps) against verified `origin/main` (`4444209`: `261` Rust workspace tests passing, `0` failed). It is not yet wired into the root Cargo workspace and does not commit `node_modules/` or `dist/`. Native Tauri desktop bundling (`tauri:build`) and hardware-in-the-loop testing remain pending.
+> This directory contains the Tauri v2 + React 19 UI scaffold and live components (`SpectrumWaterfall`, `SMeter`, `DecoderPanel`, `ProgressiveImagePanel`, `VfoControls`, and `useAudioPlayer`), with `package-lock.json` committed after clean `npx tsc --noEmit` and Vite build verification (`npm run build`), plus `31/31` tests (`npm test`: `15` Bridge WS protocol + `16` pure signal/waterfall/SIMG/audio helper tests, zero new npm deps) against verified `origin/main` (`37e9114`: `263` Rust workspace tests passing, `0` failed). It is not yet wired into the root Cargo workspace and does not commit `node_modules/` or `dist/`. Native Tauri desktop bundling (`tauri:build`) and hardware-in-the-loop testing remain pending.
 
 1. Start `cq-sentinel serve` in another terminal (loopback, RX-only):
    ```bash
