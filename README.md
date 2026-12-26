@@ -30,7 +30,7 @@ State after Wave 35. Codes (A1–A14) refer to the [audit](docs/qa/WAVE_1_31_AUD
 | ACARS, CW, VOR, NOAA APT | **Partial** | Checked with our own generated I/Q. APT no longer emits lines from white noise; no real pass decoded yet |
 | DMR | **Partial** | Only tested with our own encoder |
 | LoRa | **Works on real capture (SF7/125 kHz)** | Matches EPFL `gr-lora_sdr` symbols (SF7–12, all CRs, 96/96) and decodes real CC0 Microchip RN2483 (SX1276) capture (5/5 valid CRC). Implicit headers, SF5/6, inverted IQ, and 250/500 kHz untested |
-| Meteor LRPT | **Not yet** | The demodulator is broken: no frame is recovered even from a clean synthetic signal. `serve` and `mcp` refuse it |
+| Meteor LRPT | **Works on short real cut (72k frames)** | Rewritten OQPSK demodulator recovers all 20/20 SatDump frames from a 2.4 s Meteor-M N2-4 recording (0 false frames in 120 s noise). Images not yet decoded; 80k mode tested on synthetic IQ only; no full pass compared yet; `serve` and `mcp` still refuse it |
 | `decode` from I/Q or `--device` | **Works** | One front end tunes, filters and demodulates for each decoder; streams for the whole duration. Live path tested with a fake `rtl_tcp`, not yet on the dongle |
 | `tune` | **Works on generated signals** | Bandwidth per mode, 48 kHz audio |
 | `serve` waterfall, meters, audio | **Works on generated signals** | One capture thread, 48 kHz audio of the selected VFO. A retune shows up in about 60 ms with a mock `rtl_tcp`; not yet run on the dongle |
