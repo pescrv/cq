@@ -49,7 +49,12 @@ impl Default for LoraConfig {
 impl LoraConfig {
     /// Number of chips/bins per symbol (`2^SF`).
     pub const fn symbol_bins(self) -> usize {
-        1usize << self.spreading_factor
+        let sf = if self.spreading_factor > 12 {
+            12
+        } else {
+            self.spreading_factor
+        };
+        1usize << sf
     }
 
     /// Returns whether Low Data Rate Optimization (`ppm = sf - 2`) is active for payload symbols.
@@ -186,8 +191,14 @@ pub const fn gray_decode(mut g: u16) -> u16 {
 
 /// Diagonal interleaving of `ppm` codewords (each `rdd` bits wide) into `rdd` symbols (`ppm` bits).
 pub fn diagonal_interleave(codewords: &[u8], ppm: usize, rdd: usize) -> Vec<u16> {
+    if ppm == 0 || rdd == 0 || ppm > 16 || codewords.len() < ppm {
+        return Vec::new();
+    }
     let mut symbols = vec![0u16; rdd];
     for (r, sym) in symbols.iter_mut().enumerate() {
+        if r >= 8 {
+            break;
+        }
         let mut s = 0u16;
         for c in 0..ppm {
             let cw = codewords[(c + r) % ppm];
@@ -201,8 +212,11 @@ pub fn diagonal_interleave(codewords: &[u8], ppm: usize, rdd: usize) -> Vec<u16>
 
 /// Inverse diagonal interleaving of `rdd` symbols (each `ppm` bits wide) into `ppm` codewords.
 pub fn diagonal_deinterleave(symbols: &[u16], ppm: usize, rdd: usize) -> Vec<u8> {
+    if ppm == 0 || rdd == 0 || ppm > 16 {
+        return Vec::new();
+    }
     let mut codewords = vec![0u8; ppm];
-    for (r, &sym) in symbols.iter().take(rdd).enumerate() {
+    for (r, &sym) in symbols.iter().take(rdd.min(8)).enumerate() {
         for c in 0..ppm {
             let bit = ((sym >> (ppm - 1 - c)) & 1) as u8;
             codewords[(c + r) % ppm] |= bit << r;
@@ -659,8 +673,11 @@ impl LoraDecoder {
         let (sfd_start, cfo_bins, sync_word, avg_snr) = self.detect_preamble_and_sfd(start_idx)?;
 
         // 4. Decode 8 explicit header symbols (reduced rate, CR=4/8) after 2.25-symbol SFD.
-        let hdr_start = sfd_start + 2 * n + n / 4;
-        if hdr_start + 8 * n > self.iq_buf.len() {
+        let hdr_start = sfd_start
+            .checked_add(2 * n)
+            .and_then(|v| v.checked_add(n / 4))
+            .ok_or(DecodeMiss::NeedMore)?;
+        if hdr_start.saturating_add(8 * n) > self.iq_buf.len() {
             return Err(DecodeMiss::NeedMore);
         }
 
@@ -763,10 +780,10 @@ impl LoraDecoder {
     /// Processes interleaved complex IQ samples `[I0, Q0, ...]` and returns decoded packets.
     pub fn process_iq(&mut self, samples: &[f32], sample_rate_hz: u32) -> Vec<LoraPacket> {
         let count = samples.len() / 2;
-        if count == 0 || sample_rate_hz == 0 {
+        let bw = self.config.bandwidth_hz;
+        if count == 0 || bw == 0 || sample_rate_hz < bw {
             return Vec::new();
         }
-        let bw = self.config.bandwidth_hz.max(1);
         if sample_rate_hz == bw {
             self.iq_buf.reserve(count);
             for pair in samples.chunks_exact(2) {
@@ -784,19 +801,23 @@ impl LoraDecoder {
                 self.resample_phase += step;
             }
             self.resample_phase -= count as f64;
-            if self.resample_phase < 0.0 {
+            if !self.resample_phase.is_finite() || self.resample_phase < 0.0 {
                 self.resample_phase = 0.0;
             }
         }
 
         let n = self.config.symbol_bins();
-        let min_frame = (self.config.min_preamble_symbols + 12) * n;
+        let min_frame = self
+            .config
+            .min_preamble_symbols
+            .saturating_add(12)
+            .saturating_mul(n);
         let mut out = Vec::new();
 
         // Advance cursor searching for preambles. Use quarter-symbol stride on miss so
         // arbitrary non-aligned packet arrivals still lock cleanly!
         let step = (n / 4).max(1);
-        while self.cursor + min_frame <= self.iq_buf.len() {
+        while self.cursor.saturating_add(min_frame) <= self.iq_buf.len() {
             match self.try_decode_from(self.cursor) {
                 Ok((pkt, end_pos)) => {
                     self.packet_count += 1;

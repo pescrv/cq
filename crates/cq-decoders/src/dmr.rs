@@ -776,6 +776,7 @@ struct PendingBurst {
 pub struct DmrDecoder {
     spec: DecoderSpec,
     max_sync_dist: u32,
+    buffered_sr: u32,
     symbol_acc: f64,
     shift: u64,
     seen_bits: usize,
@@ -799,6 +800,7 @@ impl DmrDecoder {
         Self {
             spec,
             max_sync_dist,
+            buffered_sr: 0,
             symbol_acc: 0.0,
             shift: 0,
             seen_bits: 0,
@@ -836,6 +838,55 @@ impl DmrDecoder {
             cach24 = (cach24 << 2) | u32::from(d & 0x03);
         }
         cach_tact_decode(cach_extract_tact(cach24))
+    }
+
+    fn build_pending_burst(
+        &self,
+        sync_kind: DmrSyncKind,
+        sync_hamming_dist: u32,
+        cach: Option<CachTact>,
+    ) -> PendingBurst {
+        let sync_start = self.dibit_hist.len() - 24;
+        let slot_l_start = sync_start - 5;
+        let pay_l_start = slot_l_start - 49;
+
+        let mut payload_l = [0u8; 98];
+        for (i, &d) in self.dibit_hist[pay_l_start..slot_l_start]
+            .iter()
+            .enumerate()
+        {
+            payload_l[i * 2] = (d >> 1) & 1;
+            payload_l[i * 2 + 1] = d & 1;
+        }
+        let mut slot_type_l = 0u32;
+        for &d in &self.dibit_hist[slot_l_start..sync_start] {
+            slot_type_l = (slot_type_l << 2) | u32::from(d & 0x03);
+        }
+
+        let mut left_sig_pow = 0.0f64;
+        let mut left_err_pow = 0.0f64;
+        for &s in &self.sample_hist[pay_l_start..] {
+            if !s.is_finite() {
+                left_err_pow = f64::NAN;
+                break;
+            }
+            let ideal = f64::from(dibit_to_symbol(slice_dibit(s)));
+            let err = f64::from(s) - ideal;
+            left_sig_pow += ideal * ideal;
+            left_err_pow += err * err;
+        }
+
+        PendingBurst {
+            sync_kind,
+            sync_hamming_dist,
+            cach,
+            payload_l,
+            slot_type_l,
+            collected_right: Vec::with_capacity(54),
+            right_samples: Vec::with_capacity(54),
+            left_err_pow,
+            left_sig_pow,
+        }
     }
 
     fn finish_pending(pending: &PendingBurst) -> DmrBurst {
@@ -905,6 +956,10 @@ impl DmrDecoder {
         if samples.is_empty() || sample_rate_hz < 9_600 {
             return Vec::new();
         }
+        if self.buffered_sr != sample_rate_hz {
+            self.symbol_acc = 0.0;
+            self.buffered_sr = sample_rate_hz;
+        }
         let sps = f64::from(sample_rate_hz) / SYMBOL_RATE_HZ;
         let mut out = Vec::new();
         let mut idx = self.symbol_acc;
@@ -935,7 +990,7 @@ impl DmrDecoder {
             }
 
             self.shift = ((self.shift << 2) | u64::from(dibit)) & SYNC_MASK;
-            self.seen_bits += 2;
+            self.seen_bits = self.seen_bits.saturating_add(2);
 
             if self.cooldown_dibits == 0 && self.seen_bits >= SYNC_BITS {
                 if let Some((kind, dist)) = match_sync(self.shift, self.max_sync_dist) {
@@ -946,43 +1001,7 @@ impl DmrDecoder {
                     };
 
                     if kind.is_data() && self.dibit_hist.len() >= 49 + 5 + 24 {
-                        let sync_start = self.dibit_hist.len() - 24;
-                        let slot_l_start = sync_start - 5;
-                        let pay_l_start = slot_l_start - 49;
-
-                        let mut payload_l = [0u8; 98];
-                        for (i, &d) in self.dibit_hist[pay_l_start..slot_l_start]
-                            .iter()
-                            .enumerate()
-                        {
-                            payload_l[i * 2] = (d >> 1) & 1;
-                            payload_l[i * 2 + 1] = d & 1;
-                        }
-                        let mut slot_type_l = 0u32;
-                        for &d in &self.dibit_hist[slot_l_start..sync_start] {
-                            slot_type_l = (slot_type_l << 2) | u32::from(d & 0x03);
-                        }
-
-                        let mut left_sig_pow = 0.0f64;
-                        let mut left_err_pow = 0.0f64;
-                        for &s in &self.sample_hist[pay_l_start..] {
-                            let ideal = f64::from(dibit_to_symbol(slice_dibit(s)));
-                            let err = f64::from(s) - ideal;
-                            left_sig_pow += ideal * ideal;
-                            left_err_pow += err * err;
-                        }
-
-                        self.pending = Some(PendingBurst {
-                            sync_kind: kind,
-                            sync_hamming_dist: dist,
-                            cach,
-                            payload_l,
-                            slot_type_l,
-                            collected_right: Vec::with_capacity(54),
-                            right_samples: Vec::with_capacity(54),
-                            left_err_pow,
-                            left_sig_pow,
-                        });
+                        self.pending = Some(self.build_pending_burst(kind, dist, cach));
                         self.seen_bits = 0;
                     } else {
                         // Voice burst sync (or short fixture without left payload).
@@ -1008,7 +1027,12 @@ impl DmrDecoder {
             }
             idx += sps;
         }
-        self.symbol_acc = idx - samples.len() as f64;
+        let next_acc = idx - samples.len() as f64;
+        self.symbol_acc = if next_acc.is_finite() {
+            next_acc.max(0.0)
+        } else {
+            0.0
+        };
         out
     }
 }
@@ -1096,6 +1120,7 @@ impl StreamingDecoder for DmrDecoder {
     }
 
     fn reset(&mut self) {
+        self.buffered_sr = 0;
         self.symbol_acc = 0.0;
         self.shift = 0;
         self.seen_bits = 0;
