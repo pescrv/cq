@@ -20,7 +20,7 @@ import {
 
 describe("DEFAULT_BOOKMARKS (ITU Region 1 / ES)", () => {
   it("contains curated valid presets with unique (freqHz, mode) keys", () => {
-    assert.ok(DEFAULT_BOOKMARKS.length >= 9);
+    assert.ok(DEFAULT_BOOKMARKS.length >= 4);
     for (const entry of DEFAULT_BOOKMARKS) {
       assert.equal(entry.builtin, true);
       assert.ok(validateBookmark(entry), `invalid preset: ${entry.id}`);
@@ -32,13 +32,13 @@ describe("DEFAULT_BOOKMARKS (ITU Region 1 / ES)", () => {
     const freqs = new Set(DEFAULT_BOOKMARKS.map((b) => b.freqHz));
     assert.ok(freqs.has(99_900_000)); // FM 99.9 MHz
     assert.ok(freqs.has(118_000_000)); // Airband low
-    assert.ok(freqs.has(137_100_000)); // NOAA APT
-    assert.ok(freqs.has(137_900_000)); // Meteor-M2 LRPT
-    assert.ok(freqs.has(144_800_000)); // 2m APRS
     assert.ok(freqs.has(145_500_000)); // 2m Calling
-    assert.ok(freqs.has(1_090_000_000)); // ADS-B 1090
-    assert.ok(freqs.has(7_074_000)); // 40m FT8
-    assert.ok(freqs.has(14_074_000)); // 20m FT8
+  });
+
+  it("leaves the services with their own tab to the tabs", () => {
+    for (const hz of [1_090_000_000, 144_800_000, 137_900_000, 7_074_000, 14_074_000]) {
+      assert.ok(!DEFAULT_BOOKMARKS.some((b) => b.freqHz === hz));
+    }
   });
 });
 

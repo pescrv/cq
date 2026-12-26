@@ -6,25 +6,35 @@ import type {
   BridgeRpcEvent,
   ConnectionState,
   DecoderEventRow,
-  DecoderStatus,
   DemodMode,
   SFFT,
   SIMG,
   SMTR,
 } from "./bridge/types";
-import AdsbRadar from "./components/AdsbRadar";
+import ActivityTabs from "./components/ActivityTabs";
+import ActivityView from "./components/ActivityView";
 import BookmarksPanel from "./components/BookmarksPanel";
-import DecoderPanel from "./components/DecoderPanel";
 import DiagnosticsBar from "./components/DiagnosticsBar";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
+import QthSettings from "./components/QthSettings";
 import SettingsModal from "./components/SettingsModal";
 import SMeter from "./components/SMeter";
 import SpectrumWaterfall from "./components/SpectrumWaterfall";
 import ThemeControl from "./components/ThemeControl";
 import VfoControls from "./components/VfoControls";
 import { useAudioPlayer } from "./hooks/useAudioPlayer";
-import { parseAdsbReport, updateAircraftTracks, type AircraftTracks } from "./lib/adsbRadar";
-import type { BookmarkEntry } from "./lib/bookmarks";
+import {
+  VFO_MODULES,
+  activeModule,
+  loadRadio,
+  moduleLabel,
+  readRadio,
+  saveRadio,
+  switchActivity,
+  type RadioSettings,
+  type Target,
+} from "./lib/activity";
+import { formatFreqShortMhz, type BookmarkEntry } from "./lib/bookmarks";
 import {
   classifyLatencyHealth,
   formatAudioStatus,
@@ -32,9 +42,9 @@ import {
   formatUptime,
   parseRetryDelayMs,
 } from "./lib/connectionHealth";
-import { activeVisualDecoders } from "./lib/decoderFilter";
-import { decodersToStop, planDecoder, type ReceiverSettings } from "./lib/decoderPlan";
 import { formatByteRate } from "./lib/exportFormat";
+import { loadQth, saveQth, type Qth } from "./lib/qth";
+import { addFrame, type History } from "./lib/tracks";
 import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
 import {
   SpectrumAverager,
@@ -68,7 +78,10 @@ import {
 
 /** How long a seek waits for settled spectrum lines on one frequency. */
 const SEEK_FRAME_TIMEOUT_MS = 4000;
-const MAX_DECODER_EVENTS = 200;
+/** Keeps the tab following the server, including changes made by other clients. */
+const STATE_POLL_MS = 2000;
+/** A radio setting must last this long to count: another client may be mid-switch. */
+const RADIO_SETTLE_MS = 3000;
 
 function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
   const data = (typeof ev.data === "object" && ev.data !== null ? ev.data : {}) as Record<
@@ -116,6 +129,7 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
     message,
     snrDb,
     source: "event",
+    receivedMs: Date.now(),
     simulated: data.simulated === true,
   };
 }
@@ -123,6 +137,8 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
 export default function App() {
   const clientRef = useRef<CqBridgeClient | null>(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  /** Server of the current connection. */
+  const urlRef = useRef("");
   const isSimulatedRef = useRef(false);
   const bytesWindowRef = useRef(0);
   const lastSampleMsRef = useRef(0);
@@ -143,12 +159,19 @@ export default function App() {
   const [lastSfft, setLastSfft] = useState<SFFT | null>(null);
   const [lastSmtr, setLastSmtr] = useState<SMTR | null>(null);
   const simgSinkRef = useRef<((tile: SIMG) => void) | null>(null);
-  const [decoderEvents, setDecoderEvents] = useState<DecoderEventRow[]>([]);
+  const [history, setHistory] = useState<History>({});
   const [simgHistoryStats, setSimgHistoryStats] = useState<SimgHistoryDiagnostics>({
     count: 0,
     bytes: 0,
   });
-  const [aircraft, setAircraft] = useState<AircraftTracks>(() => new Map());
+  const [qth, setQth] = useState<Qth | null>(() => loadQth(window.localStorage));
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  /** The activity being switched to; `undefined` when the server is the authority. */
+  const [pending, setPending] = useState<string | null | undefined>(undefined);
+  const [radio, setRadio] = useState<RadioSettings | null>(null);
+  const radioRef = useRef<RadioSettings | null>(null);
+  const switchingRef = useRef(false);
+  const resumeAudioRef = useRef(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [frameCount, setFrameCount] = useState(0);
   const [thinStream, setThinStream] = useState(false);
@@ -247,6 +270,7 @@ export default function App() {
   const handleConnect = () => {
     clientRef.current?.disconnect();
     setLastError(null);
+    resumeAudioRef.current = false;
 
     const validatedUrl = validateWsUrl(wsUrl);
     if (!validatedUrl) {
@@ -255,6 +279,10 @@ export default function App() {
       setLastError(`Invalid WebSocket URL "${wsUrl}". Use ws:// or wss://.`);
       return;
     }
+
+    radioRef.current = loadRadio(window.localStorage, validatedUrl);
+    setRadio(radioRef.current);
+    urlRef.current = validatedUrl;
 
     const client = new CqBridgeClient(
       {
@@ -281,7 +309,6 @@ export default function App() {
             setEngineState(null);
             setLastSfft(null);
             setLastSmtr(null);
-            setAircraft(new Map());
             audio.reset();
           }
         },
@@ -306,29 +333,21 @@ export default function App() {
             case "SIMG":
               simgSinkRef.current?.(frame);
               break;
-            case "SCON": {
-              const row: DecoderEventRow = {
-                id: `scon-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                timestampMs: Date.now(),
-                decoderId: "scon",
-                message: `${frame.count} I/Q symbols (flags 0x${frame.flags.toString(16)})`,
-                snrDb: frame.snrDb,
-                source: "scon",
-                simulated: isSimulatedRef.current,
-              };
-              setDecoderEvents((prev) => [row, ...prev].slice(0, MAX_DECODER_EVENTS));
-              break;
-            }
           }
         },
         onEvent: (ev: BridgeRpcEvent) => {
           if (clientRef.current !== client) return;
+          const data = (ev.data ?? {}) as Record<string, unknown>;
           // The server disabled a decoder on its own (retune, stop, source error).
-          if (ev.event === "decoder.status") void refreshState(client);
-          const report = ev.event === "decoder.frame" ? parseAdsbReport(ev.data) : null;
-          if (report) setAircraft((prev) => updateAircraftTracks(prev, report, Date.now()));
-          const row = extractEventRow(ev);
-          setDecoderEvents((prev) => [row, ...prev].slice(0, MAX_DECODER_EVENTS));
+          if (ev.event === "decoder.status") {
+            if (typeof data.message === "string") setLastError(data.message);
+            void refreshState(client);
+          }
+          if (ev.event === "decoder.frame" && typeof data.decoder === "string") {
+            const module = data.decoder;
+            const row = extractEventRow(ev);
+            setHistory((prev) => addFrame(prev, module, row, data.payload));
+          }
         },
         onError: (err) => {
           if (clientRef.current !== client) return;
@@ -363,33 +382,49 @@ export default function App() {
     [refreshState],
   );
 
+  const remember = useCallback((next: RadioSettings) => {
+    radioRef.current = next;
+    setRadio(next);
+    saveRadio(window.localStorage, urlRef.current, next);
+  }, []);
+
+  /** Make the radio do `target`, or be a radio again. */
+  const selectActivity = async (target: Target | null) => {
+    const client = clientRef.current;
+    if (!client || switchingRef.current) return;
+    switchingRef.current = true;
+    seekCancelRef.current?.();
+    setLastError(null);
+    setPending(target?.module ?? null);
+    try {
+      await switchActivity(client, target, radioRef.current, remember);
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    } finally {
+      await refreshState(client);
+      switchingRef.current = false;
+      setPending(undefined);
+    }
+  };
+
   const handleStartSource = () => runRpc((c) => c.startSource());
-  const handleStopSource = () => runRpc((c) => c.stopSource());
+  const handleStopSource = async () => {
+    // Stopping ends the activity: leave the radio as it was, not on the decoder's channel.
+    if (module !== null) await selectActivity(null);
+    runRpc((c) => c.stopSource());
+  };
 
-  /** Receiver settings from before the first decoder retuned it. */
-  const beforeDecodersRef = useRef<ReceiverSettings | null>(null);
-
-  /** The user tuned away from the decoders' spectrum: undo their gain, keep the new frequency. */
-  const leaveDecoders = useCallback(
-    async (client: CqBridgeClient, freqHz: number) => {
-      const before = beforeDecodersRef.current;
-      const span = engineState?.sampleRate ?? 0;
-      if (!before || Math.abs(freqHz - (engineState?.centerFreq ?? 0)) < span / 2) return;
-      beforeDecodersRef.current = null;
-      if (before.gain) await client.setSourceParam(before.gain.key, before.gain.value);
-    },
-    [engineState?.centerFreq, engineState?.sampleRate],
-  );
+  const handleQth = (next: Qth | null) => {
+    setQth(next);
+    saveQth(window.localStorage, next);
+  };
 
   const handleTune = useCallback(
     (freqHz: number) => {
       seekCancelRef.current?.();
-      runRpc(async (c) => {
-        await c.tune(freqHz, engineState?.selectedVfo);
-        await leaveDecoders(c, freqHz);
-      });
+      runRpc((c) => c.tune(freqHz, engineState?.selectedVfo));
     },
-    [runRpc, leaveDecoders, engineState?.selectedVfo],
+    [runRpc, engineState?.selectedVfo],
   );
 
   const handleSetMode = useCallback(
@@ -408,11 +443,10 @@ export default function App() {
       void client
         .tune(entry.freqHz, engineState?.selectedVfo)
         .then(() => client.setRadioMode(entry.mode, engineState?.radio.instance))
-        .then(() => leaveDecoders(client, entry.freqHz))
         .then(() => refreshState(client))
         .catch((err) => setLastError(err instanceof Error ? err.message : String(err)));
     },
-    [engineState?.selectedVfo, engineState?.radio.instance, leaveDecoders, refreshState],
+    [engineState?.selectedVfo, engineState?.radio.instance, refreshState],
   );
 
   const handleSetSquelch = (enabled: boolean, levelDb: number) => {
@@ -420,7 +454,7 @@ export default function App() {
   };
 
   const handleSetGain = (key: string, gainDb: number) => {
-    runRpc((c) => c.setSourceParam(key, gainDb, engineState?.selectedSource), false);
+    runRpc((c) => c.setSourceParam(key, gainDb, engineState?.selectedSource));
   };
 
   const handleToggleThinStream = (enabled: boolean) => {
@@ -439,48 +473,6 @@ export default function App() {
   const handleToggleAudio = (enabled: boolean) => {
     audio.setEnabled(enabled);
     runRpc((c) => c.configureAudio(enabled, engineState?.selectedVfo), false);
-  };
-
-  const restoreReceiver = async (client: CqBridgeClient) => {
-    const before = beforeDecodersRef.current;
-    beforeDecodersRef.current = null;
-    if (!before) return;
-    await client.tune(before.freqHz, engineState?.selectedVfo);
-    if (before.gain) await client.setSourceParam(before.gain.key, before.gain.value);
-  };
-
-  const handleToggleDecoder = (dec: DecoderStatus, onVfo = false) => {
-    seekCancelRef.current?.();
-    const state = engineState;
-    if (!state) return;
-    const decoders = state.decoders ?? [];
-    runRpc(async (c) => {
-      try {
-        if (dec.enabled) {
-          await c.setDecoderEnabled(dec.instance, false);
-          if (!decoders.some((d) => d.enabled && d.instance !== dec.instance)) await restoreReceiver(c);
-          return;
-        }
-        const plan = planDecoder(dec, state, onVfo);
-        if (plan.tuneHz !== null) {
-          for (const other of decodersToStop(decoders, plan.tuneHz, plan.sampleRateHz)) {
-            await c.setDecoderEnabled(other, false);
-          }
-          beforeDecodersRef.current ??= plan.before;
-          await c.tune(plan.tuneHz, state.selectedVfo);
-          const gain = plan.gain ?? beforeDecodersRef.current.gain;
-          if (gain) await c.setSourceParam(gain.key, gain.value);
-        }
-        try {
-          await c.setDecoderEnabled(dec.instance, true, plan.decodeHz ?? undefined);
-        } catch (err) {
-          if (plan.tuneHz !== null) await restoreReceiver(c);
-          throw err;
-        }
-      } finally {
-        await refreshState(c);
-      }
-    }, false);
   };
 
   const isConnected = connState === "connected";
@@ -510,15 +502,52 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [isConnected, isSourceRunning, waterfallFrozen, syncRateHz]);
 
-  // Keeps the per-decoder message counters current.
-  const anyDecoderEnabled = (engineState?.decoders ?? []).some((d) => d.enabled);
   useEffect(() => {
-    if (!isConnected || !anyDecoderEnabled) return;
+    if (!isConnected) return;
     const timer = window.setInterval(() => {
       if (clientRef.current) void refreshState(clientRef.current);
-    }, 3000);
+    }, STATE_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [isConnected, anyDecoderEnabled, refreshState]);
+  }, [isConnected, refreshState]);
+
+  const decoders = engineState?.decoders ?? [];
+  const module = !isConnected ? null : pending !== undefined ? pending : activeModule(decoders);
+  const inRadio = module === null;
+
+  // What the radio is doing while it is a radio is what "back to" returns to.
+  const settled =
+    isConnected && isSourceRunning && inRadio && pending === undefined && engineState
+      ? JSON.stringify(readRadio(engineState))
+      : null;
+  useEffect(() => {
+    if (settled === null) return;
+    const timer = window.setTimeout(() => remember(JSON.parse(settled) as RadioSettings), RADIO_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [settled, remember]);
+
+  useEffect(() => {
+    if (inRadio) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    setNowMs(Date.now());
+    return () => window.clearInterval(timer);
+  }, [inRadio]);
+
+  // Audio belongs to Radio: silent elsewhere, back on return.
+  useEffect(() => {
+    if (!isConnected) return;
+    if (!inRadio && audio.enabled) {
+      resumeAudioRef.current = true;
+      handleToggleAudio(false);
+    } else if (inRadio && resumeAudioRef.current) {
+      resumeAudioRef.current = false;
+      handleToggleAudio(true);
+    }
+    // Only a change of activity may toggle it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inRadio, isConnected]);
+
+  const backLabel = radio ? `Stop, back to ${formatFreqShortMhz(radio.stationHz)} MHz` : "Stop";
+  const decodable = VFO_MODULES.filter((m) => decoders.some((d) => d.module === m));
 
   const latencyTier = classifyLatencyHealth(pingRttMs);
   const connBadgeLabel = formatConnectionBadgeLabel(
@@ -535,7 +564,6 @@ export default function App() {
   });
   const activeVfo = engineState?.vfos.find((v) => v.name === engineState.selectedVfo);
   const centerFreq = engineState?.centerFreq;
-  const visuals = activeVisualDecoders(engineState?.decoders ?? []);
   const activeMode = (engineState?.radio.mode?.toUpperCase() ?? "NFM") as DemodMode;
   const totalDecoderCount = engineState?.decoders?.length ?? 0;
   const activeDecoderCount = useMemo(
@@ -572,7 +600,7 @@ export default function App() {
         simulated: isSimulated,
         activeDecoderCount,
         totalDecoderCount,
-        decoderEventCount: decoderEvents.length,
+        decoderEventCount: Object.values(history).reduce((n, h) => n + h.events.length, 0),
         simgHistory: simgHistoryStats,
         userAgent: typeof navigator !== "undefined" ? navigator.userAgent : null,
         viewport:
@@ -591,7 +619,7 @@ export default function App() {
       centerFreq,
       connDetail,
       connState,
-      decoderEvents.length,
+      history,
       engineState,
       frameCount,
       isSimulated,
@@ -633,7 +661,6 @@ export default function App() {
     const offsetHz = activeVfo?.offset ?? 0;
     const mode = engineState.radio.mode ?? "NFM";
     const guardHz = seekGuardHz(mode, activeVfo?.bandwidth ?? engineState.radio.bandwidth ?? 0);
-    const decoding = (engineState.decoders ?? []).some((d) => d.enabled);
     const startHz = centerFreq;
     let moved = false;
     try {
@@ -643,8 +670,7 @@ export default function App() {
         return;
       }
       let target = nextStation(findStations(here, mode), startHz + offsetHz, direction, guardHz);
-      // Moving the receiver would stop active decoders, so then only the visible span counts.
-      const hops = decoding ? [] : seekHops(mode, startHz, here.sampleRateHz, direction);
+      const hops = seekHops(mode, startHz, here.sampleRateHz, direction);
       for (const centerHz of hops) {
         if (target !== null || cancelled) break;
         moved = true;
@@ -664,7 +690,7 @@ export default function App() {
         await client.tune(target - offsetHz, vfo);
       } else {
         if (moved) await client.tune(startHz, vfo);
-        setLastError(decoding ? "Seek: no other signal in view." : "Seek: no other signal found.");
+        setLastError("Seek: no other signal found.");
       }
     } catch (err) {
       setLastError(err instanceof Error ? err.message : String(err));
@@ -709,8 +735,8 @@ export default function App() {
         return;
       }
 
-      // A focused control (e.g. the VFO readout) may already have handled the arrow.
-      if (ev.defaultPrevented) return;
+      // Tuning belongs to Radio. A focused control may already have handled the arrow.
+      if (!inRadio || ev.defaultPrevented) return;
 
       if (action.type === "seek") {
         if (!isConnected || centerFreq === undefined) return;
@@ -741,6 +767,7 @@ export default function App() {
     centerFreq,
     engineState,
     handleTune,
+    inRadio,
     isConnected,
     lastError,
     stepHz,
@@ -845,7 +872,7 @@ export default function App() {
           ) : (
             <>
               {engineState?.running ? (
-                <button type="button" className="btn" onClick={handleStopSource}>
+                <button type="button" className="btn" onClick={() => void handleStopSource()}>
                   Stop
                 </button>
               ) : (
@@ -890,9 +917,17 @@ export default function App() {
         </div>
       )}
 
-      <main className="grid">
+      <ActivityTabs
+        module={module}
+        decoders={decoders}
+        ready={isConnected && isSourceRunning && pending === undefined}
+        onSelect={(m) => void selectActivity(m === null ? null : { module: m })}
+      />
+
+      {/* Stays mounted while hidden so the waterfall keeps its history. */}
+      <main className="grid" hidden={!inRadio}>
         <SpectrumWaterfall
-          sfft={lastSfft}
+          sfft={inRadio ? lastSfft : null}
           connectionState={connState}
           frameCount={frameCount}
           simulated={isSimulated}
@@ -901,15 +936,6 @@ export default function App() {
           onAutoRange={({ minDb, maxDb }) => runRpc((c) => c.setFftRange(minDb, maxDb), false)}
           onFrozenChange={setWaterfallFrozen}
           onTune={handleTune}
-        />
-
-        <BookmarksPanel
-          connected={isConnected}
-          centerFreqHz={centerFreq}
-          activeMode={activeMode}
-          formOpen={bookmarkFormOpen}
-          onFormOpenChange={setBookmarkFormOpen}
-          onSelectBookmark={handleSelectBookmark}
         />
 
         <section className="panel panel-vfo">
@@ -970,30 +996,66 @@ export default function App() {
           </div>
         </section>
 
-        <div className="right-stack">
-          <DecoderPanel
-            decoders={engineState?.decoders ?? []}
-            events={decoderEvents}
+        <div className="side-stack">
+          {decodable.length > 0 && (
+            <section className="panel">
+              <div className="panel-header">Decode this signal</div>
+              <div className="decode-row">
+                {decodable.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className="btn"
+                    disabled={!isSourceRunning || pending !== undefined}
+                    onClick={() => void selectActivity({ module: m, onVfo: true })}
+                  >
+                    {moduleLabel(m)}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <BookmarksPanel
             connected={isConnected}
-            simulated={isSimulated}
-            onToggleDecoder={handleToggleDecoder}
-            onClearEvents={() => setDecoderEvents([])}
+            centerFreqHz={centerFreq}
+            activeMode={activeMode}
+            formOpen={bookmarkFormOpen}
+            onFormOpenChange={setBookmarkFormOpen}
+            onSelectBookmark={handleSelectBookmark}
           />
-
-          {visuals.adsb && <AdsbRadar tracks={aircraft} simulated={isSimulated} />}
-
-          {/* Stays mounted while hidden so received tiles and capture history survive. */}
-          <div className="imagery-slot" hidden={!visuals.meteor}>
-            <ProgressiveImagePanel
-              tileSink={simgSinkRef}
-              connected={isConnected}
-              onHistoryChange={handleSimgHistoryChange}
-            />
-          </div>
         </div>
       </main>
 
+      {module !== null && (
+        <ActivityView
+          key={module}
+          module={module}
+          decoder={decoders.find((d) => d.module === module)}
+          heard={history[module]}
+          sfft={lastSfft}
+          running={isSourceRunning}
+          qth={qth}
+          nowMs={nowMs}
+          backLabel={backLabel}
+          busy={pending !== undefined}
+          onStop={() => void selectActivity(null)}
+          onClear={() => setHistory(({ [module]: _, ...rest }) => rest)}
+        />
+      )}
+
+      {/* Stays mounted while hidden so received tiles and capture history survive. */}
+      <div className="imagery-slot" hidden={module !== "meteor-lrpt" && module !== "noaa-apt"}>
+        <ProgressiveImagePanel
+          tileSink={simgSinkRef}
+          connected={isConnected}
+          onHistoryChange={handleSimgHistoryChange}
+        />
+      </div>
+
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)}>
+        <QthSettings qth={qth} onChange={handleQth} />
+
         <ThemeControl />
 
         <DiagnosticsBar snapshot={diagnosticsSnapshot} />
@@ -1022,7 +1084,6 @@ export default function App() {
               ))}
             </select>
           </div>
-          <p className="muted">Pulls fresh spectrum (FFT) and S-meter frames from the engine.</p>
         </section>
 
         <section className="settings-section" aria-label="Keyboard shortcuts">

@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  activeModule,
+  loadRadio,
+  readRadio,
+  restoreSteps,
+  saveRadio,
+  switchActivity,
+  switchSteps,
+  tabOf,
+} from "../src/lib/activity.ts";
+
+const DEFAULTS = {
+  adsb: 1_090_000_000,
+  ais: 162_000_000,
+  aprs: 144_800_000,
+  dmr: 438_800_000,
+  "meteor-lrpt": 137_900_000,
+};
+
+function makeState({ on = [], center = 97_700_000, rate = 2_048_000, gain = 19.9, agc = false, mode = "WFM", source = "rtl_tcp:x" } = {}) {
+  return {
+    centerFreq: center,
+    sampleRate: rate,
+    selectedSource: source,
+    selectedVfo: "Radio",
+    vfos: [{ name: "Radio", offset: 0 }],
+    radio: { mode, instance: "Radio" },
+    hardwareSchema: { controls: [{ key: "gain", value: gain, max: 49.6 }, { key: "agc", value: agc }] },
+    decoders: Object.entries(DEFAULTS).map(([m, f]) => ({
+      instance: m,
+      module: m,
+      enabled: on.includes(m),
+      defaultFrequency: f,
+    })),
+  };
+}
+
+const station = readRadio(makeState());
+const off = (instance) => ({ type: "decoder", instance, enabled: false });
+
+describe("which tab", () => {
+  it("follows the server's enabled decoders", () => {
+    assert.equal(activeModule(makeState().decoders), null);
+    assert.equal(tabOf(null), "radio");
+    for (const [m, tab] of [["adsb", "planes"], ["ais", "ships"], ["aprs", "aprs"], ["meteor-lrpt", "satellite"], ["dmr", "more"]]) {
+      assert.equal(tabOf(activeModule(makeState({ on: [m] }).decoders)), tab);
+    }
+  });
+
+  it("picks one when another client runs several", () => {
+    assert.equal(activeModule(makeState({ on: ["dmr", "ais"] }).decoders), "ais");
+  });
+});
+
+describe("what each switch sends", () => {
+  it("Planes: tunes, turns AGC on, enables", () => {
+    assert.deepEqual(switchSteps(makeState(), { module: "adsb" }, station), [
+      { type: "tune", hz: 1_090_000_000 },
+      { type: "gain", key: "agc", value: true },
+      { type: "decoder", instance: "adsb", enabled: true, freqHz: 1_090_000_000 },
+    ]);
+  });
+
+  it("raises a sample rate too low for ADS-B", () => {
+    const low = makeState({ rate: 1_024_000 });
+    assert.deepEqual(switchSteps(low, { module: "adsb" }, readRadio(low))[0], { type: "sampleRate", hz: 2_048_000 });
+  });
+
+  it("Planes to Ships: stops ADS-B, goes back to the radio's gain, lets the server pick both AIS channels", () => {
+    const planes = makeState({ on: ["adsb"], center: 1_090_000_000, agc: true });
+    assert.deepEqual(switchSteps(planes, { module: "ais" }, station), [
+      off("adsb"),
+      { type: "tune", hz: 162_000_000 },
+      { type: "gain", key: "gain", value: 19.9 },
+      { type: "decoder", instance: "ais", enabled: true },
+    ]);
+  });
+
+  it("decoding this signal only enables the decoder", () => {
+    assert.deepEqual(switchSteps(makeState(), { module: "dmr", onVfo: true }, station), [
+      { type: "decoder", instance: "dmr", enabled: true },
+    ]);
+  });
+
+  it("does not try to tune a recording", () => {
+    const file = makeState({ source: "sigmf:/tmp/x" });
+    assert.equal(switchSteps(file, { module: "aprs" }, station).length, 1);
+    assert.deepEqual(restoreSteps(file, { ...station, freqHz: 1 }), []);
+  });
+});
+
+describe("restore", () => {
+  it("puts back frequency, mode, gain and sample rate", () => {
+    const low = makeState({ rate: 1_024_000, mode: "NFM" });
+    const away = makeState({ on: ["adsb"], center: 1_090_000_000, agc: true, mode: "AM" });
+    assert.deepEqual(switchSteps(away, null, readRadio(low)), [
+      off("adsb"),
+      { type: "sampleRate", hz: 1_024_000 },
+      { type: "tune", hz: 97_700_000 },
+      { type: "mode", mode: "NFM" },
+      { type: "gain", key: "gain", value: 19.9 },
+    ]);
+  });
+
+  it("only stops the decoder when this browser never saw the radio", () => {
+    assert.deepEqual(switchSteps(makeState({ on: ["aprs"] }), null, null), [off("aprs")]);
+  });
+
+  it("survives a reload, and ignores bad stored data", () => {
+    const data = new Map();
+    const storage = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) };
+    saveRadio(storage, "ws://a", station);
+    assert.deepEqual(loadRadio(storage, "ws://a"), station);
+    assert.equal(loadRadio(storage, "ws://b"), null);
+    for (const bad of ["{", "null", "3", '{"freqHz":"x"}']) {
+      assert.equal(loadRadio({ getItem: () => bad }, "ws://a"), null);
+    }
+  });
+});
+
+describe("switchActivity", () => {
+  function port(state, failOn) {
+    const calls = [];
+    const record = (name) => async (...args) => {
+      calls.push([name, ...args]);
+      if (name === failOn && args[1] === true) throw new Error("refused");
+    };
+    return {
+      calls,
+      getState: async () => state,
+      setDecoderEnabled: record("decoder"),
+      setSourceParam: record("param"),
+      tune: record("tune"),
+      setRadioMode: record("mode"),
+    };
+  }
+
+  it("remembers the station when leaving Radio", async () => {
+    const p = port(makeState());
+    let saved = null;
+    await switchActivity(p, { module: "aprs" }, null, (r) => (saved = r));
+    assert.deepEqual(saved, station);
+    assert.deepEqual(p.calls, [
+      ["tune", 144_800_000, "Radio"],
+      ["decoder", "aprs", true, 144_800_000],
+    ]);
+  });
+
+  it("keeps the earlier station when switching between activities", async () => {
+    let saved = null;
+    await switchActivity(port(makeState({ on: ["adsb"] })), { module: "aprs" }, station, (r) => (saved = r));
+    assert.equal(saved, null);
+  });
+
+  it("puts the radio back and reports the error when the decoder is refused", async () => {
+    const before = makeState();
+    const p = port(before, "decoder");
+    let states = 0;
+    p.getState = async () => (states++ ? makeState({ center: 144_800_000 }) : before);
+    await assert.rejects(switchActivity(p, { module: "aprs" }, null, () => {}), /refused/);
+    assert.deepEqual(p.calls.at(-1), ["tune", 97_700_000, "Radio"]);
+  });
+});

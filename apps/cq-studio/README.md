@@ -12,10 +12,14 @@ Thin **Tauri v2 + React 19 + TypeScript** desktop client for [`cq-sentinel serve
 | :--- | :--- | :--- |
 | Waterfall, meters | **Partial** | RF with `--device`; falls behind real time on `rtl_tcp` (A7) |
 | Audio | **Not yet** | `serve` sends zeros (A1) |
-| Decoder panel | **Not yet** | `serve` runs no decoder (A2) |
+| Activity tabs (Planes, Ships, APRS) | **Partial** | Run against `serve` with synthesized signals on a fake `rtl_tcp`; not yet on the air |
 | Image panel | **Not yet** | `SIMG` is a fixed grey tile (A14) |
 | Recording, replay, source selection | **Not yet** | Flags only (A3) |
 | Desktop bundle | **Not yet** | Native Tauri bundling pending. The sidecar is spawned without `--device`, so it uses the simulator |
+
+## Activities
+
+The radio does one thing at a time: the selected tab is derived from the decoders enabled in `serve`. Maps use OpenStreetMap tiles ([usage policy](https://operations.osmfoundation.org/policies/tiles/)). The QTH set in Settings is kept in the browser's `localStorage` and never sent to `serve`; the map tiles around it are requested from OpenStreetMap.
 
 ## Companion Specifications
 
