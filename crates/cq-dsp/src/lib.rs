@@ -8,6 +8,7 @@ pub mod auto_id;
 pub mod decimator;
 pub mod demod;
 pub mod dnr;
+pub mod fir;
 pub mod pool;
 pub mod resampler;
 pub mod spectrum;
@@ -23,6 +24,7 @@ pub use demod::{
     FmDiscriminator, NfmConfig, NfmDemod, NfmStats, Sideband, SsbDemod, WfmDemod, CTCSS_TONES_HZ,
 };
 pub use dnr::{WienerDnr, WienerDnrConfig};
+pub use fir::{fir_tap_count, AudioDecimator, ChannelFilter};
 pub use pool::{
     iq_pool, iq_ring, IqBlock, IqPoolConsumer, IqPoolProducer, IqRingConsumer, IqRingProducer,
 };

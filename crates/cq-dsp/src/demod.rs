@@ -601,7 +601,8 @@ impl WfmDemod {
             inv_max_dphi,
             de_emph: DeEmphasisFilter::new(de_emphasis, sr),
             lpf: BiquadLpf::butterworth(15_000.0, sr),
-            dc_block: DcBlocker::new(0.995),
+            // ~30 Hz corner at any channel rate; a fixed pole would cut bass below ~200 Hz.
+            dc_block: DcBlocker::new((-TAU * 30.0 / sr).exp()),
         }
     }
 

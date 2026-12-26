@@ -756,6 +756,30 @@ impl SigMfSink {
         Ok(())
     }
 
+    /// Append samples already encoded in this sink's datatype.
+    pub fn write_encoded(&mut self, bytes: &[u8]) -> Result<(), HwError> {
+        let bps = self.datatype.bytes_per_sample();
+        if bytes.len() % bps != 0 {
+            return Err(HwError::InvalidSigMf(format!(
+                "encoded length {} is not a multiple of {bps} bytes",
+                bytes.len()
+            )));
+        }
+        let Some(writer) = self.writer.as_mut() else {
+            return Err(HwError::Io("SigMfSink already finalized".to_string()));
+        };
+        writer.write_all(bytes).map_err(|err| {
+            HwError::Io(format!(
+                "failed to write '{}': {err}",
+                self.paths.data.display()
+            ))
+        })?;
+        self.samples_written = self
+            .samples_written
+            .saturating_add((bytes.len() / bps) as u64);
+        Ok(())
+    }
+
     /// Flush `.sigmf-data` and write the current `.sigmf-meta` JSON to disk.
     pub fn flush_meta(&mut self) -> Result<(), HwError> {
         if let Some(writer) = self.writer.as_mut() {
@@ -788,6 +812,12 @@ impl SigMfSink {
     /// Total complex samples written so far.
     pub fn samples_written(&self) -> u64 {
         self.samples_written
+    }
+
+    /// Size of `.sigmf-data` including buffered samples.
+    pub fn bytes_written(&self) -> u64 {
+        self.samples_written
+            .saturating_mul(self.datatype.bytes_per_sample() as u64)
     }
 
     /// Companion `.sigmf-meta` and `.sigmf-data` paths.
