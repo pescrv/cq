@@ -33,7 +33,9 @@ On Windows, append `.exe` to both the source and staged filenames.
 
 ## Development
 
-> This directory contains the Tauri v2 + React 19 UI scaffold and live components (`SpectrumWaterfall`, `SMeter`, `DecoderPanel`, `ProgressiveImagePanel`, `VfoControls`, and `useAudioPlayer`), with `package-lock.json` committed after clean `npx tsc --noEmit` and Vite build verification (`npm run build`), plus `34/34` tests (`npm test`: `7` suites — `18` Bridge WS protocol + `16` pure signal/waterfall/SIMG/audio helper tests, zero new npm deps) against verified `origin/main` (`cb8375a`: `279` Rust workspace tests passing, `0` failed). Wave 19 hardened `cq-decoders` Wave 2 decoders (**W19-1**, `bf42c29` → `cb8375a`: `dmr`, `lora`, `meteor_lrpt`, `vor` non-finite, zero/sub-Nyquist sample-rate loop/blowup, and integer-overflow hardening; `45` → `48` tests, all `22` `rf_verification` golden oracle tests preserved) and `cq-sentinel` (**W19-2**, `d57056c` → `ca918b6`: `serve.rs`, `doctor.rs`, `input.rs` RPC bounds, 256 KiB WS text limit, Thin-Stream empty-raw fix, client drop guards, IPv6 bracketing/zone IDs, dry-run `doctor --fix` messaging, WAV OOM caps, and strict URI/port validation; `59` → `66` tests). Wave 18 (**W18-2**, `69b3086` → `c251784`) added non-finite/zero-rate `SFFT`/`SAUD` guards, stale WS callback & double-disconnect protection, `send()` failure cleanup, truncated `tileToRgba` rejection, and `DecoderPanel`/`SMeter`/`SpectrumWaterfall`/audio parameter sanitization (`31` → `34` tests). It is not yet wired into the root Cargo workspace and does not commit `node_modules/` or `dist/`. Native Tauri desktop bundling (`tauri:build`) and hardware-in-the-loop testing remain pending (`B-03`).
+> Live web preview is deployed at [`https://cq-studio.pabloescriva.com`](https://cq-studio.pabloescriva.com) (`HTTP/2 200`, **W21-2** `23f499e`). **W22-2 (`953c5cf`)** adds endpoint presets, `bridge.ping` RTT/throughput badges, `SIMG` PNG export, and `DecoderPanel` JSONL/CSV export.
+>
+> Verified against `origin/main` (`f71de3b`): **`304` Rust workspace tests + `54` CQ Studio `npm test` tests (`node:test`) = `358` passing, `0` failed** (local CI on `oracle-server` — `B-06`: GitHub Actions CI disabled due to private-repo billing limit). Rust breakdown: `cq-decoders` 48 [26 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`], `cq-engine` 59 [41 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 39, `cq-protocol` 41, `cq-sentinel` 77 [42 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]. Native Tauri desktop bundling (`tauri:build`) remains pending; Bazzite RTL-SDR Blog V4 live OTA verification for FM/Auto-ID/ADS-B is documented in [`docs/qa/BAZZITE_HIL_QA_REPORT.md`](../../docs/qa/BAZZITE_HIL_QA_REPORT.md).
 
 1. Start `cq-sentinel serve` in another terminal (loopback, RX-only):
    ```bash
@@ -56,7 +58,7 @@ On Windows, append `.exe` to both the source and staged filenames.
 ```bash
 cd apps/cq-studio
 npm install
-npm test           # 34 tests (7 suites): 18 Bridge WS + 16 signal/waterfall/SIMG/audio helpers (node:test, zero new npm deps)
+npm test           # 54 tests (node:test, zero new npm deps)
 npx tsc --noEmit   # or: npm run typecheck
 npm run build      # runs: tsc --noEmit && vite build
 npm run preview    # optional: preview built Vite bundle
