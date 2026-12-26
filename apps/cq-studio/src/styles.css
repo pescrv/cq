@@ -129,6 +129,31 @@ body,
   border-color: var(--border);
 }
 
+.badge-health-good,
+.badge-audio-good {
+  color: var(--ok);
+  border-color: #1f4e31;
+}
+
+.badge-health-warn,
+.badge-audio-warn,
+.badge-audio-muted {
+  color: var(--warn);
+  border-color: #5c4314;
+}
+
+.badge-health-poor,
+.badge-audio-poor {
+  color: var(--danger);
+  border-color: #5f1f1f;
+}
+
+.badge-health-unknown,
+.badge-audio-idle {
+  color: var(--muted);
+  border-color: var(--border);
+}
+
 .preset-select {
   max-width: 220px;
 }
@@ -401,6 +426,36 @@ body,
 }
 
 /* Spectrum / Waterfall */
+.spectrum-header-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  text-transform: none;
+  font-weight: 400;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.spectrum-cursor-readout {
+  display: inline-block;
+  min-width: 196px;
+  text-align: right;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.spectrum-cursor-idle {
+  color: var(--muted);
+}
+
+.spectrum-meta-sep {
+  color: var(--border);
+}
+
+.spectrum-stream-meta {
+  font-variant-numeric: tabular-nums;
+}
+
 .spectrum-stage {
   position: relative;
   height: 340px;
