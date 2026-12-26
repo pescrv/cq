@@ -8,6 +8,7 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use cq_decoders::meteor_lrpt::{MsuMrImager, MsuMrOutput};
 use cq_decoders::{DecodedEvent, DecoderKind, DecoderRegistry, DecoderSpec, DecoderStatus};
 use cq_dsp::{
     bin_to_freq_hz, identify_with_spectrum, mean_power_dbfs, peak_power_dbfs, AutoIdReport,
@@ -29,6 +30,7 @@ use crate::frontend::{
 use crate::input::{
     open_decode_input, open_device, resolve_device_uri, DecodedInput, DeviceUri, IqFileReader,
 };
+use crate::pictures::PictureWriter;
 use crate::signals;
 use crate::{stdout_exit_code, stdout_writeln, StdoutStatus};
 
@@ -62,6 +64,8 @@ pub struct DecodeArgs<'a> {
     pub center_freq_hz: Option<u64>,
     pub start_utc: Option<&'a str>,
     pub duration_ms: Option<u64>,
+    /// Where to save pictures.
+    pub image_dir: Option<&'a Path>,
     pub list: bool,
     pub device: Option<&'a str>,
     pub sigmf: Option<&'a str>,
@@ -995,6 +999,7 @@ struct DecodeRun {
     input_format: Option<&'static str>,
     device_id: Option<String>,
     slots: Option<SlotStats>,
+    images: Vec<Value>,
     warnings: Vec<String>,
 }
 
@@ -1038,6 +1043,7 @@ fn run_decode_audio(
         input_format: Some(format),
         device_id: None,
         slots: session.slot_stats(),
+        images: Vec::new(),
         warnings: Vec::new(),
     })
 }
@@ -1048,6 +1054,7 @@ fn run_decode_iq(
     target_freq_hz: Option<u64>,
     file_time: TimeBase,
     duration_s: Option<f64>,
+    image_dir: Option<&Path>,
     emit: &mut dyn FnMut(&[DecodedEvent]) -> bool,
 ) -> Result<DecodeRun, String> {
     let fs = opened.sample_rate_hz;
@@ -1061,6 +1068,23 @@ fn run_decode_iq(
         ChannelSource::File(reader) => Some(reader.format_name()),
         ChannelSource::Device(_) => None,
     };
+    let mut pictures = image_dir
+        .map(PictureWriter::new)
+        .transpose()
+        .map_err(|e| format!("cannot create the image directory: {e}"))?;
+    let mut image_lines = 0u32;
+    let mut save = |outputs: Vec<MsuMrOutput>| {
+        for output in outputs {
+            image_lines += u32::from(matches!(output, MsuMrOutput::Line(_)));
+            if let Some(writer) = pictures.as_mut() {
+                writer
+                    .push(output)
+                    .map_err(|e| format!("cannot save the picture: {e}"))?;
+            }
+        }
+        Ok::<(), String>(())
+    };
+    let mut saving = Ok(());
     let mut started = false;
     let mut events = Vec::new();
     let mut open = true;
@@ -1079,7 +1103,8 @@ fn run_decode_iq(
             let found = session.push_iq(iq);
             open = emit(&found);
             events.extend(found);
-            open
+            saving = save(session.take_image());
+            open && saving.is_ok()
         },
     )?;
     if open {
@@ -1087,16 +1112,20 @@ fn run_decode_iq(
         emit(&found);
         events.extend(found);
     }
+    saving?;
+    save(session.take_image())?;
+    let mut imager = MsuMrImager::default();
+    session.swap_imager(&mut imager);
+    imager.finish();
+    save(imager.take())?;
     let mut warnings: Vec<String> = duration_s
         .and_then(|d| streamed.shortfall(d))
         .into_iter()
         .collect();
-    if spec.id == "meteor-lrpt" {
-        warnings.push(
-            "Meteor LRPT stops at frames and packets: images are not decoded, and no complete \
-             pass has been verified yet"
-                .to_string(),
-        );
+    if image_lines > 0 && image_dir.is_none() {
+        warnings.push(format!(
+            "{image_lines} image lines were decoded but not saved (set --image-dir)"
+        ));
     }
     let slots = session.slot_stats();
     if slots.is_some_and(|s| s.decoded == 0) {
@@ -1114,6 +1143,7 @@ fn run_decode_iq(
         input_format,
         device_id: Some(opened.id),
         slots,
+        images: pictures.map(|p| p.saved).unwrap_or_default(),
         warnings,
     })
 }
@@ -1210,6 +1240,7 @@ fn run_decode(
                 target,
                 TimeBase::Relative,
                 Some(duration),
+                args.image_dir,
                 emit,
             );
         }
@@ -1232,7 +1263,15 @@ fn run_decode(
         center_freq_hz: center,
         source: ChannelSource::File(Box::new(reader)),
     };
-    let mut run = run_decode_iq(spec, opened, args.freq_hz, time, duration_s, emit)?;
+    let mut run = run_decode_iq(
+        spec,
+        opened,
+        args.freq_hz,
+        time,
+        duration_s,
+        args.image_dir,
+        emit,
+    )?;
     run.device_id = device_id;
     run.warnings.splice(0..0, warnings);
     Ok(run)
@@ -1311,6 +1350,13 @@ pub fn describe_event(event: &DecodedEvent) -> String {
             ("sync_a_score", "sync_a"),
             ("sync_b_score", "sync_b"),
         ]),
+        "meteor-lrpt" => list(&[
+            ("frames", "frames"),
+            ("rs_errors_corrected", "corrected"),
+            ("packets", "packets"),
+            ("image_line", "line"),
+            ("image_channels", "channels"),
+        ]),
         _ => p.to_string(),
     };
     // Decoded text comes off the air: never let it drive the terminal.
@@ -1350,6 +1396,9 @@ fn build_decode_json(spec: &DecoderSpec, run: &DecodeRun, input_path: Option<&st
     if let Some(s) = run.slots {
         obj.insert("slotsDecoded".to_string(), json!(s.decoded));
         obj.insert("slotsPartial".to_string(), json!(s.partial));
+    }
+    if !run.images.is_empty() {
+        obj.insert("images".to_string(), json!(run.images));
     }
     if !run.warnings.is_empty() {
         obj.insert("warnings".to_string(), json!(run.warnings));
@@ -1490,6 +1539,14 @@ pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
         );
     }
 
+    if args.image_dir.is_some() && spec.id != "meteor-lrpt" {
+        return emit_err(
+            "decode",
+            &format!("decoder '{}' makes no pictures to save", spec.id),
+            args.json_out,
+        );
+    }
+
     let json_out = args.json_out;
     let mut status = StdoutStatus::Ok;
     // Human output shows messages as they are decoded; JSON is one document at the end.
@@ -1520,6 +1577,19 @@ pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
         let payload = build_decode_json(spec, &run, args.input);
         stdout_exit_code(stdout_writeln(&payload.to_string()))
     } else {
+        for image in &run.images {
+            let line = format!(
+                "image: {} ({}x{}, {} of {} lines received)",
+                image["path"].as_str().unwrap_or_default(),
+                image["width"],
+                image["height"],
+                image["linesReceived"],
+                image["lines"]
+            );
+            if stdout_writeln(&line) != StdoutStatus::Ok {
+                break;
+            }
+        }
         let freqs: Vec<String> = run.freqs_hz.iter().map(u64::to_string).collect();
         stdout_exit_code(stdout_writeln(&format!(
             "decode: decoder={} freq={} Hz sr={} Hz samples={} events={}",
@@ -2181,6 +2251,7 @@ mod tests {
                 center_freq_hz: None,
                 start_utc: None,
                 duration_ms: None,
+                image_dir: None,
                 list: false,
                 device: None,
                 sigmf: None,
@@ -2201,6 +2272,7 @@ mod tests {
             center_freq_hz: None,
             start_utc: None,
             duration_ms: None,
+            image_dir: None,
             list: false,
             device: None,
             sigmf: None,

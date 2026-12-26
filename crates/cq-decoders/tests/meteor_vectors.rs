@@ -7,8 +7,8 @@ use std::f64::consts::TAU;
 
 use cq_decoders::meteor_lrpt::{
     conv_encode_bytes, encode_cadu, nrzm_encode_bytes, oqpsk_modulate_symbols,
-    rs_encode_interleaved, CaduFrame, MeteorLrptDecoder, MsuMrDemux, RsFrameStats, SymbolRate,
-    CADU_LEN, RRC_ALPHA, VCDU_LEN,
+    rs_encode_interleaved, CaduFrame, MeteorLrptDecoder, MsuMrDemux, OqpskDemodConfig,
+    OqpskDemodulator, RsFrameStats, SymbolRate, CADU_LEN, RRC_ALPHA, VCDU_LEN,
 };
 use cq_decoders::{DecodedEvent, DecoderRegistry, StreamingDecoder};
 
@@ -19,8 +19,26 @@ fn decoder() -> MeteorLrptDecoder {
     MeteorLrptDecoder::new(DecoderRegistry.get("meteor-lrpt").expect("spec").clone())
 }
 
-fn decode(decoder: &mut MeteorLrptDecoder, iq: &[f32], rate: u32) -> Vec<DecodedEvent> {
+/// Frames that passed Reed-Solomon.
+fn decode(decoder: &mut MeteorLrptDecoder, iq: &[f32], rate: u32) -> Vec<CaduFrame> {
+    let mut demod = OqpskDemodulator::new(OqpskDemodConfig {
+        sample_rate_hz: rate,
+        ..OqpskDemodConfig::default()
+    });
+    let mut frames = Vec::new();
     // Uneven blocks, as a live source delivers them.
+    for block in iq.chunks(2 * 10_007) {
+        let soft = demod.push_iq(block);
+        frames.extend(decoder.process_serial(&soft, demod.symbol_rate(), false).0);
+    }
+    let soft = demod.flush();
+    frames.extend(decoder.process_serial(&soft, demod.symbol_rate(), true).0);
+    frames.retain(|f| f.rs_stats.is_valid());
+    frames
+}
+
+/// The same through the interface that applications use, which reports once per second.
+fn events(decoder: &mut MeteorLrptDecoder, iq: &[f32], rate: u32) -> Vec<DecodedEvent> {
     let mut events: Vec<_> = iq
         .chunks(2 * 10_007)
         .flat_map(|block| decoder.push_audio_or_iq(block, rate))
@@ -29,11 +47,8 @@ fn decode(decoder: &mut MeteorLrptDecoder, iq: &[f32], rate: u32) -> Vec<Decoded
     events
 }
 
-fn counters(events: &[DecodedEvent]) -> Vec<u64> {
-    events
-        .iter()
-        .map(|e| e.payload["counter"].as_u64().expect("counter"))
-        .collect()
+fn counters(frames: &[CaduFrame]) -> Vec<u64> {
+    frames.iter().map(|f| f.counter.into()).collect()
 }
 
 fn recording() -> Vec<f32> {
@@ -156,21 +171,19 @@ fn cubic([a, b, c, d]: [f64; 4], frac: f64) -> f64 {
 #[test]
 fn recorded_pass_gives_the_frames_satdump_decoded() {
     let mut dec = decoder();
-    let events = decode(&mut dec, &recording(), 192_000);
+    let events = events(&mut dec, &recording(), 192_000);
     let expected = satdump_frames();
     assert_eq!(expected.len(), 7);
-    let expected_counters: Vec<u64> = expected.iter().map(|f| f.counter.into()).collect();
-    assert_eq!(counters(&events), expected_counters);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].payload["frames"], 7);
     assert_eq!(dec.symbol_rate(), Some(SymbolRate::Rate72k));
     assert_eq!(dec.stats().rs_errors_corrected, 0);
 
     // The contents too, not only the counters.
-    let mut demod = cq_decoders::meteor_lrpt::OqpskDemodulator::new(
-        cq_decoders::meteor_lrpt::OqpskDemodConfig {
-            sample_rate_hz: 192_000,
-            ..Default::default()
-        },
-    );
+    let mut demod = OqpskDemodulator::new(OqpskDemodConfig {
+        sample_rate_hz: 192_000,
+        ..OqpskDemodConfig::default()
+    });
     let mut soft = demod.push_iq(&recording());
     soft.extend(demod.flush());
     let (frames, packets) = decoder().process_serial(&soft, demod.symbol_rate(), true);
@@ -324,7 +337,8 @@ fn white_noise_gives_no_frames() {
     let mut noise = Noise(11);
     let noise: Vec<f32> = (0..20 * 288_000).flat_map(|_| noise.pair(0.3)).collect();
     let mut dec = decoder();
-    assert_eq!(decode(&mut dec, &noise, 288_000), []);
+    assert_eq!(events(&mut dec, &noise, 288_000), []);
+    assert_eq!(dec.take_image(), []);
 
     // Also when the loops are left running by a signal that has gone.
     let mut iq = modulate(&coded(0..4));
@@ -431,7 +445,12 @@ fn interleaved_80k_mode() {
         .collect();
     let mut dec = decoder();
     // Four samples per symbol at 80 kbaud.
-    let events = decode(&mut dec, &iq, 320_000);
+    let events = events(&mut dec, &iq, 320_000);
     assert_eq!(dec.symbol_rate(), Some(SymbolRate::Rate80k));
-    assert_eq!(counters(&events), [0, 1, 2, 3, 4, 5]);
+    let reported = events.iter().filter_map(|e| e.payload["frames"].as_u64());
+    assert_eq!(reported.sum::<u64>(), 6);
+    assert_eq!(
+        counters(&decode(&mut decoder(), &iq, 320_000)),
+        [0, 1, 2, 3, 4, 5]
+    );
 }

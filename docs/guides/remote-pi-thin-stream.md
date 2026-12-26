@@ -44,7 +44,7 @@ Raw 8-bit IQ at `2.4 MSPS` consumes roughly **38 Mbps** (~4.8 MB/s) continuously
 
 ### Desktop and Web
 
-Both receive the same frames from the daemon: `SFFT` (spectrum), `SMTR` (meter) and `SCON` (constellation) carry RF; `SAUD` (audio, zeros) and `SIMG` (image, fixed tile) are placeholders.
+Both receive the same frames from the daemon: `SFFT` (spectrum), `SMTR` (meter), `SCON` (constellation), `SAUD` (audio of the selected VFO) and, while a Meteor picture is received, `SIMG` (its strips).
 
 ---
 

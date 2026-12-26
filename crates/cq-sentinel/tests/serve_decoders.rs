@@ -13,6 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::{cu8, fixture, fm, shift, stretch, usb, Iq};
+use cq_decoders::meteor_lrpt as lrpt;
+use cq_protocol::SimgFrame;
 use serde_json::{json, Value};
 
 const RATE: u32 = 256_000;
@@ -161,11 +163,12 @@ impl Drop for Server {
     }
 }
 
-/// A WebSocket client that keeps every event it receives.
+/// A WebSocket client that keeps every event and strip of a picture it receives.
 struct Client {
     tx: TcpStream,
     rx: BufReader<TcpStream>,
     events: Vec<Value>,
+    strips: Vec<SimgFrame>,
     buf: Vec<u8>,
 }
 
@@ -191,6 +194,7 @@ impl Client {
             tx,
             rx,
             events: Vec::new(),
+            strips: Vec::new(),
             buf: Vec::new(),
         }
     }
@@ -218,6 +222,9 @@ impl Client {
                     let body: Vec<u8> = self.buf.drain(..header + len).skip(header).collect();
                     if body.first() == Some(&b'{') {
                         return Some(serde_json::from_slice(&body).expect("json"));
+                    }
+                    if body.starts_with(b"SIMG") {
+                        self.strips.push(SimgFrame::decode(&body).expect("SIMG"));
                     }
                     continue;
                 }
@@ -508,4 +515,127 @@ fn ft8_decodes_in_utc_slots() {
     assert_eq!(event["freqHz"], 14_074_000);
     let ms = event["timestampMs"].as_u64().expect("time");
     assert_eq!(ms % 15_000, 0, "not a slot start: {event}");
+}
+
+/// Frames of Meteor-M N2-4 as `SatDump` saved them, on air again at 72 kbaud.
+fn meteor() -> Iq {
+    let mut cadus =
+        include_bytes!("../../cq-decoders/tests/fixtures/meteor/n2-4_lines.cadu").to_vec();
+    for cadu in cadus.chunks_exact_mut(lrpt::CADU_LEN) {
+        // The satellite randomizes what follows the marker; the same operation undoes it.
+        let payload = (&mut cadu[4..]).try_into().expect("payload");
+        lrpt::ccsds_derandomize_inplace(payload);
+    }
+    let symbols: Vec<(f32, f32)> =
+        lrpt::conv_encode_bytes(&lrpt::nrzm_encode_bytes(&cadus), false, 64)
+            .into_iter()
+            .map(|(i, q)| (f32::from(i.signum()), f32::from(q.signum())))
+            .collect();
+    let iq = lrpt::oqpsk_modulate_symbols(&symbols, 4, lrpt::RRC_ALPHA);
+    // From four samples per symbol to RATE.
+    let step = 4.0 * 72_000.0 / f64::from(RATE);
+    let count = ((iq.len() / 2 - 4) as f64 / step) as usize;
+    (0..count)
+        .map(|n| {
+            let at = 1.0 + n as f64 * step;
+            let (base, frac) = (at as usize, at.fract());
+            let rail = |r: usize| {
+                let p = [0, 1, 2, 3].map(|k| f64::from(iq[2 * (base + k - 1) + r]));
+                // Catmull-Rom interpolation
+                let cubic = 3.0 * (p[1] - p[2]) + p[3] - p[0];
+                let square = 2.0 * p[0] - 5.0 * p[1] + 4.0 * p[2] - p[3];
+                p[1] + 0.5 * frac * (p[2] - p[0] + frac * (square + frac * cubic))
+            };
+            (rail(0), rail(1))
+        })
+        .collect()
+}
+
+#[test]
+fn meteor_pictures_reach_every_client_as_simg() {
+    const METEOR_HZ: u64 = 137_900_000;
+    /// Three channels of two lines, from `SatDump`: see the README of the fixture.
+    const PIXELS: &[u8] =
+        include_bytes!("../../cq-decoders/tests/fixtures/meteor/n2-4_lines_satdump.grey");
+    let radio = Radio::start(vec![(METEOR_HZ, meteor())], 3.5, false);
+    let server = Server::start(&radio, METEOR_HZ - 40_000);
+    // This one asks for sound and never reads.
+    let mut stuck = Client::connect(&server);
+    stuck.send(
+        1,
+        br#"{"id":1,"method":"audio.configure","params":{"enabled":true}}"#,
+    );
+    let (mut a, mut b) = (Client::connect(&server), Client::connect(&server));
+    a.enable("meteor-lrpt", METEOR_HZ).expect("enable");
+
+    let is_line = |strip: &SimgFrame, n: usize| {
+        (0..3).all(|color| {
+            let expected = &PIXELS[(color * 2 + n) * lrpt::STRIP_PIXELS..][..lrpt::STRIP_PIXELS];
+            strip
+                .pixels
+                .iter()
+                .skip(color)
+                .step_by(3)
+                .zip(expected)
+                .all(|(x, y)| x.abs_diff(*y) <= 1)
+        })
+    };
+    // The recording starts over, and with it the picture. Wait for the third to begin.
+    let started = Instant::now();
+    let third = |c: &Client| {
+        let ends = c.strips.iter().rev().skip(1);
+        ends.filter(|s| s.flags == SimgFrame::FLAG_FINAL_TILE)
+            .count()
+            >= 2
+    };
+    while !(third(&a) && third(&b)) {
+        assert!(started.elapsed() < Duration::from_secs(30), "too few");
+        a.listen(Duration::from_millis(50));
+        b.listen(Duration::from_millis(50));
+    }
+    let seconds = started.elapsed().as_secs() as usize;
+    for strips in [&a.strips, &b.strips] {
+        let shown: Vec<_> = strips
+            .iter()
+            .map(|s| (s.seq, s.row_index, s.flags))
+            .collect();
+        assert!(strips
+            .iter()
+            .all(|s| (s.width, s.row_count, s.channels) == (1568, 8, 3)));
+        assert!(
+            strips.windows(2).all(|s| s[0].seq + 1 == s[1].seq),
+            "{shown:?}"
+        );
+        let complete = strips.windows(2).filter(|s| {
+            is_line(&s[0], 0) && is_line(&s[1], 1) && s[1].row_index == s[0].row_index + 8
+        });
+        assert!(complete.count() >= 2, "{shown:?}");
+        let ends: Vec<_> = strips
+            .windows(2)
+            .filter(|s| s[0].flags == SimgFrame::FLAG_FINAL_TILE)
+            .map(|s| s[1].row_index)
+            .collect();
+        assert!(ends.len() >= 2, "{shown:?}");
+        assert!(ends.iter().all(|&row| row == 0), "{shown:?}");
+        assert!(strips
+            .windows(2)
+            .all(|s| s[1].row_index > s[0].row_index || s[1].flags == 1 || s[0].flags == 1));
+    }
+    assert!(a.strips.iter().zip(&b.strips).all(|(x, y)| x == y));
+
+    let events = frames(&a.events, "meteor-lrpt").len();
+    assert!(
+        (5..=seconds + 1).contains(&events),
+        "{events} in {seconds} s"
+    );
+    let status = a.decoder("meteor-lrpt");
+    assert_eq!(status["droppedBlocks"], 0, "{status}");
+
+    // Nothing more once it is off.
+    a.disable("meteor-lrpt");
+    a.listen(Duration::from_millis(300));
+    a.strips.clear();
+    a.listen(Duration::from_secs(4));
+    assert_eq!(a.strips.len(), 0);
+    drop(stuck);
 }

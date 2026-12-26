@@ -19,13 +19,12 @@ use cq_decoders::ft8_common::{attach_crc14, encode_ldpc_174_91, pack_std_message
 use cq_decoders::lora::{self, LoraConfig, LoraDecoder};
 use cq_decoders::meteor_lrpt::{
     self, CaduFrame, MeteorLrptDecoder, MsuMrDemux, MsuMrPacket, OqpskDemodConfig,
-    OqpskDemodulator, RsError, RsFrameStats, SimgTileAssembler, SymbolRate,
+    OqpskDemodulator, RsError, RsFrameStats, SymbolRate,
 };
 use cq_decoders::noaa_apt::{self, NoaaAptDecoder};
 use cq_decoders::pocsag::{self, PocsagDecoder, PocsagMsgType};
 use cq_decoders::vor::{self, VorDecoder};
 use cq_decoders::{DecoderRegistry, DecoderStatus, StreamingDecoder, UtcWindowedDecoder};
-use cq_protocol::SimgFrame;
 
 /// Deterministic xorshift64* PRNG + Box-Muller Gaussian sampler (zero external test deps).
 struct Rng {
@@ -1631,30 +1630,11 @@ fn meteor_lrpt_oqpsk_demod_and_simg_hook() {
         .max();
     assert_eq!(best, Some(18_000), "every bit must match");
 
-    // Progressive SIMG byte output hook & bow-tie geometric rectification
+    // Bow-tie geometric rectification
     let width = 32u32;
     let raw_row: Vec<u8> = (0..width as usize).map(|x| (x * 8) as u8).collect();
     let rectified = meteor_lrpt::rectify_swath_row(&raw_row, 1, width as usize, 0.95);
     assert_eq!(rectified.len(), width as usize);
-
-    let mut asm = SimgTileAssembler::new(width, 2, 1);
-    assert!(asm.push_row(&rectified, 1_000).is_none());
-    let strip = asm.push_row(&rectified, 1_020).expect("strip of 2 rows");
-    let wire = SimgTileAssembler::encode_simg_bytes(&strip).expect("SIMG encode");
-    let decoded_simg = SimgFrame::decode(&wire).expect("SIMG decode");
-    assert_eq!(decoded_simg.width, width);
-    assert_eq!(decoded_simg.row_index, 0);
-    assert_eq!(decoded_simg.row_count, 2);
-    assert_eq!(decoded_simg.flags, 0);
-
-    assert!(asm.push_row(&rectified, 1_040).is_none());
-    let final_tile = asm.finalize(1_060).expect("final partial tile");
-    assert_eq!(
-        final_tile.flags & SimgFrame::FLAG_FINAL_TILE,
-        SimgFrame::FLAG_FINAL_TILE
-    );
-    assert_eq!(final_tile.row_index, 2);
-    assert_eq!(final_tile.row_count, 1);
 }
 
 // -------------------------------------------------------------------------

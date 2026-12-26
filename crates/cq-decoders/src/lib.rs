@@ -261,6 +261,13 @@ pub trait StreamingDecoder: Send {
     }
     /// Tells decoders whose output depends on the RF channel which one they are listening to.
     fn set_channel_freq_hz(&mut self, _freq_hz: u64) {}
+    /// Lines of pictures completed since the last call.
+    fn take_image(&mut self) -> Vec<meteor_lrpt::MsuMrOutput> {
+        Vec::new()
+    }
+    /// Exchanges the unfinished picture, so that it can go on in another decoder after an
+    /// interruption. Does nothing in decoders without pictures.
+    fn swap_imager(&mut self, _imager: &mut meteor_lrpt::MsuMrImager) {}
     fn reset(&mut self);
 }
 

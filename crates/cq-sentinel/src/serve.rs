@@ -945,6 +945,7 @@ impl ServeState {
             "audioClients": self.audio_clients,
             "decoderDroppedBlocks": counters.decoder_dropped_blocks,
             "clientDroppedEvents": self.decoders.hub.dropped(),
+            "clientDroppedStrips": self.decoders.hub.dropped_strips(),
             "vfoReceived": channel.is_some(),
             "vfoPowerDbfs": channel.map(|c| c.power_dbfs),
             "vfoSnrDb": channel.map(|c| c.snr_db),
@@ -2458,10 +2459,15 @@ impl ClientLink {
             .map_or(0, |t| t.budget.dropped_frames)
     }
 
-    /// Send the decoder events queued for this client.
+    /// Send the decoder events and strips of pictures queued for this client.
     fn send_events(&self) -> bool {
-        while let Some(text) = self.events.pop() {
+        while let Some(text) = self.events.pop_event() {
             if !self.write(|s| ws::write_text(s, &text)) {
+                return false;
+            }
+        }
+        while let Some(strip) = self.events.pop_strip() {
+            if !self.send_frame(BinaryFrameTag::SatelliteImage, strip.to_vec()) {
                 return false;
             }
         }

@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 use std::f64::consts::{PI, TAU};
 use std::fmt;
 
+use cq_decoders::meteor_lrpt::{MsuMrImager, MsuMrOutput};
 use cq_decoders::{
     DecodedEvent, DecoderInput, DecoderKind, DecoderRegistry, DecoderSpec, DiscriminatorShaping,
     StreamingDecoder, UtcWindowedDecoder,
@@ -1019,6 +1020,30 @@ impl DecodeSession {
         }
         let freq = p.freq_hz;
         self.finalize(found.into_iter().map(|(t, e)| (t, freq, e)).collect())
+    }
+
+    /// Lines of pictures completed since the last call.
+    pub fn take_image(&mut self) -> Vec<MsuMrOutput> {
+        self.stream_decoders()
+            .flat_map(|d| d.take_image())
+            .collect()
+    }
+
+    /// Exchanges the unfinished picture, which can go on in the session that follows this one.
+    pub fn swap_imager(&mut self, imager: &mut MsuMrImager) {
+        if let Some(decoder) = self.stream_decoders().next() {
+            decoder.swap_imager(imager);
+        }
+    }
+
+    fn stream_decoders(&mut self) -> impl Iterator<Item = &mut Box<dyn StreamingDecoder>> {
+        self.pipelines
+            .iter_mut()
+            .filter_map(|p| match &mut p.sink {
+                Sink::Stream(s) => Some(s.lanes.iter_mut().map(|lane| &mut lane.decoder)),
+                Sink::Window(_) => None,
+            })
+            .flatten()
     }
 
     /// Ends the stream and returns whatever the decoders still held.

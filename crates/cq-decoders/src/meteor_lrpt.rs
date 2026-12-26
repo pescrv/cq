@@ -8,21 +8,22 @@
 //! - VCDU: 6-byte header, 2-byte insert zone, 2-byte `M_PDU` header, 882 bytes of space packets.
 //!   The imager is on VCID 5: APIDs `64..=69` are images, 70 is telemetry.
 //!
-//! Streams without NRZ-M or with dual-basis symbols are recognized too. Image decompression is not
-//! implemented: the decoder stops at packets.
+//! Streams without NRZ-M or with dual-basis symbols are recognized too. The packets become pictures
+//! in [`MsuMrImager`].
 //!
 //! See `tests/fixtures/meteor/README.md` for what is verified on a real signal and what is not.
 
+mod image;
 mod oqpsk;
 mod sync;
 
 use std::sync::OnceLock;
 
-use cq_protocol::SimgFrame;
 use serde::{Deserialize, Serialize};
 
 use crate::{DecodedEvent, DecoderSpec, StreamingDecoder};
 
+pub use image::{MsuMrImager, MsuMrLine, MsuMrOutput, SimgComposer, MSU_MR_CHANNELS, STRIP_PIXELS};
 pub use oqpsk::{
     oqpsk_modulate_symbols, rrc_taps, OqpskDemodConfig, OqpskDemodulator, SymbolRate, RRC_ALPHA,
 };
@@ -737,7 +738,7 @@ impl MsuMrDemux {
 }
 
 // -------------------------------------------------------------------------
-// 5. Progressive SIMG Tile Hook & Bow-Tie Geometric Rectification
+// 5. Bow-Tie Geometric Rectification
 // -------------------------------------------------------------------------
 
 /// Applies across-track tangent / bow-tie projection rectification to a scanline.
@@ -792,87 +793,6 @@ pub fn rectify_swath_row(
     out
 }
 
-/// Progressive `SIMG` tile assembler for MSU-MR imagery strips.
-///
-/// Accumulates decoded channel rows and emits wire-compatible `cq_protocol::SimgFrame`
-/// payloads (32-byte little-endian header matching `CQ Studio`).
-#[derive(Debug)]
-pub struct SimgTileAssembler {
-    width: u32,
-    strip_rows: u32,
-    channels: u16,
-    next_row_index: u32,
-    seq: u32,
-    pending_pixels: Vec<u8>,
-    pending_rows: u32,
-}
-
-impl SimgTileAssembler {
-    pub fn new(width: u32, strip_rows: u32, channels: u16) -> Self {
-        Self {
-            width,
-            strip_rows: strip_rows.max(1),
-            channels: channels.max(1),
-            next_row_index: 0,
-            seq: 0,
-            pending_pixels: Vec::new(),
-            pending_rows: 0,
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.next_row_index = 0;
-        self.seq = 0;
-        self.pending_pixels.clear();
-        self.pending_rows = 0;
-    }
-
-    /// Pushes one scanline row and emits a `SimgFrame` whenever `strip_rows` accumulate.
-    pub fn push_row(&mut self, row: &[u8], timestamp_ms: u64) -> Option<SimgFrame> {
-        let expected = (self.width as usize).checked_mul(usize::from(self.channels))?;
-        if row.len() != expected {
-            return None;
-        }
-        self.pending_pixels.extend_from_slice(row);
-        self.pending_rows += 1;
-        if self.pending_rows >= self.strip_rows {
-            Some(self.emit_pending(timestamp_ms, 0))
-        } else {
-            None
-        }
-    }
-
-    /// Flushes any partial strip with `SimgFrame::FLAG_FINAL_TILE` set.
-    pub fn finalize(&mut self, timestamp_ms: u64) -> Option<SimgFrame> {
-        if self.pending_rows == 0 {
-            return None;
-        }
-        Some(self.emit_pending(timestamp_ms, SimgFrame::FLAG_FINAL_TILE))
-    }
-
-    /// Encodes a `SimgFrame` into wire-compatible `SIMG` bytes.
-    pub fn encode_simg_bytes(frame: &SimgFrame) -> Option<Vec<u8>> {
-        frame.encode().ok()
-    }
-
-    fn emit_pending(&mut self, timestamp_ms: u64, flags: u16) -> SimgFrame {
-        let frame = SimgFrame {
-            width: self.width,
-            row_index: self.next_row_index,
-            row_count: self.pending_rows,
-            channels: self.channels,
-            flags,
-            seq: self.seq,
-            timestamp_ms,
-            pixels: std::mem::take(&mut self.pending_pixels),
-        };
-        self.next_row_index += self.pending_rows;
-        self.pending_rows = 0;
-        self.seq += 1;
-        frame
-    }
-}
-
 // -------------------------------------------------------------------------
 // 6. End-to-End Streaming Meteor-M2 LRPT Decoder
 // -------------------------------------------------------------------------
@@ -884,7 +804,9 @@ pub struct MeteorLrptStats {
     pub cadus_uncorrectable: u64,
     pub rs_errors_corrected: u64,
     pub packets_extracted: u64,
-    pub simg_tiles_emitted: u64,
+    /// Image packets that were damaged or had an impossible time.
+    pub packets_rejected: u64,
+    pub image_lines: u64,
 }
 
 /// Complete Meteor-M2 LRPT streaming decoder wired into `DecoderRegistry`.
@@ -897,9 +819,23 @@ pub struct MeteorLrptDecoder {
     deinterleaver: Option<Deinterleaver>,
     framer: Framer,
     demux: MsuMrDemux,
-    simg: SimgTileAssembler,
+    imager: MsuMrImager,
+    image: Vec<MsuMrOutput>,
     stats: MeteorLrptStats,
     elapsed_sec: f64,
+    report: Report,
+}
+
+/// What was received since the last event.
+#[derive(Default)]
+struct Report {
+    since_sec: f64,
+    scid: u8,
+    frames: u64,
+    errors_corrected: u64,
+    packets: u64,
+    /// APIDs seen, as a bit set from 64.
+    channels: u8,
 }
 
 impl MeteorLrptDecoder {
@@ -917,9 +853,11 @@ impl MeteorLrptDecoder {
             deinterleaver: None,
             framer: Framer::new(),
             demux: MsuMrDemux::new(),
-            simg: SimgTileAssembler::new(MSU_MR_WIDTH, MSU_MR_STRIP_ROWS, 1),
+            imager: MsuMrImager::default(),
+            image: Vec::new(),
             stats: MeteorLrptStats::default(),
             elapsed_sec: 0.0,
+            report: Report::default(),
         }
     }
 
@@ -947,20 +885,6 @@ impl MeteorLrptDecoder {
     /// Decodes the last frame, whose end the decoder was still waiting to confirm.
     pub fn flush_soft_symbols(&mut self) -> (Vec<CaduFrame>, Vec<MsuMrPacket>) {
         self.drain_cadus(true)
-    }
-
-    /// Ingests an MSU-MR imagery row into the progressive `SIMG` tile hook.
-    pub fn push_image_row(&mut self, row: &[u8], timestamp_ms: u64) -> Option<SimgFrame> {
-        let tile = self.simg.push_row(row, timestamp_ms)?;
-        self.stats.simg_tiles_emitted += 1;
-        Some(tile)
-    }
-
-    /// Flushes the final partial `SIMG` strip with `FLAG_FINAL_TILE`.
-    pub fn finalize_image(&mut self, timestamp_ms: u64) -> Option<SimgFrame> {
-        let tile = self.simg.finalize(timestamp_ms)?;
-        self.stats.simg_tiles_emitted += 1;
-        Some(tile)
     }
 
     fn drain_cadus(&mut self, end_of_stream: bool) -> (Vec<CaduFrame>, Vec<MsuMrPacket>) {
@@ -1036,31 +960,59 @@ impl MeteorLrptDecoder {
         self.drain_cadus(end_of_stream)
     }
 
+    /// Decodes soft bits and reports, once per second of signal, what came out.
     fn events(&mut self, soft: &[f32], end_of_stream: bool) -> Vec<DecodedEvent> {
+        const REPORT_INTERVAL_SEC: f64 = 1.0;
         let rate = self.symbol_rate();
         let (cadus, packets) = self.process_serial(soft, rate, end_of_stream);
+        for packet in &packets {
+            if self.imager.push(packet) {
+                self.report.channels |= 1 << (packet.apid - 64);
+            }
+        }
+        self.collect_image();
+
+        let report = &mut self.report;
         // A frame Reed-Solomon could not repair is noise with a sync word; `stats` counts it.
-        cadus
-            .iter()
-            .filter(|f| f.rs_stats.is_valid())
-            .map(|frame| DecodedEvent {
-                decoder_id: self.spec.id.to_string(),
-                timestamp_utc: format!("{:.3}s", self.elapsed_sec),
-                freq_hz: self.spec.default_freq_r1_hz,
-                snr_db_x10: None,
-                payload: serde_json::json!({
-                    "kind": "cadu",
-                    "scid": frame.scid,
-                    "vcid": frame.vcid,
-                    "counter": frame.counter,
-                    "rs_valid": true,
-                    "rs_errors_corrected": frame.rs_stats.total_errors_corrected,
-                    "rs_uncorrectable_blocks": 0,
-                    "packets_in_chunk": packets.len(),
-                    "symbol_rate": rate.map(SymbolRate::baud),
-                }),
-            })
-            .collect()
+        for frame in cadus.iter().filter(|f| f.rs_stats.is_valid()) {
+            if report.frames == 0 {
+                report.since_sec = self.elapsed_sec;
+            }
+            report.scid = frame.scid;
+            report.frames += 1;
+            report.errors_corrected += u64::from(frame.rs_stats.total_errors_corrected);
+        }
+        report.packets += packets.len() as u64;
+        let due = end_of_stream || self.elapsed_sec - report.since_sec >= REPORT_INTERVAL_SEC;
+        if report.frames == 0 || !due {
+            return Vec::new();
+        }
+        let report = std::mem::take(report);
+        let channels: Vec<u32> = (0..6).filter(|c| report.channels >> c & 1 == 1).collect();
+        vec![DecodedEvent {
+            decoder_id: self.spec.id.to_string(),
+            timestamp_utc: format!("{:.3}s", self.elapsed_sec),
+            freq_hz: self.spec.default_freq_r1_hz,
+            snr_db_x10: None,
+            payload: serde_json::json!({
+                "kind": "lrpt",
+                "scid": report.scid,
+                "frames": report.frames,
+                "rs_errors_corrected": report.errors_corrected,
+                "packets": report.packets,
+                "image_channels": channels.iter().map(|c| c + 1).collect::<Vec<_>>(),
+                "image_line": self.imager.latest_line(),
+                "symbol_rate": rate.map(SymbolRate::baud),
+            }),
+        }]
+    }
+
+    fn collect_image(&mut self) {
+        let new = self.imager.take();
+        let is_line = |o: &&MsuMrOutput| matches!(o, MsuMrOutput::Line(_));
+        self.stats.image_lines += new.iter().filter(is_line).count() as u64;
+        self.stats.packets_rejected = self.imager.rejected();
+        self.image.extend(new);
     }
 }
 
@@ -1089,7 +1041,10 @@ impl StreamingDecoder for MeteorLrptDecoder {
             .as_mut()
             .map_or_else(Vec::new, |d| d.push_iq(samples));
         let events = self.events(&soft, false);
-        self.elapsed_sec += (samples.len() / 2) as f64 / f64::from(sample_rate_hz);
+        let seconds = (samples.len() / 2) as f64 / f64::from(sample_rate_hz);
+        self.elapsed_sec += seconds;
+        self.imager.advance(seconds);
+        self.collect_image();
         events
     }
 
@@ -1099,6 +1054,14 @@ impl StreamingDecoder for MeteorLrptDecoder {
             .as_mut()
             .map_or_else(Vec::new, OqpskDemodulator::flush);
         self.events(&soft, true)
+    }
+
+    fn take_image(&mut self) -> Vec<MsuMrOutput> {
+        std::mem::take(&mut self.image)
+    }
+
+    fn swap_imager(&mut self, imager: &mut MsuMrImager) {
+        std::mem::swap(&mut self.imager, imager);
     }
 
     fn reset(&mut self) {
