@@ -396,6 +396,9 @@ pub fn predict_passes(
         || !step_s.is_finite()
         || !min_elevation_deg.is_finite()
         || !downlink_freq_hz.is_finite()
+        || !observer.lat_deg.is_finite()
+        || !observer.lon_deg.is_finite()
+        || !observer.alt_m.is_finite()
         || step_s <= 0.0
         || end_unix_s <= start_unix_s
         || start_unix_s + step_s <= start_unix_s
@@ -440,7 +443,11 @@ pub fn predict_passes(
                 downlink_freq_hz,
             });
         }
-        t += step_s;
+        let next_t = t + step_s;
+        if next_t <= t {
+            break;
+        }
+        t = next_t;
     }
 
     if in_pass {
@@ -473,6 +480,9 @@ pub fn generate_doppler_schedule(
         || !end_unix_s.is_finite()
         || !step_s.is_finite()
         || !nominal_freq_hz.is_finite()
+        || !observer.lat_deg.is_finite()
+        || !observer.lon_deg.is_finite()
+        || !observer.alt_m.is_finite()
         || step_s <= 0.0
         || end_unix_s < start_unix_s
         || start_unix_s + step_s <= start_unix_s
@@ -492,7 +502,11 @@ pub fn generate_doppler_schedule(
             azimuth_deg: look.azimuth_deg,
             range_rate_km_s: look.range_rate_km_s,
         });
-        t += step_s;
+        let next_t = t + step_s;
+        if next_t <= t {
+            break;
+        }
+        t = next_t;
     }
 
     Ok(DopplerSchedule {
@@ -629,6 +643,12 @@ impl TleDiskCache {
         if !entry.tle.epoch_unix_s.is_finite()
             || !entry.tle.mean_motion_rev_day.is_finite()
             || entry.tle.mean_motion_rev_day <= 0.0
+            || !(0.0..1.0).contains(&entry.tle.eccentricity)
+            || !entry.tle.bstar.is_finite()
+            || !entry.tle.inclination_deg.is_finite()
+            || !entry.tle.raan_deg.is_finite()
+            || !entry.tle.arg_perigee_deg.is_finite()
+            || !entry.tle.mean_anomaly_deg.is_finite()
         {
             return Err(OrbitError::CacheIo(
                 "TLE cache contains invalid orbital parameters".to_string(),
@@ -737,7 +757,14 @@ fn parse_tle_exponent(raw: &str) -> Result<f64, OrbitError> {
             field: "bstar_exp",
             value: raw.to_string(),
         })?;
-    Ok(sign * mantissa * 10.0_f64.powi(exp))
+    let val = sign * mantissa * 10.0_f64.powi(exp);
+    if !val.is_finite() {
+        return Err(OrbitError::ParseField {
+            field: "bstar",
+            value: raw.to_string(),
+        });
+    }
+    Ok(val)
 }
 
 fn year_and_doy_to_unix_s(year: i32, doy: f64) -> f64 {
@@ -972,8 +999,8 @@ ISS (ZARYA)
             Err(OrbitError::CacheIo(_))
         ));
 
-        // Zero mean motion inside otherwise valid JSON.
-        let mut bad_orbit = tle;
+        // Zero mean motion and eccentricity >= 1.0 inside otherwise valid JSON.
+        let mut bad_orbit = tle.clone();
         bad_orbit.mean_motion_rev_day = 0.0;
         let bad_json = serde_json::to_string(&CachedTle {
             tle: bad_orbit,
@@ -981,6 +1008,19 @@ ISS (ZARYA)
         })
         .expect("serialize");
         fs::write(&path, bad_json).expect("write bad orbit");
+        assert!(matches!(
+            cache.load(25544, 100),
+            Err(OrbitError::CacheIo(_))
+        ));
+
+        let mut bad_ecc = tle;
+        bad_ecc.eccentricity = 1.0;
+        let bad_ecc_json = serde_json::to_string(&CachedTle {
+            tle: bad_ecc,
+            fetched_unix_s: 100,
+        })
+        .expect("serialize");
+        fs::write(&path, bad_ecc_json).expect("write bad ecc");
         assert!(matches!(
             cache.load(25544, 100),
             Err(OrbitError::CacheIo(_))
@@ -1081,6 +1121,41 @@ ISS (ZARYA)
                 1.0,
                 f64::NAN,
                 145_800_000.0,
+            )
+            .err(),
+            Some(OrbitError::InvalidWindow)
+        );
+    }
+
+    #[test]
+    fn rejects_non_finite_observer_coordinates() {
+        let tle = sample_tle();
+        let bad_obs = ObserverLocation {
+            lat_deg: f64::NAN,
+            lon_deg: -3.7,
+            alt_m: 0.0,
+        };
+        assert_eq!(
+            predict_passes(
+                &tle,
+                bad_obs,
+                tle.epoch_unix_s,
+                tle.epoch_unix_s + 60.0,
+                1.0,
+                5.0,
+                145_800_000.0,
+            )
+            .err(),
+            Some(OrbitError::InvalidWindow)
+        );
+        assert_eq!(
+            generate_doppler_schedule(
+                &tle,
+                bad_obs,
+                145_800_000.0,
+                tle.epoch_unix_s,
+                tle.epoch_unix_s + 60.0,
+                1.0,
             )
             .err(),
             Some(OrbitError::InvalidWindow)
