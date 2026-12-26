@@ -59,6 +59,7 @@ fn spawn_serve(extra_args: &[&str], session_file: &std::path::Path) -> (ChildGua
         session_file.to_str().expect("utf8 session path"),
     ]);
     cmd.args(extra_args);
+    cmd.env("CQ_SENTINEL_DATA_DIR", session_file.with_extension("data"));
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().expect("spawn cq-sentinel serve");
     let stdout = child.stdout.take().expect("serve stdout");
@@ -454,8 +455,8 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
         r#"{"id":5,"method":"decoders.activate","params":{"module":"aprs","enabled":true}}"#,
     );
     assert_eq!(
-        act,
-        json!({"id": 5, "ok": true, "result": {"module": "aprs", "enabled": true}})
+        act["ok"], false,
+        "decoders are not wired to the live signal"
     );
 
     let vfo_c = rpc_call(
@@ -486,13 +487,6 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
     assert_eq!(sql["result"]["squelchEnabled"], true);
     assert_eq!(sql["result"]["squelchLevel"], json!(-55.0));
 
-    let aud = rpc_call(
-        &mut ws,
-        &mut reader,
-        r#"{"id":10,"method":"audio.configure","params":{"enabled":true,"vfo":"Radio"}}"#,
-    );
-    assert_eq!(aud["result"]["enabled"], true);
-
     let fft_r = rpc_call(
         &mut ws,
         &mut reader,
@@ -500,7 +494,7 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
     );
     assert_eq!(
         fft_r,
-        json!({"id": 11, "ok": true, "result": {"min": -120.0, "max": -20.0}})
+        json!({"id": 11, "ok": true, "result": {"min": -120.0, "max": -20.0, "simulated": true}})
     );
 
     // TX safety interlock: out-of-band ITU-R1 configures with bandAllowed=false, pins loopback, fails closed on arm
@@ -561,11 +555,9 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
     let dsp = rpc_call(
         &mut ws,
         &mut reader,
-        r#"{"id":144,"method":"radio.setDsp","params":{"nbEnabled":true,"fmnrEnabled":false,"highPass":true}}"#,
+        r#"{"id":144,"method":"radio.setDsp","params":{"nbEnabled":true}}"#,
     );
-    assert_eq!(dsp["ok"], true);
-    assert_eq!(dsp["result"]["nbEnabled"], true);
-    assert_eq!(dsp["result"]["highPass"], true);
+    assert_eq!(dsp["ok"], false, "the noise blanker is not implemented");
 
     let schema = rpc_call(
         &mut ws,
@@ -602,11 +594,11 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
     assert_eq!(bad_params["id"], 100);
     assert_eq!(bad_params["ok"], false);
 
-    // source.start emits JSON ok + 5 binary frames in documented order
+    // source.start emits JSON ok + SFFT, SMTR, SCON
     let start = rpc_call(&mut ws, &mut reader, r#"{"id":15,"method":"source.start"}"#);
     assert_eq!(
         start,
-        json!({"id": 15, "ok": true, "result": {"running": true}})
+        json!({"id": 15, "ok": true, "result": {"running": true, "simulated": true}})
     );
 
     let (op1, f1) = read_ws_frame(&mut reader);
@@ -627,26 +619,9 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
 
     let (op3, f3) = read_ws_frame(&mut reader);
     assert_eq!(op3, 0x2);
-    assert_eq!(&f3[..4], b"SAUD");
-    let saud = SaudFrame::decode(&f3).expect("SAUD");
-    assert_eq!(saud.sample_rate_hz, 48_000);
-    assert_eq!(saud.channels, 1);
-    assert_eq!(saud.frames, 64);
-
-    let (op4, f4) = read_ws_frame(&mut reader);
-    assert_eq!(op4, 0x2);
-    assert_eq!(&f4[..4], b"SCON");
-    let scon = SconFrame::decode(&f4).expect("SCON");
-    assert_eq!(scon.points.len(), 16);
-
-    let (op5, f5) = read_ws_frame(&mut reader);
-    assert_eq!(op5, 0x2);
-    assert_eq!(&f5[..4], b"SIMG");
-    let simg = SimgFrame::decode(&f5).expect("SIMG");
-    assert_eq!(simg.width, 8);
-    assert_eq!(simg.row_count, 1);
-    assert_eq!(simg.channels, 1);
-    assert_eq!(simg.flags, SimgFrame::FLAG_FINAL_TILE);
+    assert_eq!(&f3[..4], b"SCON");
+    let scon = SconFrame::decode(&f3).expect("SCON");
+    assert_eq!(scon.points.len(), 64);
 
     // Binary SYNC returns SFFT + SMTR pair
     send_ws_masked(&mut ws, 0x2, b"SYNC");
@@ -688,6 +663,20 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
     let still_alive = rpc_call(&mut ws, &mut reader, r#"{"id":16,"method":"bridge.ping"}"#);
     assert_eq!(still_alive["ok"], true);
 
+    // Audio is pushed once enabled, without any further request.
+    let aud = rpc_call(
+        &mut ws,
+        &mut reader,
+        r#"{"id":17,"method":"audio.configure","params":{"enabled":true,"vfo":"Radio"}}"#,
+    );
+    assert_eq!(aud["result"]["enabled"], true);
+    let (op, raw) = read_ws_frame(&mut reader);
+    assert_eq!(op, 0x2);
+    let saud = SaudFrame::decode(&raw).expect("SAUD");
+    assert_eq!(saud.sample_rate_hz, 48_000);
+    assert_eq!(saud.channels, 1);
+    assert_eq!(saud.frames, 960);
+
     let _ = std::fs::remove_file(&session_file);
 }
 
@@ -696,7 +685,7 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn serve_thin_stream_wraps_all_five_frames_and_omits_rigctl_when_disabled() {
+fn serve_thin_stream_wraps_every_frame_and_omits_rigctl_when_disabled() {
     let session_file = temp_path("thin-session.json");
     let mut child = Command::new(bin_path())
         .args([
@@ -735,9 +724,7 @@ fn serve_thin_stream_wraps_all_five_frames_and_omits_rigctl_when_disabled() {
     let expected_tags = [
         BinaryFrameTag::Fft,
         BinaryFrameTag::Meter,
-        BinaryFrameTag::Audio,
         BinaryFrameTag::Constellation,
-        BinaryFrameTag::SatelliteImage,
     ];
     let mut prev_seq = None;
     for tag in expected_tags {
@@ -809,15 +796,19 @@ fn rigctl_tcp_matches_documented_commands_and_errors() {
         "FM WFM AM SAM USB LSB CW\n"
     );
     assert_eq!(send(&mut rig, &mut reader, "v"), "Radio\n");
-    assert_eq!(send(&mut rig, &mut reader, "V APRS"), "RPRT 0\n");
-    assert_eq!(send(&mut rig, &mut reader, "v"), "APRS\n");
+    assert_eq!(send(&mut rig, &mut reader, "V APRS"), "RPRT -1\n");
+    assert_eq!(send(&mut rig, &mut reader, "V Radio"), "RPRT 0\n");
     assert_eq!(send(&mut rig, &mut reader, "V ?"), "VFOA\n");
     assert_eq!(send(&mut rig, &mut reader, "s"), "0\n");
     let mut tx_vfo = String::new();
     reader.read_line(&mut tx_vfo).expect("tx vfo");
     assert_eq!(tx_vfo, "VFOA\n");
     assert_eq!(send(&mut rig, &mut reader, "S 0 VFOA"), "RPRT 0\n");
-    assert_eq!(send(&mut rig, &mut reader, "l STRENGTH"), "-45.00\n");
+    let strength: f64 = send(&mut rig, &mut reader, "l STRENGTH")
+        .trim()
+        .parse()
+        .expect("measured level");
+    assert!((-150.0..0.0).contains(&strength), "{strength}");
     assert_eq!(send(&mut rig, &mut reader, "L SQL -42.5"), "RPRT 0\n");
     assert_eq!(send(&mut rig, &mut reader, "l SQL"), "-42.50\n");
     assert_eq!(send(&mut rig, &mut reader, "AOS"), "RPRT 0\n");
@@ -858,9 +849,16 @@ fn rigctl_tcp_matches_documented_commands_and_errors() {
         r#"{"id":1,"method":"engine.getState"}"#,
     );
     assert_eq!(st["result"]["centerFreq"], json!(145_500_000.0));
-    assert_eq!(st["result"]["selectedVfo"], "APRS");
+    assert_eq!(st["result"]["selectedVfo"], "Radio");
     assert_eq!(st["result"]["radio"]["mode"], "FM");
     assert_eq!(st["result"]["radio"]["squelchLevel"], json!(-42.5));
+    // AOS and LOS left a real recording behind.
+    let wav = st["result"]["live"]["lastAudioRecording"].clone();
+    let bytes = std::fs::metadata(wav["dataPath"].as_str().expect("dataPath"))
+        .expect("wav exists")
+        .len();
+    assert_eq!(bytes, 44 + 2 * wav["samples"].as_u64().expect("samples"));
 
+    let _ = std::fs::remove_dir_all(session_file.with_extension("data"));
     let _ = std::fs::remove_file(&session_file);
 }

@@ -1299,6 +1299,7 @@ struct ReplayRing {
     seconds: u32,
     generation: u64,
     rate_hz: u32,
+    datatype: SigMfDataType,
 }
 
 struct DiskWorker {
@@ -1437,7 +1438,8 @@ impl DiskWorker {
         if ring.generation != block.generation {
             // One dump has a single frequency and rate, so history restarts here.
             ring.generation = block.generation;
-            if ring.rate_hz == block.iq.sample_rate_hz {
+            let datatype = replay_datatype(&lock(&self.shared.status).device);
+            if ring.rate_hz == block.iq.sample_rate_hz && ring.datatype == datatype {
                 ring.buffer.clear();
             } else {
                 let seconds = ring.seconds;
@@ -1493,12 +1495,7 @@ impl DiskWorker {
 
     fn allocate_replay(&mut self, seconds: u32) -> Result<(), String> {
         let status = lock(&self.shared.status).clone();
-        // 8-bit receivers are stored losslessly; everything else as 16-bit integers.
-        let datatype = if is_eight_bit(&status.device) {
-            SigMfDataType::Cu8
-        } else {
-            SigMfDataType::Ci16Le
-        };
+        let datatype = replay_datatype(&status.device);
         let buffer = InstantReplayBuffer::new(InstantReplayConfig::new(
             seconds,
             status.sample_rate_hz,
@@ -1511,6 +1508,7 @@ impl DiskWorker {
             seconds,
             generation: self.shared.generation.load(Ordering::SeqCst),
             rate_hz: status.sample_rate_hz,
+            datatype,
         });
         Ok(())
     }
@@ -1575,6 +1573,15 @@ impl DiskWorker {
                 .map_err(|e| e.to_string()),
             DiskCommand::Shutdown => Ok(DiskReply::Done),
         }
+    }
+}
+
+/// 8-bit receivers are buffered losslessly; everything else as 16-bit integers.
+fn replay_datatype(device: &DeviceInfo) -> SigMfDataType {
+    if is_eight_bit(device) {
+        SigMfDataType::Cu8
+    } else {
+        SigMfDataType::Ci16Le
     }
 }
 
