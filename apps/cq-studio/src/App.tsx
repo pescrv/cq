@@ -292,6 +292,8 @@ export default function App() {
         },
         onEvent: (ev: BridgeRpcEvent) => {
           if (clientRef.current !== client) return;
+          // The server disabled a decoder on its own (retune, stop, source error).
+          if (ev.event === "decoder.status") void refreshState(client);
           const row = extractEventRow(ev);
           setDecoderEvents((prev) => [row, ...prev].slice(0, MAX_DECODER_EVENTS));
         },
