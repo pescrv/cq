@@ -19,7 +19,7 @@ use cq_decoders::ft8_common::{attach_crc14, encode_ldpc_174_91, pack_std_message
 use cq_decoders::lora::{self, LoraConfig, LoraDecoder};
 use cq_decoders::meteor_lrpt::{
     self, CaduFrame, MeteorLrptDecoder, MsuMrDemux, MsuMrPacket, OqpskDemodConfig,
-    OqpskDemodulator, PhaseAmbiguity, RsError, RsFrameStats, SimgTileAssembler, SymbolRate,
+    OqpskDemodulator, RsError, RsFrameStats, SimgTileAssembler, SymbolRate,
 };
 use cq_decoders::noaa_apt::{self, NoaaAptDecoder};
 use cq_decoders::pocsag::{self, PocsagDecoder, PocsagMsgType};
@@ -1552,71 +1552,84 @@ fn meteor_lrpt_end_to_end_awgn_loopback_and_ambiguity_resolution() {
         tx_wire.extend_from_slice(&meteor_lrpt::encode_cadu(f, true));
     }
 
-    // Encode with CCSDS K=7 (with G2 inversion) + add AWGN + apply 90° phase ambiguity
-    let tx_syms = meteor_lrpt::conv_encode_bytes(&tx_wire, true, 128);
-    let mut rng = Rng::new(2026);
-    let mut rx_syms = Vec::with_capacity(tx_syms.len());
-    for (s1, s2) in tx_syms {
-        // Apply inverse rotation so Deg90/SwapDeg* ambiguity resolver must recover it
-        let n1 = (f64::from(s1) + rng.normal(32.0))
-            .round()
-            .clamp(-127.0, 127.0) as i8;
-        let n2 = (f64::from(s2) + rng.normal(32.0))
-            .round()
-            .clamp(-127.0, 127.0) as i8;
-        rx_syms.push(PhaseAmbiguity::Deg90.apply_i8(n1, n2));
-    }
-
     let spec = DecoderRegistry
         .get("meteor-lrpt")
         .expect("meteor-lrpt")
         .clone();
     assert_eq!(spec.status, DecoderStatus::Experimental);
-    let mut dec = MeteorLrptDecoder::new(spec);
-    let (mut cadus, mut packets) = dec.process_soft_symbols(&rx_syms);
-    let (tail_cadus, tail_pkts) = dec.flush_soft_symbols();
-    cadus.extend(tail_cadus);
-    packets.extend(tail_pkts);
 
-    assert_eq!(cadus.len(), 2, "expected 100% CADU recovery");
-    assert!(
-        cadus.iter().all(|c| c.rs_stats.is_valid()),
-        "expected zero RS failures: {cadus:?}"
-    );
-    assert_eq!(cadus[0].counter, 42);
-    assert_eq!(cadus[1].counter, 43);
-    assert_eq!(cadus[0].scid, 0x1A);
-    assert_eq!(cadus[0].vcid, 5);
-    assert_eq!(packets.len(), 2);
-    assert_eq!(packets[0], pkt1);
-    assert_eq!(packets[1], pkt2);
-    assert!(packets[0].is_imagery());
-    assert!(packets[1].is_telemetry());
+    // Encode with CCSDS K=7 + add AWGN, then every rotation and I/Q swap a receiver can introduce.
+    // Swapping and rotating together also covers an inverted G2.
+    let mut rng = Rng::new(2026);
+    for variant in 0..8 {
+        let mut noisy = |s: i8| {
+            (f64::from(s) + rng.normal(32.0))
+                .round()
+                .clamp(-127.0, 127.0) as i8
+        };
+        let rx_syms: Vec<(i8, i8)> = meteor_lrpt::conv_encode_bytes(&tx_wire, false, 128)
+            .into_iter()
+            .map(|(a, b)| {
+                let (mut i, mut q) = (noisy(a), noisy(b));
+                if variant & 4 != 0 {
+                    (i, q) = (q, i);
+                }
+                for _ in 0..variant & 3 {
+                    (i, q) = (-q, i);
+                }
+                (i, q)
+            })
+            .collect();
+
+        let mut dec = MeteorLrptDecoder::new(spec.clone());
+        let (mut cadus, mut packets) = dec.process_soft_symbols(&rx_syms);
+        let (tail_cadus, tail_pkts) = dec.flush_soft_symbols();
+        cadus.extend(tail_cadus);
+        packets.extend(tail_pkts);
+
+        assert_eq!(cadus.len(), 2, "variant {variant}: expected both CADUs");
+        assert!(
+            cadus.iter().all(|c| c.rs_stats.is_valid()),
+            "expected zero RS failures: {cadus:?}"
+        );
+        assert_eq!(cadus[0].counter, 42);
+        assert_eq!(cadus[1].counter, 43);
+        assert_eq!(cadus[0].scid, 0x1A);
+        assert_eq!(cadus[0].vcid, 5);
+        assert_eq!(packets, [pkt1.clone(), pkt2.clone()]);
+        assert!(packets[0].is_imagery());
+        assert!(packets[1].is_telemetry());
+    }
 }
 
 #[test]
 fn meteor_lrpt_oqpsk_demod_and_simg_hook() {
-    // OQPSK 72k/80k RRC matched-filter smoke check
-    let mut demod_72k = OqpskDemodulator::new(OqpskDemodConfig {
-        sample_rate_hz: 288_000,
-        symbol_rate: SymbolRate::Rate72k,
-        ..OqpskDemodConfig::default()
-    });
-    let mod_syms: Vec<(f32, f32)> = (0..64)
-        .map(|i| {
-            let si = if i % 2 == 0 { 1.0 } else { -1.0 };
-            let sq = if (i / 2) % 2 == 0 { 1.0 } else { -1.0 };
-            (si, sq)
+    // The demodulator returns the symbols that were sent, up to the OQPSK sign ambiguity.
+    let mut rng = Rng::new(72);
+    let mod_syms: Vec<(f32, f32)> = (0..12_000)
+        .map(|_| {
+            let bits = rng.next_u64();
+            let level = |b: u64| if b & 1 == 1 { 1.0 } else { -1.0 };
+            (level(bits >> 20), level(bits >> 40))
         })
         .collect();
-    let iq = meteor_lrpt::oqpsk_modulate_symbols(&mod_syms, 4, 0.6);
-    let recovered = demod_72k.push_iq(&iq);
-    assert!(
-        recovered.len() >= 50,
-        "recovered {} symbols",
-        recovered.len()
-    );
-    assert!(demod_72k.lock_metric() >= 0.0);
+    let mut demod = OqpskDemodulator::new(OqpskDemodConfig::default());
+    let mut soft = demod.push_iq(&meteor_lrpt::oqpsk_modulate_symbols(&mod_syms, 4, 0.5));
+    soft.extend(demod.flush());
+    assert_eq!(demod.symbol_rate(), Some(SymbolRate::Rate72k));
+    assert!(demod.lock_metric() > 0.3, "{}", demod.lock_metric());
+    let sent: Vec<f32> = mod_syms.iter().flat_map(|&(i, q)| [i, q]).collect();
+    // Skip the loops' first milliseconds, then find the alignment.
+    let best = (0..40)
+        .map(|shift| {
+            let mut agree = [0i32; 2];
+            for n in 2_000..20_000 {
+                agree[n % 2] += (soft[n + shift] * sent[n]).signum() as i32;
+            }
+            agree[0].abs() + agree[1].abs()
+        })
+        .max();
+    assert_eq!(best, Some(18_000), "every bit must match");
 
     // Progressive SIMG byte output hook & bow-tie geometric rectification
     let width = 32u32;
@@ -2447,48 +2460,40 @@ fn meteor_lrpt_non_finite_and_edge_safety() {
 
     // 2. Non-finite safety in OqpskDemodulator + quantize_soft_symbols + recovery.
     assert_eq!(
-        OqpskDemodulator::quantize_soft_symbols(
-            &[(f32::NAN, f32::INFINITY), (f32::NEG_INFINITY, 0.5)],
+        OqpskDemodulator::quantize_soft_bits(
+            &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5, 9.0],
             96.0
         ),
-        vec![(0, 0), (0, 48)]
+        vec![0, 0, 0, 48, 127]
     );
 
-    let mut demod = OqpskDemodulator::new(OqpskDemodConfig {
-        sample_rate_hz: 288_000,
-        symbol_rate: SymbolRate::Rate72k,
-        ..OqpskDemodConfig::default()
-    });
-    assert_eq!(demod.push_iq(&[]), []);
-    assert_eq!(demod.push_iq(&[1.0]), []);
-    let _ = demod.push_iq(&[
+    let mut demod = OqpskDemodulator::new(OqpskDemodConfig::default());
+    assert_eq!(demod.push_iq(&[]).len(), 0);
+    assert_eq!(demod.push_iq(&[1.0]).len(), 0);
+    let mut iq = [
         f32::NAN,
         0.0,
         f32::INFINITY,
         f32::NEG_INFINITY,
         f32::MAX,
         -f32::MAX,
-    ]);
-    assert!(demod.lock_metric().is_finite() && (0.0..=1.0).contains(&demod.lock_metric()));
-
-    let mod_syms: Vec<(f32, f32)> = (0..64)
-        .map(|i| {
-            let si = if i % 2 == 0 { 1.0 } else { -1.0 };
-            let sq = if (i / 2) % 2 == 0 { 1.0 } else { -1.0 };
-            (si, sq)
+    ]
+    .repeat(8_000);
+    let mut rng = Rng::new(9);
+    let mod_syms: Vec<(f32, f32)> = (0..12_000)
+        .map(|_| {
+            let bits = rng.next_u64();
+            let level = |b: u64| if b & 1 == 1 { 1.0 } else { -1.0 };
+            (level(bits >> 20), level(bits >> 40))
         })
         .collect();
-    let clean_iq = meteor_lrpt::oqpsk_modulate_symbols(&mod_syms, 4, 0.6);
-    let recovered_syms = demod.push_iq(&clean_iq);
-    assert!(
-        recovered_syms.len() >= 50,
-        "demod poisoned after non-finite IQ: recovered only {} symbols",
-        recovered_syms.len()
-    );
-    assert!(recovered_syms
-        .iter()
-        .all(|(i, q)| i.is_finite() && q.is_finite()));
-    assert!(demod.lock_metric().is_finite() && (0.0..=1.0).contains(&demod.lock_metric()));
+    let clean_iq = meteor_lrpt::oqpsk_modulate_symbols(&mod_syms, 4, 0.5);
+    iq.extend(&clean_iq);
+    let mut soft = demod.push_iq(&iq);
+    soft.extend(demod.flush());
+    assert!(soft.len() >= 16_000, "poisoned: only {} bits", soft.len());
+    assert!(soft.iter().all(|s| s.is_finite()));
+    assert!((0.0..=1.0).contains(&demod.lock_metric()));
 
     // StreamingDecoder edge safety (empty, zero SR, non-finite IQ).
     let mut d_stream = MeteorLrptDecoder::new(spec);
