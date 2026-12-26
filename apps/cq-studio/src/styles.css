@@ -1392,8 +1392,6 @@ th {
   position: relative;
   flex: 1;
   display: flex;
-  align-items: center;
-  justify-content: center;
   background: var(--bg);
   overflow: auto;
   padding: 8px;
@@ -1402,7 +1400,8 @@ th {
 .simg-canvas {
   max-width: 100%;
   height: auto;
-  image-rendering: pixelated;
+  /* Centres it, but keeps the top reachable when it is taller than the panel. */
+  margin: auto;
   border: 1px solid var(--border);
 }
 
@@ -1411,6 +1410,7 @@ th {
 }
 
 .simg-empty {
+  margin: auto;
   text-align: center;
   padding: 14px;
 }

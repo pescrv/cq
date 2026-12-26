@@ -2,18 +2,19 @@
 //! subscription of the live pipeline.
 //!
 //! Decoder threads never take the server state lock and never write to a socket. Messages go
-//! into a bounded queue per client ([`EventHub`]), so a slow decoder loses (and counts) IQ
-//! blocks and a slow client loses events, and neither delays anybody else.
+//! into bounded queues per client ([`EventHub`]), so a slow decoder loses (and counts) IQ
+//! blocks and a slow client loses events or strips of pictures, and neither delays anybody else.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use cq_decoders::meteor_lrpt::{MsuMrImager, SimgComposer};
 use cq_decoders::{DecodedEvent, DecoderRegistry, DecoderSpec};
 use cq_engine::{IqChunk, IqSubscription, LiveHandle};
-use cq_protocol::{BridgeRpcEvent, DecoderStatus};
+use cq_protocol::{BridgeRpcEvent, DecoderStatus, SimgFrame};
 use serde_json::{json, Value};
 
 use crate::cli_ops::describe_event;
@@ -28,6 +29,9 @@ const IQ_QUEUE_BLOCKS: usize = 256;
 /// Events queued per client before the oldest are discarded.
 const CLIENT_EVENTS: usize = 256;
 
+/// Strips of pictures queued per client, more than a minute of Meteor and 2.4 MB.
+const CLIENT_STRIPS: usize = 64;
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panicking holder cannot leave these plain-data structures half-updated.
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -35,9 +39,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 // --- Event delivery ---
 
-/// Events waiting for one client's writer thread.
+/// Events and encoded `SIMG` frames waiting for one client's writer thread.
+#[derive(Default)]
 pub struct Outbox {
-    queue: Mutex<VecDeque<Arc<String>>>,
+    events: Mutex<VecDeque<Arc<String>>>,
+    strips: Mutex<VecDeque<Arc<Vec<u8>>>>,
     waker: Mutex<Option<Thread>>,
 }
 
@@ -47,9 +53,23 @@ impl Outbox {
         *lock(&self.waker) = Some(thread);
     }
 
-    pub fn pop(&self) -> Option<Arc<String>> {
-        lock(&self.queue).pop_front()
+    pub fn pop_event(&self) -> Option<Arc<String>> {
+        lock(&self.events).pop_front()
     }
+
+    pub fn pop_strip(&self) -> Option<Arc<Vec<u8>>> {
+        lock(&self.strips).pop_front()
+    }
+}
+
+/// Queues `item` for one client, discarding (and counting) the oldest when it is not reading.
+fn enqueue<T>(queue: &Mutex<VecDeque<T>>, limit: usize, item: T, dropped: &AtomicU64) {
+    let mut queue = lock(queue);
+    if queue.len() >= limit {
+        queue.pop_front();
+        dropped.fetch_add(1, Ordering::Relaxed);
+    }
+    queue.push_back(item);
 }
 
 /// Fans events out to every connected client without ever blocking.
@@ -57,14 +77,13 @@ impl Outbox {
 pub struct EventHub {
     clients: Mutex<Vec<Arc<Outbox>>>,
     dropped: AtomicU64,
+    dropped_strips: AtomicU64,
+    strip_seq: AtomicU32,
 }
 
 impl EventHub {
     pub fn register(&self) -> Arc<Outbox> {
-        let outbox = Arc::new(Outbox {
-            queue: Mutex::new(VecDeque::new()),
-            waker: Mutex::new(None),
-        });
+        let outbox = Arc::new(Outbox::default());
         lock(&self.clients).push(Arc::clone(&outbox));
         outbox
     }
@@ -78,6 +97,11 @@ impl EventHub {
         self.dropped.load(Ordering::Relaxed)
     }
 
+    /// Strips discarded because a client did not read them in time.
+    pub fn dropped_strips(&self) -> u64 {
+        self.dropped_strips.load(Ordering::Relaxed)
+    }
+
     fn publish(&self, event: &str, data: Value) {
         let text = serde_json::to_string(&BridgeRpcEvent {
             event: event.to_string(),
@@ -85,15 +109,36 @@ impl EventHub {
         })
         .unwrap_or_default();
         let text = Arc::new(text);
+        self.for_each_client(|client| {
+            enqueue(
+                &client.events,
+                CLIENT_EVENTS,
+                Arc::clone(&text),
+                &self.dropped,
+            );
+        });
+    }
+
+    /// Numbers `strip`, so that clients can tell the strips of any two pictures apart.
+    fn publish_strip(&self, mut strip: SimgFrame) {
+        strip.seq = self.strip_seq.fetch_add(1, Ordering::Relaxed);
+        let Ok(frame) = strip.encode() else {
+            return;
+        };
+        let frame = Arc::new(frame);
+        self.for_each_client(|client| {
+            enqueue(
+                &client.strips,
+                CLIENT_STRIPS,
+                Arc::clone(&frame),
+                &self.dropped_strips,
+            );
+        });
+    }
+
+    fn for_each_client(&self, deliver: impl Fn(&Outbox)) {
         for client in lock(&self.clients).iter() {
-            {
-                let mut queue = lock(&client.queue);
-                if queue.len() >= CLIENT_EVENTS {
-                    queue.pop_front();
-                    self.dropped.fetch_add(1, Ordering::Relaxed);
-                }
-                queue.push_back(Arc::clone(&text));
-            }
+            deliver(client);
             if let Some(thread) = lock(&client.waker).as_ref() {
                 thread.unpark();
             }
@@ -293,6 +338,8 @@ impl Decoders {
             blocks: live.subscribe_iq(IQ_QUEUE_BLOCKS),
             target_hz: target,
             session: None,
+            imager: MsuMrImager::default(),
+            composer: SimgComposer::default(),
         };
         // Held across the spawn so that the thread cannot report before it is recorded.
         let mut status = lock(&decoder.status);
@@ -399,6 +446,9 @@ struct Worker {
     blocks: IqSubscription,
     target_hz: Option<u64>,
     session: Option<Stretch>,
+    /// The unfinished picture while there is no session: it outlives lost blocks and retunes.
+    imager: MsuMrImager,
+    composer: SimgComposer,
 }
 
 impl Worker {
@@ -434,6 +484,8 @@ impl Worker {
                 None => {
                     if let Some(reason) = draining {
                         self.finish();
+                        self.imager.finish();
+                        self.publish_image();
                         self.announce(&reason);
                         return;
                     }
@@ -468,7 +520,7 @@ impl Worker {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs_f64();
-            let session = open_session(
+            let mut session = open_session(
                 self.decoder.spec,
                 rate,
                 block.iq.center_freq_hz,
@@ -480,6 +532,7 @@ impl Worker {
                 status.frequencies = session.channel_freqs_hz();
             }
             drop(status);
+            session.swap_imager(&mut self.imager);
             self.session = Some(Stretch {
                 session,
                 generation: block.generation,
@@ -494,14 +547,45 @@ impl Worker {
         let events = stretch.session.push_iq(&block.iq.samples);
         let simulated = stretch.simulated;
         self.publish(events, simulated);
+        self.publish_image();
         Ok(())
     }
 
-    /// End the current session and publish what its decoder still held.
+    /// End the current session and publish what its decoder still held. Its picture may go on.
     fn finish(&mut self) {
-        if let Some(mut stretch) = self.session.take() {
+        if let Some(stretch) = self.session.as_mut() {
             let events = stretch.session.finish();
-            self.publish(events, stretch.simulated);
+            let simulated = stretch.simulated;
+            self.publish(events, simulated);
+            self.publish_image();
+        }
+        if let Some(mut stretch) = self.session.take() {
+            stretch.session.swap_imager(&mut self.imager);
+        }
+    }
+
+    /// Publish the lines completed by the session, or by the imager when there is none.
+    fn publish_image(&mut self) {
+        let outputs = self
+            .session
+            .as_mut()
+            .map_or_else(|| self.imager.take(), |s| s.session.take_image());
+        if outputs.is_empty() {
+            return;
+        }
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        // The lock orders publication against `disable`.
+        let _status = lock(&self.decoder.status);
+        if self.cancelled() {
+            return;
+        }
+        for output in outputs {
+            for strip in self.composer.push(output, now_ms) {
+                self.hub.publish_strip(strip);
+            }
         }
     }
 
@@ -557,5 +641,39 @@ impl Worker {
                 "message": format!("{} disabled: {reason}", self.decoder.spec.id),
             }),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_that_does_not_read_loses_the_oldest_strips_only() {
+        let hub = EventHub::default();
+        let (idle, reading) = (hub.register(), hub.register());
+        let strip = SimgFrame {
+            width: 2,
+            row_index: 0,
+            row_count: 1,
+            channels: 1,
+            flags: 0,
+            seq: 0,
+            timestamp_ms: 0,
+            pixels: vec![1, 2],
+        };
+        let number = |frame: Arc<Vec<u8>>| SimgFrame::decode(&frame).expect("SIMG").seq;
+        for n in 0..CLIENT_STRIPS as u32 + 10 {
+            hub.publish_strip(strip.clone());
+            assert_eq!(reading.pop_strip().map(number), Some(n));
+        }
+        hub.publish("decoder.frame", json!({}));
+        assert_eq!(hub.dropped_strips(), 10);
+        assert_eq!(hub.dropped(), 0);
+        let kept: Vec<u32> = std::iter::from_fn(|| idle.pop_strip())
+            .map(number)
+            .collect();
+        assert_eq!(kept, (10..CLIENT_STRIPS as u32 + 10).collect::<Vec<_>>());
+        assert!(idle.pop_event().is_some());
     }
 }

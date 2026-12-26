@@ -5,6 +5,9 @@ export const DEFAULT_SIMG_MAX_WIDTH = 8192;
 export const DEFAULT_SIMG_MAX_HEIGHT = 16384;
 export const DEFAULT_SIMG_MAX_SEQ_HISTORY = 16384;
 
+/** Opaque black RGBA as one native-endian word. */
+const OPAQUE_BLACK = new Uint32Array(new Uint8Array([0, 0, 0, 255]).buffer)[0]!;
+
 export type SimgRejectionReason =
   | "invalid_width"
   | "invalid_row_count"
@@ -134,6 +137,8 @@ export class SimgRowBuffer {
   private readonly resetOnFormatChange: boolean;
 
   private seenSeqs = new Set<number>();
+  /** Sequence number and row of the newest tile on this connection. */
+  private newest: { seq: number | null; rowIndex: number } | null = null;
   private rowPopulated = new Uint8Array(0);
 
   public width = 0;
@@ -158,6 +163,7 @@ export class SimgRowBuffer {
 
   public reset(): void {
     this.seenSeqs.clear();
+    this.newest = null;
     this.rowPopulated = new Uint8Array(0);
     this.width = 0;
     this.height = 0;
@@ -175,6 +181,18 @@ export class SimgRowBuffer {
   /** Clear duplicate-sequence tracking (e.g., on reconnect) while keeping rendered pixels. */
   public resetSeenSeqs(): void {
     this.seenSeqs.clear();
+    if (this.newest) this.newest.seq = null;
+  }
+
+  /**
+   * Whether `tile` belongs to another image than the one held: that one was final, or a newer
+   * tile goes back up. An image is sent from top to bottom, so late tiles have older numbers.
+   */
+  public startsNewImage(tile: Pick<SIMG, "seq" | "rowIndex">): boolean {
+    if (!this.newest) return false;
+    const { seq, rowIndex } = this.newest;
+    const isNewer = seq === null || tile.seq > seq;
+    return isNewer && (this.isFinal || tile.rowIndex < rowIndex);
   }
 
   public hasRow(rowIndex: number): boolean {
@@ -238,6 +256,10 @@ export class SimgRowBuffer {
 
     // 3. Enforce format consistency across tiles (or reset when configured).
     let didReset = false;
+    if (this.startsNewImage(tile)) {
+      this.reset();
+      didReset = true;
+    }
     if (this.width !== 0) {
       if (tile.width !== this.width) {
         if (!this.resetOnFormatChange) {
@@ -279,6 +301,8 @@ export class SimgRowBuffer {
     const neededHeight = tile.rowIndex + tile.rowCount;
     if (neededHeight > this.height) {
       const nextRgba = new Uint8ClampedArray(this.width * neededHeight * 4);
+      // Rows that never arrive are black, not transparent.
+      new Uint32Array(nextRgba.buffer).fill(OPAQUE_BLACK);
       if (this.rgba.length > 0) {
         nextRgba.set(this.rgba, 0);
       }
@@ -313,6 +337,9 @@ export class SimgRowBuffer {
     }
 
     this.recordSeq(tile.seq);
+    if (!this.newest || this.newest.seq === null || tile.seq > this.newest.seq) {
+      this.newest = { seq: tile.seq, rowIndex: tile.rowIndex };
+    }
     this.tileCount += 1;
     this.lastSeq = tile.seq;
     this.lastTimestampMs = tile.timestampMs;

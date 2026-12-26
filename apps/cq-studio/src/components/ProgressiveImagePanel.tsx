@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { SIMG } from "../bridge/types";
 import { SimgRowBuffer, type SimgBufferStats } from "../lib/simgBuffer";
 import {
@@ -13,7 +13,8 @@ import {
 } from "../lib/simgHistory";
 
 export interface ProgressiveImagePanelProps {
-  tile: SIMG | null;
+  /** Receives the function to call with every tile: state would skip tiles arriving together. */
+  tileSink: RefObject<((tile: SIMG) => void) | null>;
   connected: boolean;
   onHistoryChange?: (stats: { count: number; bytes: number }) => void;
 }
@@ -38,7 +39,7 @@ function inferDecoderLabel(channels: number): string {
  * a bounded in-memory capture history strip for previewing and exporting passes.
  */
 export default function ProgressiveImagePanel({
-  tile,
+  tileSink,
   connected,
   onHistoryChange,
 }: ProgressiveImagePanelProps) {
@@ -81,6 +82,8 @@ export default function ProgressiveImagePanel({
           decoder: inferDecoderLabel(snapshot.channels),
           isFinal: snapshot.isFinal,
           dataUrl,
+          // Only the PNG is kept, not the pixels.
+          rgbaByteLength: 0,
         },
         {
           maxItems: DEFAULT_SIMG_HISTORY_MAX_ITEMS,
@@ -112,9 +115,12 @@ export default function ProgressiveImagePanel({
     }
   }, [connected]);
 
-  useEffect(() => {
-    if (!tile) return;
+  const drawTile = useCallback((tile: SIMG) => {
     const buffer = bufferRef.current;
+    const previous = buffer.snapshot();
+    if (previous && !previous.isFinal && buffer.startsNewImage(tile)) {
+      captureCurrentToHistory(previous, "partial");
+    }
     const result = buffer.push(tile);
     if (!result.accepted) return;
 
@@ -145,7 +151,14 @@ export default function ProgressiveImagePanel({
     if (nextStats && tile.isFinalTile) {
       captureCurrentToHistory(nextStats, "final");
     }
-  }, [tile, captureCurrentToHistory]);
+  }, [captureCurrentToHistory]);
+
+  useEffect(() => {
+    tileSink.current = drawTile;
+    return () => {
+      tileSink.current = null;
+    };
+  }, [tileSink, drawTile]);
 
   const handleSaveSnapshot = () => {
     if (!stats) return;

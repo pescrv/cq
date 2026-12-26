@@ -12,6 +12,11 @@ A recorded pass, decoded by someone else's software. No CQ code was involved in 
 - `n2-4_72k_satdump.cadu`: the frames SatDump 1.2.2 decoded from that part of the recording, from
   `data/samples/2026-11-21T195100Z_satdump.cadu` in the same repository. Derandomized; parity
   included.
+- `n2-4_lines.cadu`: 26 consecutive frames of Meteor-M N2-4 (72k mode), enough for two complete
+  lines of the picture, from the pass of 2026-12-26, 13:50 UTC. Received by the CQ project on
+  137.9 MHz and decoded by SatDump; the format is that of the file above.
+- `n2-4_lines_satdump.grey`: those two lines as SatDump drew them, cut from its `MSU-MR-1.png`,
+  `-2.png` and `-4.png`: for each of the three channels, 16 rows of 1568 pixels, one byte each.
 
 ## What is verified
 
@@ -20,7 +25,10 @@ A recorded pass, decoded by someone else's software. No CQ code was involved in 
 | 72k mode, strong signal | This recording. The full 2.4 s give the same 20 frames as SatDump |
 | 72k mode, weak signal, carrier and clock errors | Synthetic only: CQ's own modulator here, [lrpt-encoder](https://github.com/ktauchathuranga/lrpt-encoder) by hand |
 | 80k mode (interleaved) | Synthetic only. The same signal format was accepted by [meteor_decode](https://github.com/dbdexter-dev/meteor_decode) by hand |
-| A complete pass, rise to set | **Not verified** |
+| Picture | The two lines above in the tests: every pixel within 1 of SatDump |
+| Pictures of a complete pass | By hand, from the frames SatDump decoded: 9855 of 9855 image packets drawn, every pixel received by both within 1 |
+| 120 s of a pass, from IQ to picture | By hand: 99.93%, 99.95% and 99.97% of the pixels of channels 1, 2 and 4 received by both are within 2 of SatDump; the others are in five packets that SatDump cut short when it lost a frame |
+| A complete pass from IQ, rise to set | **Not verified** |
 
 ## Licence of the recording
 

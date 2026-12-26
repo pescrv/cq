@@ -142,7 +142,7 @@ export default function App() {
   const [engineState, setEngineState] = useState<BridgeRemoteState | null>(null);
   const [lastSfft, setLastSfft] = useState<SFFT | null>(null);
   const [lastSmtr, setLastSmtr] = useState<SMTR | null>(null);
-  const [lastSimg, setLastSimg] = useState<SIMG | null>(null);
+  const simgSinkRef = useRef<((tile: SIMG) => void) | null>(null);
   const [decoderEvents, setDecoderEvents] = useState<DecoderEventRow[]>([]);
   const [simgHistoryStats, setSimgHistoryStats] = useState<SimgHistoryDiagnostics>({
     count: 0,
@@ -304,7 +304,7 @@ export default function App() {
               audio.pushFrame(frame);
               break;
             case "SIMG":
-              setLastSimg(frame);
+              simgSinkRef.current?.(frame);
               break;
             case "SCON": {
               const row: DecoderEventRow = {
@@ -985,7 +985,7 @@ export default function App() {
           {/* Stays mounted while hidden so received tiles and capture history survive. */}
           <div className="imagery-slot" hidden={!visuals.meteor}>
             <ProgressiveImagePanel
-              tile={lastSimg}
+              tileSink={simgSinkRef}
               connected={isConnected}
               onHistoryChange={handleSimgHistoryChange}
             />

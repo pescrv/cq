@@ -300,5 +300,6 @@ fn lrpt_frames_decode_from_ideal_iq() {
         .map(|p| Complex32::new(p[0], p[1]))
         .collect();
     let events = decode("meteor-lrpt", &iq, 288_000, 0.0, 0.0);
-    assert!(events.len() >= 3, "{} frames", events.len());
+    let frames: u64 = events.iter().filter_map(|e| e["frames"].as_u64()).sum();
+    assert!(frames >= 3, "{frames} frames");
 }
