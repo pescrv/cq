@@ -1,0 +1,23 @@
+# Example for /etc/cq/sentinel.toml, read by `cq-sentinel watch --config`.
+# Options given on the command line override this file. Unknown keys are rejected.
+
+# Required. rtl_tcp://host:port, pluto://host:port, spyserver://host:port, sigmf://path,
+# or sim (synthetic test data, every record is marked "simulated").
+device = "rtl_tcp://127.0.0.1:1234"
+
+# Signal frequency. Without it each decoder uses its standard frequency for the region.
+frequency_hz = 144_800_000
+
+sample_rate_hz = 2_048_000
+
+# See `cq-sentinel decode --list`. All must fit in the same captured bandwidth.
+decoders = ["aprs"]
+
+# itu-r1-es, itu-r2-us or itu-r3-jp.
+region = "itu-r1-es"
+
+# Append every record as a JSON line. The systemd unit makes /var/log/cq writable.
+event_log = "/var/log/cq/watch.jsonl"
+
+# Seconds of received signal between status records.
+status_interval_secs = 60
