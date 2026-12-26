@@ -12,6 +12,7 @@ use std::os::raw::{c_char, c_double, c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use cq_dsp::IqBlock;
 use cq_protocol::{DeviceInfo, DeviceRole};
@@ -23,6 +24,7 @@ const MAX_CALLBACK_SAMPLES: usize = 2 * 1024 * 1024;
 const MAX_READ_BLOCK_SAMPLES: usize = 16 * 1024 * 1024;
 const DEFAULT_HACKRF_RATE_HZ: u32 = 8_000_000;
 const DEFAULT_HACKRF_FREQ_HZ: u64 = 145_775_000;
+const MAX_READ_WAIT: Duration = Duration::from_secs(5);
 
 #[repr(C)]
 struct HackrfDev {
@@ -299,6 +301,12 @@ impl SdrBackend for HackRfDevice {
     }
 
     fn tune(&mut self, center_freq_hz: u64) -> Result<(), HwError> {
+        if center_freq_hz == 0 || center_freq_hz > self.info.max_freq_hz {
+            return Err(HwError::DeviceError(format!(
+                "HackRF frequency {center_freq_hz} Hz out of range (1..={} Hz)",
+                self.info.max_freq_hz
+            )));
+        }
         let rc = unsafe { hackrf_set_freq(self.dev, center_freq_hz) };
         check_rc("hackrf_set_freq", rc)?;
         self.center_freq_hz = center_freq_hz;
@@ -306,7 +314,7 @@ impl SdrBackend for HackRfDevice {
     }
 
     fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), HwError> {
-        if sample_rate_hz == 0 {
+        if sample_rate_hz == 0 || sample_rate_hz > self.info.max_sample_rate_hz {
             return Err(HwError::InvalidSampleRate(sample_rate_hz));
         }
         let rc = unsafe { hackrf_set_sample_rate(self.dev, f64::from(sample_rate_hz)) };
@@ -336,15 +344,36 @@ impl SdrBackend for HackRfDevice {
                 "HackRF read_block size {num_samples} exceeds limit {MAX_READ_BLOCK_SAMPLES}"
             )));
         }
+        if num_samples == 0 {
+            let timestamp_ns = ((u128::from(self.sample_cursor) * 1_000_000_000u128)
+                / u128::from(self.sample_rate_hz.max(1))) as u64;
+            let seq = self.sequence;
+            self.sequence = self.sequence.saturating_add(1);
+            return Ok(IqBlock::new(
+                Vec::new(),
+                self.center_freq_hz,
+                self.sample_rate_hz,
+                timestamp_ns,
+                seq,
+                false,
+            ));
+        }
         self.ensure_streaming()?;
         let mut samples = Vec::with_capacity(num_samples);
+        let deadline = Instant::now() + MAX_READ_WAIT;
         while samples.len() < num_samples {
-            if let Ok(mut guard) = self.rx_queue.samples.lock() {
-                let take = (num_samples - samples.len()).min(guard.len());
-                samples.extend(guard.drain(..take));
-            }
+            let mut guard =
+                self.rx_queue.samples.lock().map_err(|_| {
+                    HwError::DeviceError("HackRF RX queue mutex poisoned".to_string())
+                })?;
+            let take = (num_samples - samples.len()).min(guard.len());
+            samples.extend(guard.drain(..take));
+            drop(guard);
             if samples.len() < num_samples {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                if Instant::now() >= deadline {
+                    return Err(HwError::Io("HackRF RX read timed out".to_string()));
+                }
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
         let discontinuity = self.rx_queue.overflowed.swap(false, Ordering::Relaxed);
@@ -352,7 +381,7 @@ impl SdrBackend for HackRfDevice {
             / u128::from(self.sample_rate_hz.max(1))) as u64;
         self.sample_cursor = self.sample_cursor.saturating_add(samples.len() as u64);
         let seq = self.sequence;
-        self.sequence += 1;
+        self.sequence = self.sequence.saturating_add(1);
 
         Ok(IqBlock::new(
             samples,

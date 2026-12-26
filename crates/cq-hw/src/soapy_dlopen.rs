@@ -456,6 +456,11 @@ impl SdrBackend for SoapyDevice {
     }
 
     fn tune(&mut self, center_freq_hz: u64) -> Result<(), HwError> {
+        if center_freq_hz == 0 {
+            return Err(HwError::DeviceError(
+                "SoapySDR frequency must be greater than 0 Hz".to_string(),
+            ));
+        }
         // SAFETY: `self.dev` is valid.
         let rc = unsafe {
             (self.lib.api.set_frequency)(
@@ -536,6 +541,20 @@ impl SdrBackend for SoapyDevice {
                 "SoapySDR read_block size {num_samples} exceeds limit {MAX_SOAPY_BLOCK_SAMPLES}"
             )));
         }
+        if num_samples == 0 {
+            let timestamp_ns = ((u128::from(self.sample_cursor) * 1_000_000_000u128)
+                / u128::from(self.sample_rate_hz.max(1))) as u64;
+            let seq = self.sequence;
+            self.sequence = self.sequence.saturating_add(1);
+            return Ok(IqBlock::new(
+                Vec::new(),
+                self.center_freq_hz,
+                self.sample_rate_hz,
+                timestamp_ns,
+                seq,
+                false,
+            ));
+        }
         let mut samples = vec![Complex32::new(0.0, 0.0); num_samples];
         let buff_ptr = samples.as_mut_ptr().cast::<c_void>();
         let mut flags: c_int = 0;
@@ -564,7 +583,7 @@ impl SdrBackend for SoapyDevice {
             / u128::from(self.sample_rate_hz.max(1))) as u64;
         self.sample_cursor = self.sample_cursor.saturating_add(samples.len() as u64);
         let seq = self.sequence;
-        self.sequence += 1;
+        self.sequence = self.sequence.saturating_add(1);
 
         Ok(IqBlock::new(
             samples,
