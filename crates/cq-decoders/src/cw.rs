@@ -263,9 +263,9 @@ impl CwDecoder {
             let len = samples.len();
             while self.resample_phase < len.saturating_sub(1) as f64 {
                 let i0 = self.resample_phase as usize;
-                let frac = (self.resample_phase - i0 as f64) as f32;
-                let s = samples[i0] + frac * (samples[i0 + 1] - samples[i0]);
-                self.push_sample_12k(if s.is_finite() { s } else { 0.0 }, &mut out);
+                let frac = self.resample_phase - i0 as f64;
+                let s = (1.0 - frac) * f64::from(samples[i0]) + frac * f64::from(samples[i0 + 1]);
+                self.push_sample_12k(if s.is_finite() { s as f32 } else { 0.0 }, &mut out);
                 self.resample_phase += step;
             }
             self.resample_phase -= len as f64;
@@ -316,13 +316,20 @@ impl CwDecoder {
         let mut sorted = [0.0f32; MAX_BIN - MIN_BIN + 1];
         for b in MIN_BIN..=MAX_BIN {
             let m = self.fft_buf[b].mag();
+            let m = if m.is_finite() { m } else { 0.0 };
             mag[b] = m;
             sorted[b - MIN_BIN] = m;
         }
         let mid = sorted.len() / 2;
         sorted.select_nth_unstable_by(mid, f32::total_cmp);
         let med_floor = sorted[mid].max(1e-5);
-        self.noise_floor_smooth = self.noise_floor_smooth * 0.92 + med_floor * 0.08;
+        if !med_floor.is_finite() {
+            return;
+        }
+        let next_floor = self.noise_floor_smooth * 0.92 + med_floor * 0.08;
+        if next_floor.is_finite() {
+            self.noise_floor_smooth = next_floor;
+        }
 
         self.assign_peaks(&mag);
 

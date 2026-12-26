@@ -192,7 +192,12 @@ impl Default for OqpskDemodConfig {
 
 /// Generates unit-energy Root-Raised-Cosine (RRC) filter taps.
 pub fn rrc_taps(sps: f64, alpha: f64, span_symbols: usize) -> Vec<f32> {
-    if !sps.is_finite() || sps <= 0.0 || !alpha.is_finite() || span_symbols == 0 {
+    if !sps.is_finite()
+        || sps <= 0.0
+        || !alpha.is_finite()
+        || !(0.0..=1.0).contains(&alpha)
+        || span_symbols == 0
+    {
         return vec![1.0];
     }
     let half_f = (sps * span_symbols as f64 * 0.5).round();
@@ -397,16 +402,23 @@ impl OqpskDemodulator {
                 self.delay_i[self.delay_pos] = 0.0;
                 self.delay_q[self.delay_pos] = 0.0;
             }
-            let mut acc_i = 0.0f32;
-            let mut acc_q = 0.0f32;
+            let mut acc_i = 0.0f64;
+            let mut acc_q = 0.0f64;
             let mut idx = self.delay_pos;
             for &h in &self.taps {
-                acc_i += self.delay_i[idx] * h;
-                acc_q += self.delay_q[idx] * h;
+                let hf = f64::from(h);
+                acc_i += f64::from(self.delay_i[idx]) * hf;
+                acc_q += f64::from(self.delay_q[idx]) * hf;
                 idx = if idx == 0 { n_taps - 1 } else { idx - 1 };
             }
             self.delay_pos = (self.delay_pos + 1) % n_taps;
-            self.filtered_buf.push((acc_i, acc_q));
+            let out_i = acc_i as f32;
+            let out_q = acc_q as f32;
+            if out_i.is_finite() && out_q.is_finite() {
+                self.filtered_buf.push((out_i, out_q));
+            } else {
+                self.filtered_buf.push((0.0, 0.0));
+            }
         }
     }
 
@@ -1386,6 +1398,9 @@ impl MsuMrDemux {
             // Continuation only, no new packet starts here
             if !self.partial.is_empty() {
                 self.partial.extend_from_slice(&frame.mpdu_data);
+                if self.partial.len() > 6 + 65_536 {
+                    self.partial.clear();
+                }
             }
         } else if fhp < MPDU_DATA_LEN {
             if !self.partial.is_empty() {
