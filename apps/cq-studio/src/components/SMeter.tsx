@@ -70,7 +70,15 @@ export default function SMeter({
         </span>
       </div>
 
-      <div className="smeter-track" role="meter" aria-valuemin={S_METER_MIN_DBFS} aria-valuemax={S_METER_MAX_DBFS} aria-valuenow={ariaValueNow}>
+      <div
+        className="smeter-track"
+        role="meter"
+        aria-label="RF signal strength in dBFS"
+        aria-valuemin={S_METER_MIN_DBFS}
+        aria-valuemax={S_METER_MAX_DBFS}
+        aria-valuenow={ariaValueNow}
+        aria-valuetext={smtr ? `${formatDbfs(smtr.rmsDbfs)} (${dbToSUnit(smtr.rmsDbfs)})` : "awaiting SMTR"}
+      >
         <div
           className={`smeter-fill${isClipping ? " smeter-fill-clip" : isOverSquelch ? " smeter-fill-hot" : ""}`}
           style={{ width: `${rmsPct}%` }}

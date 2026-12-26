@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, KeyboardEvent } from "react";
 import type { BridgeRemoteState, DemodMode } from "../bridge/types";
 
 export interface VfoControlsProps {
@@ -99,10 +99,30 @@ export default function VfoControls({
     onTune(Math.round(freqHz));
   };
 
+  const handleFreqKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (!connected || centerFreq === undefined) return;
+    if (e.key === "ArrowUp" || e.key === "ArrowRight") {
+      e.preventDefault();
+      handleStep(e.shiftKey ? stepHz * 10 : stepHz);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      handleStep(e.shiftKey ? -stepHz * 10 : -stepHz);
+    }
+  };
+
   return (
     <div className="vfo-controls">
       <div className="vfo-readout-row">
-        <div className="vfo-readout mono">
+        <div
+          className="vfo-readout mono"
+          tabIndex={connected && centerFreq !== undefined ? 0 : -1}
+          role="spinbutton"
+          aria-label="Center frequency in MHz. Use arrow keys to step, Shift for 10x."
+          aria-valuenow={centerFreq !== undefined && Number.isFinite(centerFreq) ? centerFreq : undefined}
+          aria-valuetext={`${formatFreqMhz(centerFreq)} MHz`}
+          aria-disabled={!connected || centerFreq === undefined}
+          onKeyDown={handleFreqKeyDown}
+        >
           {formatFreqMhz(centerFreq)} <span className="vfo-unit">MHz</span>
         </div>
         <div className="vfo-step-btns">
@@ -112,6 +132,7 @@ export default function VfoControls({
             disabled={!connected || centerFreq === undefined}
             onClick={() => handleStep(-stepHz)}
             title={`Step -${stepHz} Hz`}
+            aria-label={`Decrease frequency by ${stepHz} Hz`}
           >
             −
           </button>
@@ -133,6 +154,7 @@ export default function VfoControls({
             disabled={!connected || centerFreq === undefined}
             onClick={() => handleStep(stepHz)}
             title={`Step +${stepHz} Hz`}
+            aria-label={`Increase frequency by ${stepHz} Hz`}
           >
             +
           </button>
@@ -145,6 +167,11 @@ export default function VfoControls({
           type="text"
           value={freqInput}
           onChange={(e) => setFreqInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+              handleFreqKeyDown(e);
+            }
+          }}
           placeholder="145.775000 (MHz or Hz)"
           aria-label="Direct frequency entry"
           spellCheck={false}
@@ -162,6 +189,7 @@ export default function VfoControls({
             type="button"
             className={`mode-btn${activeMode === mode ? " mode-btn-active" : ""}`}
             disabled={!connected}
+            aria-pressed={activeMode === mode}
             onClick={() => onSetMode(mode)}
           >
             {mode}
@@ -237,6 +265,7 @@ export default function VfoControls({
               type="button"
               className="btn btn-xs"
               disabled={!audioEnabled}
+              aria-pressed={audioMuted}
               onClick={() => onToggleMute(!audioMuted)}
             >
               {audioMuted ? "Unmute" : "Mute"}
