@@ -50,7 +50,14 @@ impl SfftFrame {
                 tag: "SFFT",
                 field: "bin_count",
             })?;
-        let mut out = Vec::with_capacity(SFFT_HEADER_LEN + payload_bytes);
+        let total_len =
+            SFFT_HEADER_LEN
+                .checked_add(payload_bytes)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SFFT",
+                    field: "bin_count",
+                })?;
+        let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(b"SFFT");
         out.extend_from_slice(&bin_count.to_le_bytes());
         out.extend_from_slice(&self.center_freq_hz.to_le_bytes());
@@ -61,6 +68,67 @@ impl SfftFrame {
             out.extend_from_slice(&bin.to_le_bytes());
         }
         Ok(out)
+    }
+
+    /// Validate that metadata and all FFT bins are finite and physically sane.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if self.bins.is_empty() {
+            return Err(ProtocolError::EmptyPayload("SFFT"));
+        }
+        if !self.center_freq_hz.is_finite() || self.center_freq_hz < 0.0 {
+            return Err(ProtocolError::InvalidField {
+                tag: "SFFT",
+                field: "center_freq_hz",
+            });
+        }
+        if !self.sample_rate_hz.is_finite() || self.sample_rate_hz <= 0.0 {
+            return Err(ProtocolError::InvalidField {
+                tag: "SFFT",
+                field: "sample_rate_hz",
+            });
+        }
+        if !self.min_db.is_finite() {
+            return Err(ProtocolError::InvalidField {
+                tag: "SFFT",
+                field: "min_db",
+            });
+        }
+        if !self.max_db.is_finite() || self.max_db < self.min_db {
+            return Err(ProtocolError::InvalidField {
+                tag: "SFFT",
+                field: "max_db",
+            });
+        }
+        if self.bins.iter().any(|b| !b.is_finite()) {
+            return Err(ProtocolError::InvalidField {
+                tag: "SFFT",
+                field: "bins",
+            });
+        }
+        Ok(())
+    }
+
+    /// Decode an `SFFT` frame strictly: rejects trailing bytes and validates finite fields.
+    pub fn decode_strict(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let frame = Self::decode(bytes)?;
+        let expected_payload =
+            frame
+                .bins
+                .len()
+                .checked_mul(4)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SFFT",
+                    field: "bin_count",
+                })?;
+        let actual_payload = bytes.len() - SFFT_HEADER_LEN;
+        if actual_payload != expected_payload {
+            return Err(ProtocolError::LengthMismatch {
+                declared: expected_payload,
+                actual: actual_payload,
+            });
+        }
+        frame.validate()?;
+        Ok(frame)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
@@ -119,6 +187,9 @@ pub struct SaudFrame {
 
 impl SaudFrame {
     pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        if self.channels == 0 || self.frames == 0 {
+            return Err(ProtocolError::EmptyPayload("SAUD"));
+        }
         let expected_samples = (self.frames as usize)
             .checked_mul(self.channels as usize)
             .ok_or(ProtocolError::InvalidField {
@@ -132,7 +203,7 @@ impl SaudFrame {
                     tag: "SAUD",
                     field: "sample_count",
                 })?;
-        if expected_samples == 0 || self.pcm.len() != expected_samples {
+        if self.pcm.len() != expected_samples {
             let actual_bytes =
                 self.pcm
                     .len()
@@ -146,7 +217,14 @@ impl SaudFrame {
                 actual: actual_bytes,
             });
         }
-        let mut out = Vec::with_capacity(SAUD_HEADER_LEN + declared_bytes);
+        let total_len =
+            SAUD_HEADER_LEN
+                .checked_add(declared_bytes)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SAUD",
+                    field: "sample_count",
+                })?;
+        let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(b"SAUD");
         out.extend_from_slice(&self.sample_rate_hz.to_le_bytes());
         out.extend_from_slice(&self.channels.to_le_bytes());
@@ -156,6 +234,43 @@ impl SaudFrame {
             out.extend_from_slice(&sample.to_le_bytes());
         }
         Ok(out)
+    }
+
+    /// Validate that sample rate and dimensions are non-zero and match `pcm.len()`.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if self.channels == 0 || self.frames == 0 {
+            return Err(ProtocolError::EmptyPayload("SAUD"));
+        }
+        if self.sample_rate_hz == 0 {
+            return Err(ProtocolError::InvalidField {
+                tag: "SAUD",
+                field: "sample_rate_hz",
+            });
+        }
+        let expected_samples = (self.frames as usize)
+            .checked_mul(self.channels as usize)
+            .ok_or(ProtocolError::InvalidField {
+                tag: "SAUD",
+                field: "sample_count",
+            })?;
+        if self.pcm.len() != expected_samples {
+            let declared = expected_samples
+                .checked_mul(2)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SAUD",
+                    field: "sample_count",
+                })?;
+            let actual = self
+                .pcm
+                .len()
+                .checked_mul(2)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SAUD",
+                    field: "sample_count",
+                })?;
+            return Err(ProtocolError::LengthMismatch { declared, actual });
+        }
+        Ok(())
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
@@ -170,10 +285,15 @@ impl SaudFrame {
         let channels = u16::from_le_bytes(slice2(bytes, 8));
         let frames = u16::from_le_bytes(slice2(bytes, 10));
         let seq = u32::from_le_bytes(slice4(bytes, 12));
-        let sample_count = (frames as usize) * (channels as usize);
-        if sample_count == 0 {
+        if channels == 0 || frames == 0 {
             return Err(ProtocolError::EmptyPayload("SAUD"));
         }
+        let sample_count = (frames as usize).checked_mul(channels as usize).ok_or(
+            ProtocolError::InvalidField {
+                tag: "SAUD",
+                field: "sample_count",
+            },
+        )?;
         let payload_len = sample_count
             .checked_mul(2)
             .ok_or(ProtocolError::InvalidField {
@@ -200,6 +320,29 @@ impl SaudFrame {
             pcm,
         })
     }
+
+    /// Decode an `SAUD` frame strictly: rejects trailing bytes and zero `sample_rate_hz`.
+    pub fn decode_strict(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let frame = Self::decode(bytes)?;
+        let expected_payload =
+            frame
+                .pcm
+                .len()
+                .checked_mul(2)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SAUD",
+                    field: "sample_count",
+                })?;
+        let actual_payload = bytes.len() - SAUD_HEADER_LEN;
+        if actual_payload != expected_payload {
+            return Err(ProtocolError::LengthMismatch {
+                declared: expected_payload,
+                actual: actual_payload,
+            });
+        }
+        frame.validate()?;
+        Ok(frame)
+    }
 }
 
 /// Signal meter / peak / clipping / VFO SNR telemetry (`SMTR`).
@@ -222,6 +365,35 @@ impl SmtrFrame {
         out
     }
 
+    /// Validate that all meter telemetry floats are finite.
+    pub fn validate(self) -> Result<(), ProtocolError> {
+        if !self.peak_mag.is_finite() {
+            return Err(ProtocolError::InvalidField {
+                tag: "SMTR",
+                field: "peak_mag",
+            });
+        }
+        if !self.rms_dbfs.is_finite() {
+            return Err(ProtocolError::InvalidField {
+                tag: "SMTR",
+                field: "rms_dbfs",
+            });
+        }
+        if !self.clip_ratio.is_finite() {
+            return Err(ProtocolError::InvalidField {
+                tag: "SMTR",
+                field: "clip_ratio",
+            });
+        }
+        if !self.vfo_snr_db.is_finite() {
+            return Err(ProtocolError::InvalidField {
+                tag: "SMTR",
+                field: "vfo_snr_db",
+            });
+        }
+        Ok(())
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
         if bytes.len() < SMTR_PACKET_LEN {
             return Err(ProtocolError::TooShort {
@@ -236,6 +408,19 @@ impl SmtrFrame {
             clip_ratio: f32::from_le_bytes(slice4(bytes, 12)),
             vfo_snr_db: f32::from_le_bytes(slice4(bytes, 16)),
         })
+    }
+
+    /// Decode an `SMTR` frame strictly: requires exact packet length and finite floats.
+    pub fn decode_strict(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let frame = Self::decode(bytes)?;
+        if bytes.len() != SMTR_PACKET_LEN {
+            return Err(ProtocolError::LengthMismatch {
+                declared: SMTR_PACKET_LEN - 4,
+                actual: bytes.len() - 4,
+            });
+        }
+        frame.validate()?;
+        Ok(frame)
     }
 }
 
@@ -271,7 +456,14 @@ impl SconFrame {
                 tag: "SCON",
                 field: "count",
             })?;
-        let mut out = Vec::with_capacity(SCON_HEADER_LEN + payload_len);
+        let total_len =
+            SCON_HEADER_LEN
+                .checked_add(payload_len)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SCON",
+                    field: "count",
+                })?;
+        let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(b"SCON");
         out.extend_from_slice(&count.to_le_bytes());
         out.extend_from_slice(&self.snr_db.to_le_bytes());
@@ -281,6 +473,53 @@ impl SconFrame {
             out.extend_from_slice(&pt.q.to_le_bytes());
         }
         Ok(out)
+    }
+
+    /// Validate that `snr_db` and all constellation I/Q points are finite.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if self.points.is_empty() {
+            return Err(ProtocolError::EmptyPayload("SCON"));
+        }
+        if !self.snr_db.is_finite() {
+            return Err(ProtocolError::InvalidField {
+                tag: "SCON",
+                field: "snr_db",
+            });
+        }
+        if self
+            .points
+            .iter()
+            .any(|pt| !pt.i.is_finite() || !pt.q.is_finite())
+        {
+            return Err(ProtocolError::InvalidField {
+                tag: "SCON",
+                field: "points",
+            });
+        }
+        Ok(())
+    }
+
+    /// Decode an `SCON` frame strictly: rejects trailing bytes and validates finite fields.
+    pub fn decode_strict(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let frame = Self::decode(bytes)?;
+        let expected_payload =
+            frame
+                .points
+                .len()
+                .checked_mul(8)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SCON",
+                    field: "count",
+                })?;
+        let actual_payload = bytes.len() - SCON_HEADER_LEN;
+        if actual_payload != expected_payload {
+            return Err(ProtocolError::LengthMismatch {
+                declared: expected_payload,
+                actual: actual_payload,
+            });
+        }
+        frame.validate()?;
+        Ok(frame)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
@@ -343,19 +582,29 @@ impl SimgFrame {
     pub const FLAG_FINAL_TILE: u16 = 0x0001;
 
     pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        if self.width == 0 || self.row_count == 0 || self.channels == 0 {
+            return Err(ProtocolError::EmptyPayload("SIMG"));
+        }
         let expected_len = self
             .expected_pixel_len()
             .ok_or(ProtocolError::InvalidField {
                 tag: "SIMG",
                 field: "dimensions",
             })?;
-        if expected_len == 0 || self.pixels.len() != expected_len {
+        if self.pixels.len() != expected_len {
             return Err(ProtocolError::LengthMismatch {
                 declared: expected_len,
                 actual: self.pixels.len(),
             });
         }
-        let mut out = Vec::with_capacity(SIMG_HEADER_LEN + expected_len);
+        let total_len =
+            SIMG_HEADER_LEN
+                .checked_add(expected_len)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SIMG",
+                    field: "dimensions",
+                })?;
+        let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(b"SIMG");
         out.extend_from_slice(&self.width.to_le_bytes());
         out.extend_from_slice(&self.row_index.to_le_bytes());
@@ -366,6 +615,26 @@ impl SimgFrame {
         out.extend_from_slice(&self.timestamp_ms.to_le_bytes());
         out.extend_from_slice(&self.pixels);
         Ok(out)
+    }
+
+    /// Validate that tile dimensions are non-zero, do not overflow, and match `pixels.len()`.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if self.width == 0 || self.row_count == 0 || self.channels == 0 {
+            return Err(ProtocolError::EmptyPayload("SIMG"));
+        }
+        let expected_len = self
+            .expected_pixel_len()
+            .ok_or(ProtocolError::InvalidField {
+                tag: "SIMG",
+                field: "dimensions",
+            })?;
+        if self.pixels.len() != expected_len {
+            return Err(ProtocolError::LengthMismatch {
+                declared: expected_len,
+                actual: self.pixels.len(),
+            });
+        }
+        Ok(())
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
@@ -383,6 +652,9 @@ impl SimgFrame {
         let flags = u16::from_le_bytes(slice2(bytes, 18));
         let seq = u32::from_le_bytes(slice4(bytes, 20));
         let timestamp_ms = u64::from_le_bytes(slice8(bytes, 24));
+        if width == 0 || row_count == 0 || channels == 0 {
+            return Err(ProtocolError::EmptyPayload("SIMG"));
+        }
         let expected_len = (width as usize)
             .checked_mul(row_count as usize)
             .and_then(|px| px.checked_mul(channels as usize))
@@ -390,9 +662,6 @@ impl SimgFrame {
                 tag: "SIMG",
                 field: "dimensions",
             })?;
-        if expected_len == 0 {
-            return Err(ProtocolError::EmptyPayload("SIMG"));
-        }
         let actual_payload = bytes.len() - SIMG_HEADER_LEN;
         if actual_payload != expected_len {
             return Err(ProtocolError::LengthMismatch {
@@ -410,6 +679,11 @@ impl SimgFrame {
             timestamp_ms,
             pixels: bytes[SIMG_HEADER_LEN..].to_vec(),
         })
+    }
+
+    /// Decode an `SIMG` frame strictly (same rules as [`Self::decode`]).
+    pub fn decode_strict(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        Self::decode(bytes)
     }
 
     fn expected_pixel_len(&self) -> Option<usize> {
@@ -440,6 +714,17 @@ impl WireFrame {
         }
     }
 
+    /// Validate the contained frame against strict finiteness and dimension rules.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        match self {
+            Self::Fft(f) => f.validate(),
+            Self::Audio(a) => a.validate(),
+            Self::Meter(m) => m.validate(),
+            Self::Constellation(c) => c.validate(),
+            Self::SatelliteImage(i) => i.validate(),
+        }
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
         if bytes.len() < 4 {
             return Err(ProtocolError::TooShort {
@@ -454,6 +739,25 @@ impl WireFrame {
             b"SMTR" => Ok(Self::Meter(SmtrFrame::decode(bytes)?)),
             b"SCON" => Ok(Self::Constellation(SconFrame::decode(bytes)?)),
             b"SIMG" => Ok(Self::SatelliteImage(SimgFrame::decode(bytes)?)),
+            other => Err(ProtocolError::UnknownTag(*other)),
+        }
+    }
+
+    /// Decode any CQ binary frame strictly: rejects trailing bytes and validates contents.
+    pub fn decode_strict(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        if bytes.len() < 4 {
+            return Err(ProtocolError::TooShort {
+                expected: 4,
+                actual: bytes.len(),
+            });
+        }
+        let tag = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        match &tag {
+            b"SFFT" => Ok(Self::Fft(SfftFrame::decode_strict(bytes)?)),
+            b"SAUD" => Ok(Self::Audio(SaudFrame::decode_strict(bytes)?)),
+            b"SMTR" => Ok(Self::Meter(SmtrFrame::decode_strict(bytes)?)),
+            b"SCON" => Ok(Self::Constellation(SconFrame::decode_strict(bytes)?)),
+            b"SIMG" => Ok(Self::SatelliteImage(SimgFrame::decode_strict(bytes)?)),
             other => Err(ProtocolError::UnknownTag(*other)),
         }
     }
@@ -791,10 +1095,7 @@ mod tests {
         };
         assert_eq!(
             zero_frames.encode(),
-            Err(ProtocolError::LengthMismatch {
-                declared: 0,
-                actual: 0,
-            })
+            Err(ProtocolError::EmptyPayload("SAUD"))
         );
 
         let mismatched = SaudFrame {
@@ -1020,13 +1321,7 @@ mod tests {
                 timestamp_ms: 0,
                 pixels: Vec::new(),
             };
-            assert_eq!(
-                frame.encode(),
-                Err(ProtocolError::LengthMismatch {
-                    declared: 0,
-                    actual: 0,
-                })
-            );
+            assert_eq!(frame.encode(), Err(ProtocolError::EmptyPayload("SIMG")));
 
             let mut buf = vec![0u8; SIMG_HEADER_LEN];
             buf[0..4].copy_from_slice(b"SIMG");
@@ -1108,19 +1403,15 @@ mod tests {
             );
         }
 
-        // (u32::MAX, u32::MAX, 0): must not overflow or allocate.
+        // (u32::MAX, u32::MAX, 0): zero-dimension check runs before mul, so EmptyPayload on all platforms.
         let mut zero_ch_max_dims = vec![0u8; SIMG_HEADER_LEN];
         zero_ch_max_dims[0..4].copy_from_slice(b"SIMG");
         zero_ch_max_dims[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         zero_ch_max_dims[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(matches!(
+        assert_eq!(
             SimgFrame::decode(&zero_ch_max_dims),
-            Err(ProtocolError::EmptyPayload("SIMG")
-                | ProtocolError::InvalidField {
-                    tag: "SIMG",
-                    field: "dimensions",
-                })
-        ));
+            Err(ProtocolError::EmptyPayload("SIMG"))
+        );
 
         // Large non-overflowing dimension fails with LengthMismatch without allocation.
         let mut large_valid_dims = vec![0u8; SIMG_HEADER_LEN];
@@ -1203,5 +1494,265 @@ mod tests {
             bins: Vec::new(),
         });
         assert_eq!(empty_fft.encode(), Err(ProtocolError::EmptyPayload("SFFT")));
+    }
+
+    #[test]
+    fn sfft_decode_strict_rejects_non_finite_invalid_and_trailing_bytes() {
+        let valid_sfft = SfftFrame {
+            center_freq_hz: 145_500_000.0,
+            sample_rate_hz: 2_048_000.0,
+            min_db: -120.0,
+            max_db: -10.0,
+            bins: vec![-90.0, -80.0],
+        };
+        let mut sfft_bytes = valid_sfft.encode().expect("encode sfft");
+        assert_eq!(
+            SfftFrame::decode_strict(&sfft_bytes).expect("strict sfft"),
+            valid_sfft
+        );
+        assert_eq!(
+            WireFrame::decode_strict(&sfft_bytes).expect("strict wireframe sfft"),
+            WireFrame::Fft(valid_sfft.clone())
+        );
+        sfft_bytes.push(0x00);
+        assert_eq!(
+            SfftFrame::decode_strict(&sfft_bytes),
+            Err(ProtocolError::LengthMismatch {
+                declared: 8,
+                actual: 9,
+            })
+        );
+        let bad_sffts = [
+            (
+                SfftFrame {
+                    center_freq_hz: -1.0,
+                    ..valid_sfft.clone()
+                },
+                "center_freq_hz",
+            ),
+            (
+                SfftFrame {
+                    center_freq_hz: f64::NAN,
+                    ..valid_sfft.clone()
+                },
+                "center_freq_hz",
+            ),
+            (
+                SfftFrame {
+                    sample_rate_hz: 0.0,
+                    ..valid_sfft.clone()
+                },
+                "sample_rate_hz",
+            ),
+            (
+                SfftFrame {
+                    sample_rate_hz: f64::INFINITY,
+                    ..valid_sfft.clone()
+                },
+                "sample_rate_hz",
+            ),
+            (
+                SfftFrame {
+                    min_db: f32::NEG_INFINITY,
+                    ..valid_sfft.clone()
+                },
+                "min_db",
+            ),
+            (
+                SfftFrame {
+                    min_db: -10.0,
+                    max_db: -20.0,
+                    ..valid_sfft.clone()
+                },
+                "max_db",
+            ),
+            (
+                SfftFrame {
+                    bins: vec![-50.0, f32::NAN],
+                    ..valid_sfft
+                },
+                "bins",
+            ),
+        ];
+        for (frame, expected_field) in bad_sffts {
+            let wire = frame.encode().expect("encode raw");
+            assert_eq!(
+                SfftFrame::decode_strict(&wire),
+                Err(ProtocolError::InvalidField {
+                    tag: "SFFT",
+                    field: expected_field,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn saud_decode_strict_rejects_trailing_bytes_and_zero_sample_rate() {
+        let valid_saud = SaudFrame {
+            sample_rate_hz: 48_000,
+            channels: 1,
+            frames: 2,
+            seq: 1,
+            pcm: vec![1, -1],
+        };
+        let mut saud_bytes = valid_saud.encode().expect("encode saud");
+        assert_eq!(
+            SaudFrame::decode_strict(&saud_bytes).expect("strict saud"),
+            valid_saud
+        );
+        saud_bytes.push(0xAA);
+        assert_eq!(
+            SaudFrame::decode_strict(&saud_bytes),
+            Err(ProtocolError::LengthMismatch {
+                declared: 4,
+                actual: 5,
+            })
+        );
+        let zero_rate_saud = SaudFrame {
+            sample_rate_hz: 0,
+            ..valid_saud
+        };
+        assert_eq!(
+            SaudFrame::decode_strict(&zero_rate_saud.encode().expect("encode zero rate")),
+            Err(ProtocolError::InvalidField {
+                tag: "SAUD",
+                field: "sample_rate_hz",
+            })
+        );
+    }
+
+    #[test]
+    fn smtr_decode_strict_rejects_non_finite_and_trailing_bytes() {
+        let valid_smtr = SmtrFrame {
+            peak_mag: 0.5,
+            rms_dbfs: -20.0,
+            clip_ratio: 0.0,
+            vfo_snr_db: 12.0,
+        };
+        let mut smtr_bytes = valid_smtr.encode().to_vec();
+        assert_eq!(
+            SmtrFrame::decode_strict(&smtr_bytes).expect("strict smtr"),
+            valid_smtr
+        );
+        smtr_bytes.push(0x01);
+        assert_eq!(
+            SmtrFrame::decode_strict(&smtr_bytes),
+            Err(ProtocolError::LengthMismatch {
+                declared: 16,
+                actual: 17,
+            })
+        );
+        for (frame, field) in [
+            (
+                SmtrFrame {
+                    peak_mag: f32::NAN,
+                    ..valid_smtr
+                },
+                "peak_mag",
+            ),
+            (
+                SmtrFrame {
+                    rms_dbfs: f32::NEG_INFINITY,
+                    ..valid_smtr
+                },
+                "rms_dbfs",
+            ),
+            (
+                SmtrFrame {
+                    clip_ratio: f32::INFINITY,
+                    ..valid_smtr
+                },
+                "clip_ratio",
+            ),
+            (
+                SmtrFrame {
+                    vfo_snr_db: f32::NAN,
+                    ..valid_smtr
+                },
+                "vfo_snr_db",
+            ),
+        ] {
+            assert_eq!(
+                SmtrFrame::decode_strict(&frame.encode()),
+                Err(ProtocolError::InvalidField { tag: "SMTR", field })
+            );
+        }
+    }
+
+    #[test]
+    fn scon_and_simg_decode_strict_reject_non_finite_and_trailing_bytes() {
+        let valid_scon = SconFrame {
+            snr_db: 10.0,
+            flags: 0,
+            points: vec![IqPoint { i: 0.7, q: -0.7 }],
+        };
+        let mut scon_bytes = valid_scon.encode().expect("encode scon");
+        assert_eq!(
+            SconFrame::decode_strict(&scon_bytes).expect("strict scon"),
+            valid_scon
+        );
+        scon_bytes.push(0xFF);
+        assert_eq!(
+            SconFrame::decode_strict(&scon_bytes),
+            Err(ProtocolError::LengthMismatch {
+                declared: 8,
+                actual: 9,
+            })
+        );
+        let bad_snr = SconFrame {
+            snr_db: f32::INFINITY,
+            ..valid_scon.clone()
+        };
+        assert_eq!(
+            SconFrame::decode_strict(&bad_snr.encode().expect("encode bad snr")),
+            Err(ProtocolError::InvalidField {
+                tag: "SCON",
+                field: "snr_db",
+            })
+        );
+        let bad_pt = SconFrame {
+            points: vec![IqPoint {
+                i: 0.0,
+                q: f32::NAN,
+            }],
+            ..valid_scon
+        };
+        assert_eq!(
+            SconFrame::decode_strict(&bad_pt.encode().expect("encode bad pt")),
+            Err(ProtocolError::InvalidField {
+                tag: "SCON",
+                field: "points",
+            })
+        );
+
+        assert_eq!(
+            WireFrame::decode_strict(&[1, 2]),
+            Err(ProtocolError::TooShort {
+                expected: 4,
+                actual: 2,
+            })
+        );
+        assert_eq!(
+            WireFrame::decode_strict(b"BAD!"),
+            Err(ProtocolError::UnknownTag(*b"BAD!"))
+        );
+
+        let bad_simg = WireFrame::SatelliteImage(SimgFrame {
+            width: 2,
+            row_index: 0,
+            row_count: 1,
+            channels: 1,
+            flags: 0,
+            seq: 0,
+            timestamp_ms: 0,
+            pixels: vec![0u8; 1],
+        });
+        assert_eq!(
+            bad_simg.validate(),
+            Err(ProtocolError::LengthMismatch {
+                declared: 2,
+                actual: 1,
+            })
+        );
     }
 }

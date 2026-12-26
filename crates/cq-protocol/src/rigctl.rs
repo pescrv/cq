@@ -63,6 +63,9 @@ pub enum RigctlCommand {
     Quit,
 }
 
+/// 2^64 is exact in IEEE-754 f64; anything rounding to >= 2^64 would saturate on `as u64`.
+const MAX_FREQ_F64_EXCLUSIVE: f64 = 18_446_744_073_709_551_616.0;
+
 /// Parse a single newline-trimmed `rigctl` TCP command line.
 #[allow(clippy::too_many_lines)]
 pub fn parse_rigctl_command(input: &str) -> Result<RigctlCommand, RigctlParseError> {
@@ -72,34 +75,39 @@ pub fn parse_rigctl_command(input: &str) -> Result<RigctlCommand, RigctlParseErr
     };
 
     match cmd {
-        "f" | "\\get_freq" => Ok(RigctlCommand::GetFreq),
+        "f" | "\\get_freq" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::GetFreq)
+        }
         "F" | "\\set_freq" => {
-            if parts.len() != 2 {
-                return Err(RigctlParseError::InvalidArgCount {
-                    command: cmd.to_string(),
-                });
-            }
-            let freq = parts[1]
+            require_arg_count(&parts, 2, cmd)?;
+            let raw = parts[1]
                 .parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite() && *v >= 0.0)
-                .map(|v| v.round() as u64)
                 .ok_or_else(|| RigctlParseError::InvalidNumber {
                     command: cmd.to_string(),
                     value: parts[1].to_string(),
                 })?;
-            Ok(RigctlCommand::SetFreq(freq))
-        }
-        "m" | "\\get_mode" => Ok(RigctlCommand::GetMode),
-        "M" | "\\set_mode" => {
-            if parts.len() >= 2 && parts[1] == "?" {
-                return Ok(RigctlCommand::QueryModes);
-            }
-            if parts.len() != 3 {
-                return Err(RigctlParseError::InvalidArgCount {
+            let rounded = raw.round();
+            if !rounded.is_finite() || rounded < 0.0 || rounded >= MAX_FREQ_F64_EXCLUSIVE {
+                return Err(RigctlParseError::InvalidNumber {
                     command: cmd.to_string(),
+                    value: parts[1].to_string(),
                 });
             }
+            Ok(RigctlCommand::SetFreq(rounded as u64))
+        }
+        "m" | "\\get_mode" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::GetMode)
+        }
+        "M" | "\\set_mode" => {
+            if parts.len() >= 2 && parts[1] == "?" {
+                require_arg_count(&parts, 2, cmd)?;
+                return Ok(RigctlCommand::QueryModes);
+            }
+            require_arg_count(&parts, 3, cmd)?;
             let passband_hz =
                 parts[2]
                     .parse::<i32>()
@@ -112,27 +120,28 @@ pub fn parse_rigctl_command(input: &str) -> Result<RigctlCommand, RigctlParseErr
                 passband_hz,
             })
         }
-        "v" | "\\get_vfo" => Ok(RigctlCommand::GetVfo),
+        "v" | "\\get_vfo" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::GetVfo)
+        }
         "V" | "\\set_vfo" => {
-            if parts.len() != 2 {
-                return Err(RigctlParseError::InvalidArgCount {
-                    command: cmd.to_string(),
-                });
-            }
+            require_arg_count(&parts, 2, cmd)?;
             if parts[1] == "?" {
                 Ok(RigctlCommand::QueryVfos)
             } else {
                 Ok(RigctlCommand::SetVfo(parts[1].to_string()))
             }
         }
-        "\\chk_vfo" | "chk_vfo" => Ok(RigctlCommand::ChkVfo),
-        "s" | "\\get_split_vfo" => Ok(RigctlCommand::GetSplitVfo),
+        "\\chk_vfo" | "chk_vfo" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::ChkVfo)
+        }
+        "s" | "\\get_split_vfo" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::GetSplitVfo)
+        }
         "S" | "\\set_split_vfo" => {
-            if parts.len() != 3 {
-                return Err(RigctlParseError::InvalidArgCount {
-                    command: cmd.to_string(),
-                });
-            }
+            require_arg_count(&parts, 3, cmd)?;
             let split = match parts[1] {
                 "0" => false,
                 "1" => true,
@@ -149,19 +158,11 @@ pub fn parse_rigctl_command(input: &str) -> Result<RigctlCommand, RigctlParseErr
             })
         }
         "l" | "\\get_level" => {
-            if parts.len() != 2 {
-                return Err(RigctlParseError::InvalidArgCount {
-                    command: cmd.to_string(),
-                });
-            }
+            require_arg_count(&parts, 2, cmd)?;
             Ok(RigctlCommand::GetLevel(parts[1].to_string()))
         }
         "L" | "\\set_level" => {
-            if parts.len() != 3 {
-                return Err(RigctlParseError::InvalidArgCount {
-                    command: cmd.to_string(),
-                });
-            }
+            require_arg_count(&parts, 3, cmd)?;
             let value = parts[2]
                 .parse::<f64>()
                 .ok()
@@ -175,15 +176,45 @@ pub fn parse_rigctl_command(input: &str) -> Result<RigctlCommand, RigctlParseErr
                 value,
             })
         }
-        "\\get_powerstat" => Ok(RigctlCommand::GetPowerStat),
-        "\\dump_state" => Ok(RigctlCommand::DumpState),
-        "AOS" | "\\recorder_start" => Ok(RigctlCommand::Aos),
-        "LOS" | "\\recorder_stop" => Ok(RigctlCommand::Los),
-        "\\start" => Ok(RigctlCommand::Start),
-        "\\stop" => Ok(RigctlCommand::Stop),
-        "q" | "\\quit" => Ok(RigctlCommand::Quit),
+        "\\get_powerstat" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::GetPowerStat)
+        }
+        "\\dump_state" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::DumpState)
+        }
+        "AOS" | "\\recorder_start" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::Aos)
+        }
+        "LOS" | "\\recorder_stop" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::Los)
+        }
+        "\\start" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::Start)
+        }
+        "\\stop" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::Stop)
+        }
+        "q" | "\\quit" => {
+            require_arg_count(&parts, 1, cmd)?;
+            Ok(RigctlCommand::Quit)
+        }
         other => Err(RigctlParseError::UnknownCommand(other.to_string())),
     }
+}
+
+fn require_arg_count(parts: &[&str], expected: usize, cmd: &str) -> Result<(), RigctlParseError> {
+    if parts.len() != expected {
+        return Err(RigctlParseError::InvalidArgCount {
+            command: cmd.to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Wire response produced by a `rigctl` server implementation.
@@ -325,5 +356,119 @@ mod tests {
             parse_rigctl_command("Z"),
             Err(RigctlParseError::UnknownCommand(_))
         ));
+    }
+
+    #[test]
+    fn rejects_extreme_non_finite_and_extra_argument_rigctl_lines() {
+        // Non-finite, negative, sub-zero rounding, and u64-overflowing frequencies.
+        for bad_freq in [
+            "F NaN",
+            "F nan",
+            "F inf",
+            "F -inf",
+            "F -1",
+            "F -0.4",
+            "F 1e30",
+            "F 18446744073709551616",
+            "\\set_freq 1e100",
+            "F 145500000 extra",
+        ] {
+            assert!(
+                parse_rigctl_command(bad_freq).is_err(),
+                "expected error for `{bad_freq}`"
+            );
+        }
+
+        // Largest exact f64 strictly below 2^64 parses without saturating.
+        assert_eq!(
+            parse_rigctl_command("F 18446744073709549568").unwrap(),
+            RigctlCommand::SetFreq(18_446_744_073_709_549_568)
+        );
+        assert_eq!(
+            parse_rigctl_command("F 0").unwrap(),
+            RigctlCommand::SetFreq(0)
+        );
+        assert_eq!(
+            parse_rigctl_command("F 145500000.6").unwrap(),
+            RigctlCommand::SetFreq(145_500_001)
+        );
+
+        // Passband bounds and overflow.
+        assert_eq!(
+            parse_rigctl_command("M FM -1").unwrap(),
+            RigctlCommand::SetMode {
+                mode: "FM".to_string(),
+                passband_hz: -1,
+            }
+        );
+        assert!(matches!(
+            parse_rigctl_command("M FM 2147483648"),
+            Err(RigctlParseError::InvalidNumber { .. })
+        ));
+        assert!(matches!(
+            parse_rigctl_command("M ? extra"),
+            Err(RigctlParseError::InvalidArgCount { .. })
+        ));
+
+        // Zero-arg commands reject trailing unexpected tokens.
+        for bad_zero_arg in [
+            "f 1",
+            "\\get_freq 1",
+            "m FM",
+            "\\get_mode extra",
+            "v VFOA",
+            "\\chk_vfo 1",
+            "s 0",
+            "\\get_powerstat 1",
+            "\\dump_state 1",
+            "AOS now",
+            "LOS now",
+            "\\start 1",
+            "\\stop 1",
+            "q now",
+            "\\quit now",
+        ] {
+            assert!(
+                matches!(
+                    parse_rigctl_command(bad_zero_arg),
+                    Err(RigctlParseError::InvalidArgCount { .. })
+                ),
+                "expected InvalidArgCount for `{bad_zero_arg}`"
+            );
+        }
+
+        // Split flag and level value validation.
+        assert!(matches!(
+            parse_rigctl_command("S 2 VFOA"),
+            Err(RigctlParseError::InvalidNumber { .. })
+        ));
+        for bad_level in ["L SQL NaN", "L SQL inf", "L SQL -inf", "L SQL", "L SQL 1 2"] {
+            assert!(
+                parse_rigctl_command(bad_level).is_err(),
+                "expected error for `{bad_level}`"
+            );
+        }
+        assert_eq!(
+            parse_rigctl_command("L SQL -42.5").unwrap(),
+            RigctlCommand::SetLevel {
+                name: "SQL".to_string(),
+                value: -42.5,
+            }
+        );
+    }
+
+    #[test]
+    fn formats_modes_list_and_raw_with_single_trailing_newline() {
+        assert_eq!(
+            RigctlResponse::ModesList("FM AM".to_string()).format_wire(),
+            "FM AM\n"
+        );
+        assert_eq!(
+            RigctlResponse::ModesList("FM AM\n".to_string()).format_wire(),
+            "FM AM\n"
+        );
+        assert_eq!(RigctlResponse::Raw("1".to_string()).format_wire(), "1\n");
+        assert_eq!(RigctlResponse::Raw("1\n".to_string()).format_wire(), "1\n");
+        assert_eq!(RigctlResponse::PowerStat(1).format_wire(), "1\n");
     }
 }
