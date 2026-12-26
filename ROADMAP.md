@@ -40,6 +40,12 @@ Full table: [README](README.md#current-status). Evidence: [audit](docs/qa/WAVE_1
 - Wire Tauri v2 + React 19 **CQ Studio** to `cq-sentinel serve` as its single sidecar.
 - Eliminate `sdrpp --studio-headless` (OpenGL/GLFW/ImGui + 30 plugins) and Node.js `mcp_sdrstudio`.
 - Complete hardware drivers: `libhackrf`, `libairspy`, `libairspyhf`, pure Rust PlutoSDR TCP `iiod` + AD9361 FIR, `spyserver`, runtime `dlopen` `libSoapySDR`.
+- **CQ Studio UX backlog (planned)**:
+  - Interactive geographic map (ADS-B / AIS / APRS tracks beyond the polar radar view).
+  - Internationalization (`i18n`, `en` / `es`).
+  - First-launch setup modal (`FirstLaunchModal`, device selection / quick connection).
+  - Direct browser **WebUSB** RTL-SDR mode (optional client-side RX without local `cq-sentinel`).
+  - *(Lower priority)* Gamepad tuning/HUD support and simplified touchscreen layout.
 - **Gate**: Full 100% parity on `rf_decoder_verify` golden suite (**0.0 dB regression**).
 
 ### `v0.4` — Native Weather Satellites & Packaging Polish (Phase 4–5)
