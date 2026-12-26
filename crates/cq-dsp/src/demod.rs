@@ -393,7 +393,8 @@ pub struct NfmConfig {
     pub audio_cutoff_hz: f32,
     pub squelch_threshold_dbfs: f32,
     pub squelch_hysteresis_db: f32,
-    /// Instantaneous deviation multiple above which wideband bursts are muted.
+    /// Instantaneous deviation multiple above which isolated wideband bursts are muted.
+    /// Continuous noise (an empty channel) is not muted; that is the squelch's job.
     pub burst_reject_ratio: f32,
     /// Hold duration (in samples) after a detected wideband burst.
     pub burst_hold_samples: usize,
@@ -442,8 +443,17 @@ pub struct NfmDemod {
     burst_hold_samples: usize,
     burst_hold_remaining: usize,
     burst_rejected_total: u64,
+    /// Running share of samples flagged as bursts, and its per-sample smoothing factor.
+    burst_density: f32,
+    burst_density_alpha: f32,
+    noise_like: bool,
     prev_raw: f32,
 }
+
+/// Isolated impulses flag a small share of the samples; noise without a carrier flags nearly all
+/// of them. Above the first share burst rejection stands aside, below the second it resumes.
+const BURST_DENSITY_NOISE: f32 = 0.25;
+const BURST_DENSITY_IMPULSIVE: f32 = 0.10;
 
 impl NfmDemod {
     pub fn new(config: NfmConfig) -> Self {
@@ -483,6 +493,10 @@ impl NfmDemod {
             burst_hold_samples: config.burst_hold_samples,
             burst_hold_remaining: 0,
             burst_rejected_total: 0,
+            burst_density: 0.0,
+            // Ten hold times (20 ms by default), so one impulse alone reaches about 10 %.
+            burst_density_alpha: 1.0 / (config.burst_hold_samples.max(16) as f32 * 10.0),
+            noise_like: false,
             prev_raw: 0.0,
         }
     }
@@ -496,6 +510,8 @@ impl NfmDemod {
         self.ctcss.reset();
         self.burst_hold_remaining = 0;
         self.burst_rejected_total = 0;
+        self.burst_density = 0.0;
+        self.noise_like = false;
         self.prev_raw = 0.0;
     }
 
@@ -538,8 +554,18 @@ impl NfmDemod {
                 self.burst_hold_remaining = self.burst_hold_samples;
             }
 
-            if self.burst_hold_remaining > 0 {
-                self.burst_hold_remaining -= 1;
+            let flagged = self.burst_hold_remaining > 0;
+            self.burst_hold_remaining = self.burst_hold_remaining.saturating_sub(1);
+            let target = if flagged { 1.0 } else { 0.0 };
+            self.burst_density += self.burst_density_alpha * (target - self.burst_density);
+            self.noise_like = self.burst_density
+                > if self.noise_like {
+                    BURST_DENSITY_IMPULSIVE
+                } else {
+                    BURST_DENSITY_NOISE
+                };
+
+            if flagged && !self.noise_like {
                 burst_rejected += 1;
                 self.burst_rejected_total = self.burst_rejected_total.saturating_add(1);
                 output[i] = 0.0;
@@ -1020,6 +1046,142 @@ mod tests {
             "expected burst rejection, got {}",
             stats.burst_rejected_samples
         );
+    }
+
+    /// Gaussian complex noise with unit power.
+    fn complex_noise(n: usize) -> Vec<Complex32> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut uniform = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            ((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as f32 + 1.0) / 16_777_217.0
+        };
+        (0..n)
+            .map(|_| {
+                let r = (-uniform().ln()).sqrt();
+                let (s, c) = (TAU * uniform()).sin_cos();
+                Complex32::new(r * c, r * s)
+            })
+            .collect()
+    }
+
+    fn fm_tone(n: usize, sr: f32, tone_hz: f32, deviation_hz: f32) -> Vec<Complex32> {
+        let index = deviation_hz / tone_hz;
+        (0..n)
+            .map(|i| {
+                let phase = index * (1.0 - (TAU * tone_hz * (i as f32) / sr).cos());
+                Complex32::new(phase.cos(), phase.sin())
+            })
+            .collect()
+    }
+
+    /// Amplitude of `tone_hz` and RMS of everything else, over whole tone periods.
+    fn tone_and_residual(audio: &[f32], sr: f32, tone_hz: f32) -> (f32, f32) {
+        let n = audio.len() as f32;
+        let (mut re, mut im, mut mean) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for (i, &x) in audio.iter().enumerate() {
+            let (s, c) = (TAU * tone_hz * (i as f32) / sr).sin_cos();
+            re += x * c;
+            im += x * s;
+            mean += x;
+        }
+        let amp = 2.0 * re.hypot(im) / n;
+        let power = audio.iter().map(|x| x * x).sum::<f32>() / n - (mean / n).powi(2);
+        (amp, (power - amp * amp / 2.0).max(0.0).sqrt())
+    }
+
+    fn nfm_squelch_off(sr: f32, burst_hold_samples: usize) -> NfmDemod {
+        NfmDemod::new(NfmConfig {
+            squelch_threshold_dbfs: -115.0,
+            burst_hold_samples,
+            ..NfmConfig::standard(sr)
+        })
+    }
+
+    #[test]
+    fn nfm_empty_channel_is_hiss_with_squelch_off() {
+        let sr = 48_000.0_f32;
+        let white = complex_noise(48_000);
+        // The same noise through a 12.5 kHz channel filter, as the receiver delivers it.
+        let mut re = [0, 1].map(|_| BiquadLpf::butterworth(6_250.0, sr));
+        let mut im = re.clone();
+        let channel: Vec<Complex32> = white
+            .iter()
+            .map(|s| {
+                Complex32::new(
+                    re.iter_mut().fold(s.re, |x, f| f.process_sample(x)),
+                    im.iter_mut().fold(s.im, |x, f| f.process_sample(x)),
+                )
+            })
+            .collect();
+        for (name, noise) in [("white", white), ("channel", channel)] {
+            let mut nfm = nfm_squelch_off(sr, 96);
+            let mut audio = vec![0.0_f32; noise.len()];
+            for (i, o) in noise.chunks(480).zip(audio.chunks_mut(480)) {
+                assert!(nfm.process(i, o).squelch_open);
+            }
+            // At most the first 20 ms may still be treated as an impulse.
+            let settled = &audio[960..];
+            let silent = settled.iter().filter(|&&x| x == 0.0).count();
+            assert!(silent < settled.len() / 100, "{name}: {silent} muted");
+            for block in settled.chunks_exact(480) {
+                assert!(rms_f32(block) > 0.05, "{name}: silent 10 ms block");
+            }
+
+            // The squelch still silences it.
+            let mut closed = NfmDemod::new(NfmConfig {
+                squelch_threshold_dbfs: 20.0,
+                ..NfmConfig::standard(sr)
+            });
+            closed.process(&noise, &mut audio);
+            assert!(audio.iter().all(|&x| x == 0.0), "{name}: squelch leaks");
+        }
+    }
+
+    #[test]
+    fn nfm_mutes_impulses_but_keeps_tone_snr() {
+        let sr = 48_000.0_f32;
+        let run = |iq: &[Complex32], hold: usize| {
+            let mut nfm = nfm_squelch_off(sr, hold);
+            let mut audio = vec![0.0_f32; iq.len()];
+            let muted = nfm.process(iq, &mut audio).burst_rejected_samples;
+            (audio, muted)
+        };
+
+        // A carrier 20 dB over the noise is never muted: same audio as with rejection disabled.
+        let mut iq = fm_tone(48_000, sr, 1_000.0, 3_000.0);
+        for (s, n) in iq.iter_mut().zip(complex_noise(48_000)) {
+            *s += n * 0.1;
+        }
+        let (audio, muted) = run(&iq, 96);
+        assert_eq!(muted, 0);
+        assert_eq!(audio, run(&iq, 0).0);
+        let (amp, residual) = tone_and_residual(&audio[4_800..], sr, 1_000.0);
+        let snr_db = 20.0 * (amp * FRAC_1_SQRT_2 / residual).log10();
+        assert!((amp - 0.56).abs() < 0.06, "tone amplitude {amp}");
+        assert!(snr_db > 25.0, "tone SNR {snr_db} dB");
+
+        // Ten strong 0.2 ms impulses per second on an unmodulated carrier are removed.
+        let mut iq = vec![Complex32::new(1.0, 0.0); 48_000];
+        for burst in iq.chunks_exact_mut(4_800) {
+            for (k, s) in burst[2_400..2_410].iter_mut().enumerate() {
+                let phase = PI * 0.85 * (k as f32);
+                *s = Complex32::new(8.0 * phase.cos(), 8.0 * phase.sin());
+            }
+        }
+        let peak = |audio: &[f32]| audio.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+        let (audio, muted) = run(&iq, 96);
+        let unprotected = peak(&run(&iq, 0).0);
+        assert!((960..=1_200).contains(&muted), "muted {muted}");
+        assert!(unprotected > 0.5, "impulses only reach {unprotected}");
+        assert!(peak(&audio) < 0.02 * unprotected, "{}", peak(&audio));
+
+        // Rejection comes back once a carrier replaces the noise.
+        let mut mixed = complex_noise(24_000);
+        mixed.extend(&iq);
+        let (audio, _) = run(&mixed, 96);
+        assert!(peak(&audio[24_000 + 4_800..]) < 0.02 * unprotected);
     }
 
     #[test]
