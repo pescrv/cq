@@ -1,11 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="CQ monogram">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="CQ">
   <title>CQ</title>
-  <rect x="2" y="2" width="60" height="60" rx="13" fill="#0d1014" stroke="#262c36" stroke-width="2"/>
-  <!-- C: open RF aperture ring -->
-  <path d="M 31 20.5 A 12.5 12.5 0 1 0 31 43.5" fill="none" stroke="#f0f2f5" stroke-width="4.2" stroke-linecap="square"/>
-  <!-- Signal carrier pip inside the C aperture -->
-  <circle cx="24" cy="32" r="2.6" fill="#e89c30"/>
-  <!-- Q: closed resonator ring + crisp 45-degree feedline tail -->
-  <circle cx="42" cy="32" r="10.5" fill="none" stroke="#f0f2f5" stroke-width="4.2"/>
-  <line x1="47.2" y1="37.2" x2="53.5" y2="43.5" stroke="#e89c30" stroke-width="4.2" stroke-linecap="square"/>
+  <!-- One ring, one needle: the open ring is C; the amber tuning needle turns it into Q. -->
+  <rect width="128" height="128" rx="28" fill="#0d1014"/>
+  <g transform="translate(3.09 3.09) scale(0.94)">
+  <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+  <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+  </g>
 </svg>

@@ -13,11 +13,11 @@
     }
   </style>
   <!-- CQ Mark -->
-  <rect x="2" y="2" width="60" height="60" rx="13" fill="#0d1014" stroke="#262c36" stroke-width="2"/>
-  <path d="M 31 20.5 A 12.5 12.5 0 1 0 31 43.5" fill="none" stroke="#f0f2f5" stroke-width="4.2" stroke-linecap="square"/>
-  <circle cx="24" cy="32" r="2.6" fill="#e89c30"/>
-  <circle cx="42" cy="32" r="10.5" fill="none" stroke="#f0f2f5" stroke-width="4.2"/>
-  <line x1="47.2" y1="37.2" x2="53.5" y2="43.5" stroke="#e89c30" stroke-width="4.2" stroke-linecap="square"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="#0d1014"/>
+  <g transform="translate(3.49 3.49) scale(0.44)">
+  <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+  <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+  </g>
   <!-- Hairline divider -->
   <line x1="78" y1="14" x2="78" y2="50" stroke="#30363d" stroke-opacity="0.4" stroke-width="1"/>
   <!-- Wordmark -->
