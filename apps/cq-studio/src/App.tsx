@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CqBridgeClient } from "./bridge/client";
 import type {
   BridgeBinaryFrame,
@@ -18,7 +18,13 @@ import SMeter from "./components/SMeter";
 import SpectrumWaterfall from "./components/SpectrumWaterfall";
 import VfoControls from "./components/VfoControls";
 import { useAudioPlayer } from "./hooks/useAudioPlayer";
-import { resolveDefaultWsUrl, validateWsUrl } from "./lib/wsUrl";
+import { formatByteRate } from "./lib/exportFormat";
+import {
+  getWsEndpointPresets,
+  matchWsEndpointPreset,
+  resolveDefaultWsUrl,
+  validateWsUrl,
+} from "./lib/wsUrl";
 
 const MAX_DECODER_EVENTS = 200;
 
@@ -72,11 +78,18 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
 
 export default function App() {
   const clientRef = useRef<CqBridgeClient | null>(null);
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const bytesWindowRef = useRef(0);
+  const lastSampleMsRef = useRef(0);
   const audio = useAudioPlayer();
 
+  const wsPresets = useMemo(() => getWsEndpointPresets(), []);
   const [wsUrl, setWsUrl] = useState(() => resolveDefaultWsUrl());
+  const selectedPreset = matchWsEndpointPreset(wsUrl, wsPresets);
   const [connState, setConnState] = useState<ConnectionState>("disconnected");
   const [connDetail, setConnDetail] = useState<string>("");
+  const [pingRttMs, setPingRttMs] = useState<number | null>(null);
+  const [bytesPerSec, setBytesPerSec] = useState(0);
   const [engineState, setEngineState] = useState<BridgeRemoteState | null>(null);
   const [lastSfft, setLastSfft] = useState<SFFT | null>(null);
   const [lastSmtr, setLastSmtr] = useState<SMTR | null>(null);
@@ -91,6 +104,44 @@ export default function App() {
       clientRef.current?.disconnect();
     };
   }, []);
+
+  const measurePing = useCallback(async (client: CqBridgeClient) => {
+    const start = performance.now();
+    await client.ping();
+    if (clientRef.current !== client) return;
+    setPingRttMs(Math.max(0, Math.round(performance.now() - start)));
+  }, []);
+
+  useEffect(() => {
+    if (connState !== "connected") {
+      bytesWindowRef.current = 0;
+      setBytesPerSec(0);
+      return;
+    }
+
+    lastSampleMsRef.current = performance.now();
+    const rateTimer = window.setInterval(() => {
+      const now = performance.now();
+      const elapsedSec = Math.max((now - lastSampleMsRef.current) / 1000, 0.25);
+      const bytes = bytesWindowRef.current;
+      bytesWindowRef.current = 0;
+      lastSampleMsRef.current = now;
+      setBytesPerSec(bytes / elapsedSec);
+    }, 1000);
+
+    const pingTimer = window.setInterval(() => {
+      const client = clientRef.current;
+      if (!client) return;
+      void measurePing(client).catch(() => {
+        // Keep last RTT until connection state transitions or next ping succeeds.
+      });
+    }, 5000);
+
+    return () => {
+      window.clearInterval(rateTimer);
+      window.clearInterval(pingTimer);
+    };
+  }, [connState, measurePing]);
 
   const refreshState = useCallback(async (client: CqBridgeClient) => {
     try {
@@ -122,7 +173,7 @@ export default function App() {
           if (state === "connected") {
             void (async () => {
               try {
-                await client.ping();
+                await measurePing(client);
                 if (clientRef.current !== client) return;
                 await refreshState(client);
               } catch (err) {
@@ -132,11 +183,18 @@ export default function App() {
             })();
           }
           if (state === "disconnected") {
+            bytesWindowRef.current = 0;
+            setBytesPerSec(0);
+            setPingRttMs(null);
             setEngineState(null);
             setLastSfft(null);
             setLastSmtr(null);
             audio.reset();
           }
+        },
+        onBinaryBytes: (byteLength: number) => {
+          if (clientRef.current !== client) return;
+          bytesWindowRef.current += byteLength;
         },
         onFrame: (frame: BridgeBinaryFrame) => {
           if (clientRef.current !== client) return;
@@ -262,10 +320,50 @@ export default function App() {
             {connState.toUpperCase()}
             {connDetail ? ` · ${connDetail}` : ""}
           </span>
+          {isConnected && (
+            <>
+              <span
+                className="badge badge-metric"
+                title="bridge.ping round-trip latency"
+              >
+                RTT {pingRttMs !== null ? `${pingRttMs} ms` : "—"}
+              </span>
+              <span
+                className="badge badge-metric"
+                title="Binary WebSocket stream throughput (Thin-Stream / SFFT / SAUD / SIMG)"
+              >
+                {thinStream ? "THIN " : "STREAM "}
+                {formatByteRate(bytesPerSec)}
+              </span>
+            </>
+          )}
         </div>
 
         <div className="conn-controls">
+          <select
+            className="select-mono preset-select"
+            value={selectedPreset}
+            onChange={(e) => {
+              const chosen = wsPresets.find((p) => p.id === e.target.value);
+              if (!chosen) return;
+              if (chosen.url) {
+                setWsUrl(chosen.url);
+              } else {
+                urlInputRef.current?.focus();
+                urlInputRef.current?.select();
+              }
+            }}
+            aria-label="WebSocket endpoint preset"
+            disabled={isConnected}
+          >
+            {wsPresets.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
           <input
+            ref={urlInputRef}
             className="url-input"
             type="text"
             value={wsUrl}

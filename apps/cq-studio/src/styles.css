@@ -123,6 +123,20 @@ body,
   border-color: #5f1f1f;
 }
 
+.badge-metric {
+  color: var(--text);
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.preset-select {
+  max-width: 220px;
+}
+
+.preset-select:disabled {
+  opacity: 0.55;
+}
+
 .conn-controls {
   display: flex;
   align-items: center;
