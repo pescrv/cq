@@ -146,3 +146,12 @@ export function summarizeDecoderCounts(
 
   return { total, byDecoder };
 }
+
+/** Which visualization panels the currently enabled decoders call for. */
+export function activeVisualDecoders(
+  decoders: readonly { module: string; enabled: boolean }[],
+): { adsb: boolean; meteor: boolean } {
+  const on = (module: string) =>
+    decoders.some((d) => d.enabled && d.module.trim().toLowerCase() === module);
+  return { adsb: on("adsb"), meteor: on("meteor-lrpt") };
+}

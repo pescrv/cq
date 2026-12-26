@@ -12,15 +12,18 @@ import type {
   SIMG,
   SMTR,
 } from "./bridge/types";
+import AdsbRadar from "./components/AdsbRadar";
 import BookmarksPanel from "./components/BookmarksPanel";
 import DecoderPanel from "./components/DecoderPanel";
 import DiagnosticsBar from "./components/DiagnosticsBar";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
+import SettingsModal from "./components/SettingsModal";
 import SMeter from "./components/SMeter";
 import SpectrumWaterfall from "./components/SpectrumWaterfall";
 import ThemeControl from "./components/ThemeControl";
 import VfoControls from "./components/VfoControls";
 import { useAudioPlayer } from "./hooks/useAudioPlayer";
+import { parseAdsbReport, updateAircraftTracks, type AircraftTracks } from "./lib/adsbRadar";
 import type { BookmarkEntry } from "./lib/bookmarks";
 import {
   classifyLatencyHealth,
@@ -29,10 +32,13 @@ import {
   formatUptime,
   parseRetryDelayMs,
 } from "./lib/connectionHealth";
+import { activeVisualDecoders } from "./lib/decoderFilter";
 import { formatByteRate } from "./lib/exportFormat";
 import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
+import { findSeekPeak, SEEK_THRESHOLD_DB } from "./lib/seek";
 import {
   DEFAULT_SYNC_RATE_HZ,
+  SYNC_RATE_PRESETS,
   computeSyncIntervalMs,
   shouldSendSync,
   type SyncRateHz,
@@ -132,6 +138,8 @@ export default function App() {
     count: 0,
     bytes: 0,
   });
+  const [aircraft, setAircraft] = useState<AircraftTracks>(() => new Map());
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [frameCount, setFrameCount] = useState(0);
   const [thinStream, setThinStream] = useState(false);
   const [syncRateHz, setSyncRateHz] = useState<SyncRateHz>(DEFAULT_SYNC_RATE_HZ);
@@ -260,6 +268,7 @@ export default function App() {
             setEngineState(null);
             setLastSfft(null);
             setLastSmtr(null);
+            setAircraft(new Map());
             audio.reset();
           }
         },
@@ -302,6 +311,8 @@ export default function App() {
           if (clientRef.current !== client) return;
           // The server disabled a decoder on its own (retune, stop, source error).
           if (ev.event === "decoder.status") void refreshState(client);
+          const report = ev.event === "decoder.frame" ? parseAdsbReport(ev.data) : null;
+          if (report) setAircraft((prev) => updateAircraftTracks(prev, report, Date.now()));
           const row = extractEventRow(ev);
           setDecoderEvents((prev) => [row, ...prev].slice(0, MAX_DECODER_EVENTS));
         },
@@ -441,6 +452,7 @@ export default function App() {
   });
   const activeVfo = engineState?.vfos.find((v) => v.name === engineState.selectedVfo);
   const centerFreq = engineState?.centerFreq;
+  const visuals = activeVisualDecoders(engineState?.decoders ?? []);
   const activeMode = (engineState?.radio.mode?.toUpperCase() ?? "NFM") as DemodMode;
   const totalDecoderCount = engineState?.decoders?.length ?? 0;
   const activeDecoderCount = useMemo(
@@ -511,6 +523,8 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (ev: globalThis.KeyboardEvent) => {
+      // The modal owns the keyboard (and its native Escape) while open.
+      if (settingsOpen) return;
       const action = resolveStudioShortcut(ev);
       if (!action) return;
 
@@ -541,9 +555,30 @@ export default function App() {
         return;
       }
 
+      // A focused control (e.g. the VFO readout) may already have handled the arrow.
+      if (ev.defaultPrevented) return;
+
+      if (action.type === "seek") {
+        if (!isConnected || centerFreq === undefined || !lastSfft) return;
+        ev.preventDefault();
+        const offsetHz = activeVfo?.offset ?? 0;
+        const peak = findSeekPeak(lastSfft, centerFreq + offsetHz, action.direction, {
+          guardHz: (activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0) / 2,
+        });
+        if (peak === null) {
+          setLastError(
+            `Seek: no signal ${SEEK_THRESHOLD_DB} dB above the noise floor further ${action.direction > 0 ? "right" : "left"} in the visible span.`,
+          );
+          return;
+        }
+        // Tuning moves the center, so keep the VFO offset on the peak.
+        handleTune(peak - offsetHz);
+        return;
+      }
+
       if (action.type === "step_freq") {
         if (!isConnected || centerFreq === undefined) return;
-        const next = computeSteppedFrequency(centerFreq, action.direction, stepHz, action.fast);
+        const next = computeSteppedFrequency(centerFreq, action.direction, stepHz, false);
         if (next !== null) {
           ev.preventDefault();
           handleTune(next);
@@ -554,8 +589,13 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    activeVfo?.bandwidth,
+    activeVfo?.offset,
     audio,
     bookmarkFormOpen,
+    engineState?.radio.bandwidth,
+    lastSfft,
+    settingsOpen,
     centerFreq,
     handleTune,
     isConnected,
@@ -567,7 +607,7 @@ export default function App() {
     <div className={`shell${isSimulated ? " shell-simulated" : ""}`}>
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark">CQ</span>
+          <img className="brand-mark" src="./cq-mark.svg" alt="CQ" width={28} height={28} />
           <span className="brand-title">Studio</span>
           {isSimulated && (
             <span
@@ -663,26 +703,26 @@ export default function App() {
             <>
               {engineState?.running ? (
                 <button type="button" className="btn" onClick={handleStopSource}>
-                  source.stop
+                  Stop
                 </button>
               ) : (
                 <button type="button" className="btn btn-primary" onClick={handleStartSource}>
-                  source.start
+                  Start
                 </button>
               )}
-              <button
-                type="button"
-                className="btn"
-                onClick={() => clientRef.current?.requestSync()}
-                title="Request immediate SFFT + SMTR snapshot"
-              >
-                SYNC
-              </button>
               <button type="button" className="btn" onClick={handleDisconnect}>
                 Disconnect
               </button>
             </>
           )}
+          <button
+            type="button"
+            className="btn"
+            aria-haspopup="dialog"
+            onClick={() => setSettingsOpen(true)}
+          >
+            Settings
+          </button>
         </div>
       </header>
 
@@ -715,8 +755,7 @@ export default function App() {
           simulated={isSimulated}
           vfoOffsetHz={activeVfo?.offset ?? 0}
           vfoBandwidthHz={activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0}
-          syncRateHz={syncRateHz}
-          onSyncRateChange={setSyncRateHz}
+          onAutoRange={({ minDb, maxDb }) => runRpc((c) => c.setFftRange(minDb, maxDb), false)}
           onFrozenChange={setWaterfallFrozen}
           onTune={handleTune}
         />
@@ -796,32 +835,74 @@ export default function App() {
             onClearEvents={() => setDecoderEvents([])}
           />
 
-          <ProgressiveImagePanel
-            tile={lastSimg}
-            connected={isConnected}
-            onHistoryChange={handleSimgHistoryChange}
-          />
+          {visuals.adsb && <AdsbRadar tracks={aircraft} simulated={isSimulated} />}
+
+          {/* Stays mounted while hidden so received tiles and capture history survive. */}
+          <div className="imagery-slot" hidden={!visuals.meteor}>
+            <ProgressiveImagePanel
+              tile={lastSimg}
+              connected={isConnected}
+              onHistoryChange={handleSimgHistoryChange}
+            />
+          </div>
         </div>
       </main>
 
-      <DiagnosticsBar snapshot={diagnosticsSnapshot} />
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)}>
+        <ThemeControl />
 
-      <ThemeControl />
+        <DiagnosticsBar snapshot={diagnosticsSnapshot} />
 
-      <footer className="shortcut-bar mono muted" aria-label="Keyboard shortcuts">
-        <span>
-          <kbd className="kbd">←</kbd> / <kbd className="kbd">→</kbd> Step ({formatStepLabel(stepHz)})
-        </span>
-        <span>
-          <kbd className="kbd">Shift</kbd> + Arrows 10× Step
-        </span>
-        <span>
-          <kbd className="kbd">M</kbd> {audio.muted ? "Unmute" : "Mute"}
-        </span>
-        <span>
-          <kbd className="kbd">Esc</kbd> Dismiss / Blur
-        </span>
-      </footer>
+        <section className="settings-section" aria-label="Sync">
+          <h3>Sync</h3>
+          <div className="settings-row">
+            <button
+              type="button"
+              className="btn btn-xs"
+              disabled={!isConnected}
+              onClick={() => clientRef.current?.requestSync()}
+            >
+              SYNC
+            </button>
+            <select
+              className="select-mono"
+              aria-label="Live SYNC refresh rate"
+              value={syncRateHz}
+              onChange={(e) => setSyncRateHz(Number(e.target.value) as SyncRateHz)}
+            >
+              {SYNC_RATE_PRESETS.map((preset) => (
+                <option key={preset.rateHz} value={preset.rateHz}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <p className="muted">Pulls fresh spectrum (FFT) and S-meter frames from the engine.</p>
+        </section>
+
+        <section className="settings-section" aria-label="Keyboard shortcuts">
+          <h3>Keyboard Shortcuts</h3>
+          <ul className="shortcut-list mono muted">
+            <li>
+              <kbd className="kbd">←</kbd> / <kbd className="kbd">→</kbd> Step ({formatStepLabel(stepHz)})
+            </li>
+            <li>
+              <kbd className="kbd">Shift</kbd> + <kbd className="kbd">←</kbd> / <kbd className="kbd">→</kbd>{" "}
+              Seek to next signal
+            </li>
+            <li>
+              <kbd className="kbd">Shift</kbd> + <kbd className="kbd">↑</kbd> / <kbd className="kbd">↓</kbd>{" "}
+              10× step (VFO readout focused)
+            </li>
+            <li>
+              <kbd className="kbd">M</kbd> {audio.muted ? "Unmute" : "Mute"}
+            </li>
+            <li>
+              <kbd className="kbd">Esc</kbd> Dismiss / Blur
+            </li>
+          </ul>
+        </section>
+      </SettingsModal>
     </div>
   );
 }

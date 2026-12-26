@@ -27,14 +27,13 @@ function formatCaptureTime(timestampMs: number): string {
 }
 
 function inferDecoderLabel(channels: number): string {
-  if (channels === 1) return "noaa-apt";
   if (channels === 3) return "meteor-lrpt";
   return "simg";
 }
 
 /**
  * Progressive satellite imagery canvas bound to live `SIMG` tiles.
- * Supports 1-channel grayscale (NOAA APT), 3-channel RGB (Meteor-M2 LRPT),
+ * Supports 1-channel grayscale, 3-channel RGB (Meteor-M2 LRPT),
  * and 4-channel RGBA frames without generating any placeholder pixels, plus
  * a bounded in-memory capture history strip for previewing and exporting passes.
  */
@@ -191,7 +190,7 @@ export default function ProgressiveImagePanel({
               ? `HIST ${selectedCapture.width}×${selectedCapture.height} · ${selectedCapture.channels}ch · #${selectedCapture.seq}`
               : stats
                 ? `${stats.width}×${stats.height} · ${stats.channels}ch · #${stats.seq}${stats.isFinal ? " FINAL" : ""}`
-                : "NOAA APT / Meteor-M2 LRPT"}
+                : "Meteor-M2 LRPT"}
           </span>
           {selectedCapture && (
             <button
@@ -257,7 +256,7 @@ export default function ProgressiveImagePanel({
           <div className="simg-empty muted">
             <p>Awaiting live <code>SIMG</code> satellite tiles.</p>
             <p className="mono">
-              Enable <code>noaa-apt</code> or <code>meteor-lrpt</code> to receive strip lines.
+              Listening for <code>meteor-lrpt</code> strip lines…
             </p>
           </div>
         )}
