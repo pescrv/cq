@@ -107,7 +107,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
     vec![
         McpToolDefinition {
             name: "rf_status_and_hardware".to_string(),
-            description: "Inspect devices, active DeviceArbiter leases, RTL-SDR Blog V4/USB health, and active ITU region.".to_string(),
+            description: "Inspect the configured --device backend (if any), active DeviceArbiter lease, safety mode, active ITU region, attached serve session, and optional host USB/driver health.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -118,13 +118,14 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_survey_band".to_string(),
-            description: "Sweep a frequency range, estimate noise floor, and return top-K peaks with bandplan labels and deterministic Auto-ID.".to_string(),
+            description: "Sweep a frequency range on the configured --device (multi-hop on live/sim, single capture window on SigMF), estimate noise floor, and return top-K peaks with bandplan labels and deterministic Auto-ID. Errors if no --device is configured.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "startHz": { "type": "number", "description": "Range start frequency in Hz." },
                     "endHz": { "type": "number", "description": "Range end frequency in Hz." },
-                    "topK": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Max peaks to return (default 8)." }
+                    "topK": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Max peaks to return (default 8)." },
+                    "region": { "description": "Optional ITU region override (1/2/3 or itu-r1-es/itu-r2-us/itu-r3-jp)." }
                 },
                 "required": ["startHz", "endHz"]
             }),
@@ -132,12 +133,13 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_identify_signal".to_string(),
-            description: "Measure OBW, PAPR, CTCSS/RDS, and run deterministic Auto-ID with candidate decoder suggestions.".to_string(),
+            description: "Measure OBW, PAPR, spectral flatness, envelope/carrier/FSK features, SNR, and run deterministic Auto-ID with candidate decoder suggestions on the configured --device. Errors if no --device is configured.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "freqHz": { "type": "number", "description": "Target frequency in Hz." },
-                    "dwellMs": { "type": "integer", "minimum": 200, "maximum": 10000, "description": "Observation window in ms." }
+                    "dwellMs": { "type": "integer", "minimum": 200, "maximum": 10000, "description": "Observation window in ms." },
+                    "region": { "description": "Optional ITU region override (1/2/3 or itu-r1-es/itu-r2-us/itu-r3-jp)." }
                 },
                 "required": ["freqHz"]
             }),
@@ -145,13 +147,13 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_decode".to_string(),
-            description: "Activate a native decoder (auto-tunes standard protocol frequency if freqHz omitted) and return deduplicated frames (<=4 KB).".to_string(),
+            description: "Decode IQ from the configured --device through the native front end and return deduplicated frames (<=4 KB). meteor-lrpt is not yet working and returns an explicit error. Errors if no --device is configured.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "protocol": { "type": "string", "description": "Decoder id (adsb, ais, aprs, acars, cw, dmr, lora, pocsag, vor, ft8, ft4, noaa-apt, meteor-lrpt)." },
-                    "freqHz": { "type": "number", "description": "Optional override frequency in Hz." },
-                    "durationMs": { "type": "integer", "minimum": 200, "maximum": 15000, "description": "Listen window in ms." }
+                    "protocol": { "type": "string", "description": "Decoder id (adsb, ais, aprs, acars, cw, dmr, lora, pocsag, vor, ft8, ft4, noaa-apt; meteor-lrpt returns not implemented)." },
+                    "freqHz": { "type": "number", "description": "Optional override frequency in Hz (omitting tunes standard protocol freq, or both AIS channels)." },
+                    "durationMs": { "type": "integer", "minimum": 200, "maximum": 30000, "description": "Listen window in ms (default 2000 for streaming, 15000 for ft8/ft4; SigMF reads full file unless capped)." }
                 },
                 "required": ["protocol"]
             }),
@@ -159,14 +161,14 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_listen".to_string(),
-            description: "Squelched demodulation to a local WAV/OGG-Opus clip path with SNR, CTCSS, and RDS metrics.".to_string(),
+            description: "Demodulate a frequency on the configured --device to a local 48 kHz mono PCM16 WAV clip with measured in-channel power, noise floor, SNR, audio RMS/peak, and NFM CTCSS. Only WAV is implemented (no Opus or RDS). Errors if no --device is configured.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "freqHz": { "type": "number", "description": "Target frequency in Hz." },
-                    "mode": { "type": "string", "enum": ["wfm", "nfm", "am", "sam", "usb", "lsb", "cw", "raw"] },
+                    "mode": { "type": "string", "enum": ["wfm", "wfm_us", "nfm", "am", "sam", "usb", "lsb", "cw"] },
                     "durationSec": { "type": "number", "minimum": 0.5, "maximum": 60.0 },
-                    "format": { "type": "string", "enum": ["wav", "opus"] }
+                    "format": { "type": "string", "enum": ["wav"], "description": "Output clip format (only 'wav' is implemented)." }
                 },
                 "required": ["freqHz"]
             }),
@@ -174,13 +176,17 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_satellite".to_string(),
-            description: "Compute SGP4 pass predictions or launch an async Doppler-tracked capture returning a job_id.".to_string(),
+            description: "Compute SGP4 pass predictions from caller-supplied TLE elements (current within 14 days). action='capture' is not yet implemented over MCP.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["predict", "capture"] },
-                    "satellite": { "type": "string", "description": "Satellite name or NORAD ID (e.g. METEOR-M2 3, NOAA 19)." },
-                    "minElevationDeg": { "type": "number", "minimum": 0, "maximum": 90 }
+                    "satellite": { "type": "string", "description": "Satellite name or NORAD ID to select from tle (e.g. METEOR-M2 3, NOAA 19)." },
+                    "tle": { "type": "string", "description": "Required for predict: two- or three-line TLE text (this server does not download or store TLEs)." },
+                    "latDeg": { "type": "number", "minimum": -90, "maximum": 90, "description": "Observer latitude in degrees (default 40.4168)." },
+                    "lonDeg": { "type": "number", "minimum": -180, "maximum": 180, "description": "Observer longitude in degrees (default -3.7038)." },
+                    "altM": { "type": "number", "minimum": -9000, "maximum": 9000, "description": "Observer altitude in meters (default 667)." },
+                    "minElevationDeg": { "type": "number", "minimum": 0, "maximum": 90, "description": "Minimum pass elevation in degrees (default 10)." }
                 },
                 "required": ["action"]
             }),
@@ -188,11 +194,11 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_job_status".to_string(),
-            description: "Poll status and progress of an async RF job without blocking stdio.".to_string(),
+            description: "Poll status of an async RF job. Note: no MCP tool currently launches background jobs, so unknown jobId errors are returned.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "jobId": { "type": "string", "description": "Async job identifier returned by a long-running tool." }
+                    "jobId": { "type": "string", "description": "Async job identifier." }
                 },
                 "required": ["jobId"]
             }),
@@ -200,7 +206,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_job_cancel".to_string(),
-            description: "Cancel a running or queued async RF job cleanly and release its HardwareLease.".to_string(),
+            description: "Cancel a running async RF job. Note: no MCP tool currently launches background jobs, so unknown jobId errors are returned.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -212,12 +218,12 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_tune".to_string(),
-            description: "Tune center frequency, demodulator mode, and filter bandwidth subject to DeviceArbiter lease priority.".to_string(),
+            description: "Tune the configured live --device center frequency and update session mode/bandwidth. hardwareTuned is true only when a live SDR was tuned; SigMF recordings cannot be retuned outside their passband. Errors if no --device is configured.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "freqHz": { "type": "number", "description": "Target frequency in Hz." },
-                    "mode": { "type": "string", "enum": ["wfm", "nfm", "am", "sam", "usb", "lsb", "cw", "raw"] },
+                    "mode": { "type": "string", "enum": ["wfm", "wfm_us", "nfm", "am", "sam", "usb", "lsb", "cw", "raw"] },
                     "bandwidthHz": { "type": "number", "description": "Channel filter bandwidth in Hz." },
                     "vfo": { "type": "string", "description": "Optional VFO slice name." }
                 },
@@ -227,7 +233,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_vfo".to_string(),
-            description: "Create, select, update, or remove a shared zero-retune VfoSlice within the active LO passband.".to_string(),
+            description: "List DeviceArbiter VFO slices on the configured --device (action='list'). Slice creation/selection/update/removal are not yet implemented over MCP.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -243,7 +249,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_record_replay".to_string(),
-            description: "Start/stop SigMF v1.0.0 streaming recording or dump the last N seconds from the pre-trigger Instant Replay buffer.".to_string(),
+            description: "Not yet implemented over MCP; always returns an explicit error. Use `cq-sentinel record` or `cq-sentinel serve`.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -256,7 +262,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_sentinel".to_string(),
-            description: "Query or toggle autonomous watch/sentinel profiles and recent event log entries.".to_string(),
+            description: "Not yet implemented over MCP; always returns an explicit error. Use `cq-sentinel watch`.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -269,7 +275,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_panel".to_string(),
-            description: "Open the interactive CQ Studio MCP App panel (live spectrum/waterfall, tune controls, decoder toggles, target plot).".to_string(),
+            description: "Return the CQ Studio MCP App panel resource URI and connected cq-sentinel serve WebSocket URL.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -282,7 +288,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_tx_loopback".to_string(),
-            description: "Safety-gated loopback/SigMF-only TX control (real RF TX is blocked in MCP by TxSafetyInterlock).".to_string(),
+            description: "Safety-gated TX status only: real RF TX is always blocked over MCP by TxSafetyInterlock. Loopback TX actions (arm/disarm/send_cw) are not yet implemented.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
