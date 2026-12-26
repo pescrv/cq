@@ -2,6 +2,7 @@
 
 mod cli_ops;
 mod doctor;
+mod frontend;
 mod input;
 mod mcp;
 mod serve;
@@ -95,7 +96,7 @@ enum Commands {
         /// Target frequency in Hz.
         #[arg(long, default_value_t = 145_775_000)]
         freq: u64,
-        /// Demodulation mode (wfm, nfm, am, sam, usb, lsb, cw, raw).
+        /// Demodulation mode (wfm, `wfm_us`, nfm, am, sam, usb, lsb, cw).
         #[arg(long, default_value = "nfm")]
         mode: String,
         /// Sample rate in Hz.
@@ -152,12 +153,20 @@ enum Commands {
         /// Sample rate in Hz (overrides input metadata or decoder default).
         #[arg(long, alias = "rate")]
         sample_rate: Option<u32>,
-        /// Optional override frequency in Hz.
+        /// Signal frequency in Hz (USB dial for FT8/FT4). Devices default to the protocol's
+        /// standard frequency, recordings to their centre.
         #[arg(long)]
         freq: Option<u64>,
-        /// Observation window in ms (used when reading from `--device`).
-        #[arg(long, default_value_t = 500)]
-        duration_ms: u64,
+        /// Centre frequency of the IQ recording in Hz, when its metadata does not say.
+        #[arg(long)]
+        center_freq: Option<u64>,
+        /// UTC time of the recording's first sample, e.g. `2026-01-31T12:00:00Z`.
+        #[arg(long)]
+        start_utc: Option<String>,
+        /// How long to receive, in ms. Devices default to 10 s (FT8: 30 s, FT4: 15 s),
+        /// recordings to their full length.
+        #[arg(long)]
+        duration_ms: Option<u64>,
         /// List available decoders and their implementation status.
         #[arg(long)]
         list: bool,
@@ -173,9 +182,21 @@ enum Commands {
     },
     /// Predict satellite passes with SGP4 + Doppler scheduling.
     Sat {
-        /// Optional path to a 2/3-line TLE file (defaults to built-in NOAA 19 sample TLE).
+        /// TLE file with current elements for one or more satellites. Required unless `--demo`.
         #[arg(long)]
         tle: Option<String>,
+        /// Satellite name or NORAD ID to pick from the TLE file.
+        #[arg(long)]
+        satellite: Option<String>,
+        /// Show an example with built-in January 2025 NOAA 19 elements (not a real prediction).
+        #[arg(long)]
+        demo: bool,
+        /// Predict even if the elements are more than 14 days old.
+        #[arg(long)]
+        allow_stale: bool,
+        /// Prediction start in UTC, e.g. `2026-01-31T12:00:00Z` (defaults to now).
+        #[arg(long)]
+        start: Option<String>,
         /// Observer latitude in degrees.
         #[arg(long, default_value_t = 40.4168)]
         lat: f64,
@@ -388,6 +409,8 @@ fn main() -> ExitCode {
             input,
             sample_rate,
             freq,
+            center_freq,
+            start_utc,
             duration_ms,
             list,
             device,
@@ -398,6 +421,8 @@ fn main() -> ExitCode {
             input: input.as_deref(),
             sample_rate,
             freq_hz: freq,
+            center_freq_hz: center_freq,
+            start_utc: start_utc.as_deref(),
             duration_ms,
             list,
             device: device.as_deref(),
@@ -406,6 +431,10 @@ fn main() -> ExitCode {
         }),
         Commands::Sat {
             tle,
+            satellite,
+            demo,
+            allow_stale,
+            start,
             lat,
             lon,
             alt,
@@ -413,16 +442,20 @@ fn main() -> ExitCode {
             min_el,
             downlink_hz,
             json,
-        } => cli_ops::cmd_sat(
-            tle.as_deref(),
-            lat,
-            lon,
-            alt,
+        } => cli_ops::cmd_sat(&cli_ops::SatArgs {
+            tle_file: tle.as_deref(),
+            satellite: satellite.as_deref(),
+            demo,
+            allow_stale,
+            start_utc: start.as_deref(),
+            lat_deg: lat,
+            lon_deg: lon,
+            alt_m: alt,
             hours,
-            min_el,
+            min_el_deg: min_el,
             downlink_hz,
-            json,
-        ),
+            json_out: json,
+        }),
         Commands::Record {
             freq,
             sample_rate,

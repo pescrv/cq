@@ -449,7 +449,7 @@ fn put_bits_msb(buf: &mut [u8], bit_offset: usize, bit_len: usize, val: u64) {
 }
 
 fn build_hdlc_ais_bits(payload: &[u8]) -> Vec<u8> {
-    let mut hdlc: Vec<u8> = payload.iter().map(|&v| v.reverse_bits()).collect();
+    let mut hdlc = payload.to_vec();
     let fcs = ais::crc16_ccitt_ais(&hdlc);
     hdlc.push((fcs & 0xFF) as u8);
     hdlc.push((fcs >> 8) as u8);
@@ -1688,11 +1688,17 @@ fn vor_composite_bearing_awgn_morse_id_and_noise_rejection() {
     }
 
     // 4-second composite with 1020 Hz Morse station ID "SFO".
-    let sig_id = vor::synthesize_vor_composite(142.0, Some("SFO"), 4.0, fs);
-    let mut dec_id = VorDecoder::with_window_sec(spec.clone(), 4.0);
+    // The silence before it shows that the identifier was not cut.
+    let mut sig_id = vor::synthesize_vor_composite(142.0, None, 1.0, fs);
+    sig_id.extend(vor::synthesize_vor_composite(142.0, Some("SFO"), 4.0, fs));
+    let mut dec_id = VorDecoder::new(spec.clone());
     let ev_id = dec_id.push_audio_or_iq(&sig_id, fs);
-    assert_eq!(ev_id.len(), 1);
-    assert_eq!(ev_id[0].payload["station_id"], "SFO");
+    assert_eq!(ev_id.len(), 5);
+    assert_eq!(ev_id[4].payload["station_id"], "SFO");
+    // Bearing windows are shorter than the identifier: no letters from half of it.
+    for event in &ev_id[..4] {
+        assert!(event.payload["station_id"].is_null(), "{event:?}");
+    }
 
     // Reject pure noise and unmodulated 30 Hz tone (missing 9960 Hz FM subcarrier).
     let noise: Vec<f32> = (0..fs * 2).map(|_| rng.normal(0.5) as f32).collect();

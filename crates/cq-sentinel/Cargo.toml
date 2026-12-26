@@ -23,6 +23,7 @@ cq-dsp.workspace = true
 cq-engine.workspace = true
 cq-hw.workspace = true
 cq-protocol.workspace = true
+num-complex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

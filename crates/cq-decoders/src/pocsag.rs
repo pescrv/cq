@@ -115,6 +115,8 @@ struct PolarityDecoder {
     batch_offset: usize,
     batch: [u32; BATCH_CODEWORDS],
     addr: u32,
+    /// An address codeword was received: message codewords belong to someone.
+    has_addr: bool,
     func: u8,
     msg_type: PocsagMsgType,
     msg: String,
@@ -132,6 +134,7 @@ impl PolarityDecoder {
             batch_offset: 0,
             batch: [0; BATCH_CODEWORDS],
             addr: 0,
+            has_addr: false,
             func: 0,
             msg_type: PocsagMsgType::Alphanumeric,
             msg: String::new(),
@@ -147,6 +150,7 @@ impl PolarityDecoder {
         self.batch_offset = 0;
         self.batch = [0; BATCH_CODEWORDS];
         self.addr = 0;
+        self.has_addr = false;
         self.func = 0;
         self.msg_type = PocsagMsgType::Alphanumeric;
         self.msg.clear();
@@ -213,11 +217,17 @@ impl PolarityDecoder {
 
             if cw == IDLE_CODEWORD {
                 self.flush_message(out);
+                self.has_addr = false;
                 continue;
             }
 
             let is_message = (cw & 0x8000_0000) != 0;
             if is_message {
+                // Text with no address cannot be attributed; it is almost always another
+                // baud rate being read as this one.
+                if !self.has_addr {
+                    continue;
+                }
                 self.corrected_errors += bit_errs;
                 let data = (cw >> 11) & 0x000F_FFFF;
                 match self.msg_type {
@@ -251,6 +261,7 @@ impl PolarityDecoder {
                 } else {
                     PocsagMsgType::Alphanumeric
                 };
+                self.has_addr = true;
                 self.addr = (((cw >> 13) & 0x0003_FFFF) << 3) | ((slot as u32) >> 1);
                 self.corrected_errors = bit_errs;
             }
@@ -386,6 +397,25 @@ impl PocsagDecoder {
     }
 }
 
+impl PocsagDecoder {
+    fn event(&self, m: &PocsagMessage, ts: f64) -> DecodedEvent {
+        DecodedEvent {
+            decoder_id: self.spec.id.to_string(),
+            timestamp_utc: format!("{ts:.3}s"),
+            freq_hz: self.spec.default_freq_r1_hz,
+            snr_db_x10: None,
+            payload: serde_json::json!({
+                "baud": m.baud,
+                "address": m.address,
+                "function": m.function,
+                "msg_type": m.msg_type.as_str(),
+                "text": m.text,
+                "corrected_errors": m.corrected_errors,
+            }),
+        }
+    }
+}
+
 impl StreamingDecoder for PocsagDecoder {
     fn spec(&self) -> &DecoderSpec {
         &self.spec
@@ -398,20 +428,15 @@ impl StreamingDecoder for PocsagDecoder {
         }
         self.process_discriminator(samples, sample_rate_hz)
             .into_iter()
-            .map(|m| DecodedEvent {
-                decoder_id: self.spec.id.to_string(),
-                timestamp_utc: format!("{ts:.3}s"),
-                freq_hz: self.spec.default_freq_r1_hz,
-                snr_db_x10: None,
-                payload: serde_json::json!({
-                    "baud": m.baud,
-                    "address": m.address,
-                    "function": m.function,
-                    "msg_type": m.msg_type.as_str(),
-                    "text": m.text,
-                    "corrected_errors": m.corrected_errors,
-                }),
-            })
+            .map(|m| self.event(&m, ts))
+            .collect()
+    }
+
+    fn flush_events(&mut self) -> Vec<DecodedEvent> {
+        let ts = self.elapsed_sec;
+        self.flush()
+            .into_iter()
+            .map(|m| self.event(&m, ts))
             .collect()
     }
 
