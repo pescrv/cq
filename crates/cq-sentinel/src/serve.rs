@@ -108,6 +108,7 @@ pub struct ServeState {
     pub sigmf_annotations: Vec<SigmfAnnotation>,
     pub recorder: RecorderState,
     pub rigctl: RigctlState,
+    rigctl_clients: usize,
     pub aprs_igate: AprsIgateStatus,
     pub safety_mode: McpSafetyMode,
     pub tx: TxState,
@@ -207,6 +208,7 @@ impl ServeState {
                 host: Some(rigctl_host),
                 port: enable_rigctl.then_some(rigctl_port),
             },
+            rigctl_clients: 0,
             aprs_igate: AprsIgateStatus {
                 enabled: false,
                 connected: false,
@@ -265,6 +267,7 @@ impl ServeState {
         self.recorder.active = false;
         self.sigmf.active = false;
         self.rigctl.listening = false;
+        self.rigctl_clients = 0;
         self.rigctl.client_connected = Some(false);
         if let Some(lease_id) = self.active_lease_id.take() {
             self.arbiter.release_lease("sim:0", lease_id);
@@ -465,7 +468,8 @@ impl ServeState {
 
     /// Encode a binary frame (optionally wrapped in a Thin-Stream envelope) and account
     /// its byte length against `thin_stream_budget` when `thin_stream` is enabled.
-    /// Returns `None` if the encoded frame is empty or exceeds the remaining budget.
+    /// Returns `None` if the raw payload is empty, exceeds `u32::MAX`, or exceeds the
+    /// remaining budget.
     pub fn encode_frame_with_budget(
         &mut self,
         tag: BinaryFrameTag,
@@ -473,19 +477,21 @@ impl ServeState {
         raw: Vec<u8>,
         thin_stream: bool,
     ) -> Option<Vec<u8>> {
+        if raw.is_empty() {
+            return None;
+        }
         let frame = if thin_stream {
-            ThinStreamPacket::new(tag, seq, raw)
-                .map(|p| p.encode())
-                .unwrap_or_default()
+            ThinStreamPacket::new(tag, seq, raw).ok()?.encode()
         } else {
             raw
         };
-        if frame.is_empty() {
-            return None;
-        }
         if thin_stream {
             self.refresh_thin_stream_window();
-            let len = u32::try_from(frame.len()).unwrap_or(u32::MAX);
+            let Ok(len) = u32::try_from(frame.len()) else {
+                self.thin_stream_budget.dropped_frames =
+                    self.thin_stream_budget.dropped_frames.saturating_add(1);
+                return None;
+            };
             if !self.thin_stream_budget.try_consume(len) {
                 return None;
             }
@@ -494,14 +500,47 @@ impl ServeState {
     }
 }
 
+/// Upper bound for Bridge RPC frequency parameters (1 THz, safely fits in `u64`).
+const MAX_RPC_FREQ_HZ: f64 = 1_000_000_000_000.0;
+
+/// Upper bound for Bridge RPC sample rate parameters (`u32::MAX`).
+const MAX_RPC_SAMPLE_RATE_HZ: f64 = u32::MAX as f64;
+
+/// Maximum accepted inbound WebSocket text payload size for JSON-RPC requests (256 KiB).
+const MAX_WS_TEXT_PAYLOAD_BYTES: usize = 256 * 1024;
+
 const MAX_CW_LOOPBACK_SAMPLES: usize = 12_000 * 30;
 const CW_LOOPBACK_SAMPLE_RATE_HZ: f32 = 12_000.0;
 
+fn parse_rpc_freq_u64(freq: f64) -> Option<u64> {
+    if freq.is_finite() && (0.0..=MAX_RPC_FREQ_HZ).contains(&freq) {
+        Some(freq.round() as u64)
+    } else {
+        None
+    }
+}
+
+fn validate_rpc_sample_rate(val: &Value) -> Result<f64, &'static str> {
+    let Some(sr) = val.as_f64() else {
+        return Err("sample rate must be a positive finite number");
+    };
+    if !(sr.is_finite() && sr > 0.0 && sr <= MAX_RPC_SAMPLE_RATE_HZ) {
+        return Err("sample rate must be finite and in (0, u32::MAX]");
+    }
+    Ok(sr)
+}
+
 fn check_tx_loopback_ready(state: &mut ServeState) -> Result<(), &'static str> {
+    let Some(freq_u64) = parse_rpc_freq_u64(state.tx.freq_hz) else {
+        state.tx.band_allowed = false;
+        let msg = "TX frequency must be finite and non-negative";
+        state.tx.last_error = Some(msg.to_string());
+        return Err(msg);
+    };
     let allowed = state
         .tx_pipeline
         .interlock()
-        .validate_tx_frequency(state.tx.freq_hz.round() as u64)
+        .validate_tx_frequency(freq_u64)
         .is_ok();
     state.tx.band_allowed = allowed;
     if state.tx.backend != TxBackend::Loopback {
@@ -547,8 +586,14 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
         BridgeRpcCall::EngineGetState => BridgeRpcResponse::success(id, state.snapshot())
             .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
         BridgeRpcCall::TunerSetFrequency(p) => {
-            state.center_freq_hz = p.freq.max(0.0);
-            let _ = state.sim.tune(state.center_freq_hz.round() as u64);
+            let Some(freq_u64) = parse_rpc_freq_u64(p.freq) else {
+                return BridgeRpcResponse::failure(
+                    id,
+                    "frequency must be finite and in 0..=1_000_000_000_000 Hz",
+                );
+            };
+            state.center_freq_hz = p.freq;
+            let _ = state.sim.tune(freq_u64);
             BridgeRpcResponse::success(id, json!({ "centerFreq": state.center_freq_hz }))
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
@@ -574,24 +619,38 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::SourceSetParams(p) => {
-            let apply_kv = |st: &mut ServeState, key: &str, val: Value| {
-                if (key == "sample_rate" || key == "sampleRate") && val.as_f64().is_some() {
-                    if let Some(sr) = val.as_f64().filter(|r| r.is_finite() && *r > 0.0) {
-                        st.sample_rate_hz = sr;
-                        st.view_bandwidth = sr;
-                    }
+            let mut staged: Vec<(String, Value)> = Vec::new();
+            let mut new_sample_rate: Option<f64> = None;
+
+            let mut collect = |key: &str, val: Value| -> Result<(), &'static str> {
+                if key == "sample_rate" || key == "sampleRate" {
+                    let sr = validate_rpc_sample_rate(&val)?;
+                    new_sample_rate = Some(sr);
                 }
-                st.source_params.insert(key.to_string(), val);
+                staged.push((key.to_string(), val));
+                Ok(())
             };
+
             if let Some(key) = p.key.as_deref() {
                 if let Some(val) = p.value {
-                    apply_kv(state, key, val);
+                    if let Err(msg) = collect(key, val) {
+                        return BridgeRpcResponse::failure(id, msg);
+                    }
                 }
             }
             if let Some(Value::Object(map)) = p.params {
                 for (k, v) in map {
-                    apply_kv(state, &k, v);
+                    if let Err(msg) = collect(&k, v) {
+                        return BridgeRpcResponse::failure(id, msg);
+                    }
                 }
+            }
+            if let Some(sr) = new_sample_rate {
+                state.sample_rate_hz = sr;
+                state.view_bandwidth = sr;
+            }
+            for (k, v) in staged {
+                state.source_params.insert(k, v);
             }
             let schema = state.hardware_schema(p.source.as_deref());
             BridgeRpcResponse::success(
@@ -694,6 +753,9 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
             if trimmed.is_empty() {
                 return BridgeRpcResponse::failure(id, "SigMF path must not be empty");
             }
+            if trimmed.contains('\0') {
+                return BridgeRpcResponse::failure(id, "SigMF path must not contain NUL bytes");
+            }
             let data_path = if let Some(stem) = trimmed.strip_suffix(".sigmf-meta") {
                 format!("{stem}.sigmf-data")
             } else if trimmed.ends_with(".sigmf-data") {
@@ -713,12 +775,28 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
         BridgeRpcCall::TxGetStatus => BridgeRpcResponse::success(id, state.tx.clone())
             .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
         BridgeRpcCall::TxConfigure(p) => {
-            if let Some(freq) = p.freq_hz {
+            let validated_freq = if let Some(freq) = p.freq_hz {
+                let Some(freq_u64) = parse_rpc_freq_u64(freq) else {
+                    return BridgeRpcResponse::failure(
+                        id,
+                        "TX frequency must be finite and in 0..=1_000_000_000_000 Hz",
+                    );
+                };
+                Some((freq, freq_u64))
+            } else {
+                None
+            };
+            if let Some(gain) = p.tx_gain_db {
+                if !gain.is_finite() {
+                    return BridgeRpcResponse::failure(id, "TX gain must be finite");
+                }
+            }
+            if let Some((freq, freq_u64)) = validated_freq {
                 state.tx.freq_hz = freq;
                 let allowed = state
                     .tx_pipeline
                     .interlock()
-                    .validate_tx_frequency(freq.round() as u64)
+                    .validate_tx_frequency(freq_u64)
                     .is_ok();
                 state.tx.band_allowed = allowed;
                 if !allowed {
@@ -748,7 +826,15 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::TxSetArmed(p) => {
-            let freq_u64 = state.tx.freq_hz.round() as u64;
+            let Some(freq_u64) = parse_rpc_freq_u64(state.tx.freq_hz) else {
+                state.tx_pipeline.stop(None);
+                state.tx.band_allowed = false;
+                state.tx.armed = false;
+                state.tx.transmitting = false;
+                let msg = "TX frequency must be finite and non-negative";
+                state.tx.last_error = Some(msg.to_string());
+                return BridgeRpcResponse::failure(id, msg);
+            };
             let allowed = state
                 .tx_pipeline
                 .interlock()
@@ -913,10 +999,21 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::VfoCreate(p) => {
+            if p.name.trim().is_empty() {
+                return BridgeRpcResponse::failure(id, "VFO name must not be empty");
+            }
+            let offset = p.offset.unwrap_or(0.0);
+            if !offset.is_finite() {
+                return BridgeRpcResponse::failure(id, "VFO offset must be finite");
+            }
+            let bandwidth = p.bandwidth.unwrap_or(12_500.0);
+            if !(bandwidth.is_finite() && bandwidth > 0.0) {
+                return BridgeRpcResponse::failure(id, "VFO bandwidth must be finite and positive");
+            }
             state.vfos.push(VfoSummary {
                 name: p.name.clone(),
-                offset: p.offset.unwrap_or(0.0),
-                bandwidth: p.bandwidth.unwrap_or(12_500.0),
+                offset,
+                bandwidth,
                 reference: 0,
             });
             BridgeRpcResponse::success(id, json!({ "name": p.name }))
@@ -935,6 +1032,9 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::VfoSetOffset(p) => {
+            if !p.offset.is_finite() {
+                return BridgeRpcResponse::failure(id, "VFO offset must be finite");
+            }
             let target = p.vfo.unwrap_or_else(|| state.selected_vfo.clone());
             let Some(vfo) = state.vfos.iter_mut().find(|v| v.name == target) else {
                 return BridgeRpcResponse::failure(id, format!("unknown VFO: {target}"));
@@ -963,11 +1063,22 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::RadioSetBandwidth(p) => {
+            if !(p.bandwidth.is_finite() && p.bandwidth > 0.0) {
+                return BridgeRpcResponse::failure(
+                    id,
+                    "radio bandwidth must be finite and positive",
+                );
+            }
             state.radio.bandwidth = Some(p.bandwidth);
             BridgeRpcResponse::success(id, json!({ "bandwidth": p.bandwidth }))
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::RadioSetSquelch(p) => {
+            if let Some(lv) = p.level {
+                if !lv.is_finite() {
+                    return BridgeRpcResponse::failure(id, "squelch level must be finite");
+                }
+            }
             if let Some(en) = p.enabled {
                 state.radio.squelch_enabled = Some(en);
             }
@@ -1012,6 +1123,9 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::FftSetRange(p) => {
+            if !(p.min.is_finite() && p.max.is_finite() && p.min < p.max) {
+                return BridgeRpcResponse::failure(id, "FFT range requires finite min < max");
+            }
             state.fft_min = p.min;
             state.fft_max = p.max;
             BridgeRpcResponse::success(id, json!({ "min": p.min, "max": p.max }))
@@ -1044,6 +1158,9 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::AprsIgateConfigure(p) => {
+            if p.port == Some(0) {
+                return BridgeRpcResponse::failure(id, "APRS IGate port must be in 1..=65535");
+            }
             if let Some(en) = p.enabled {
                 state.aprs_igate.enabled = en;
             }
@@ -1111,6 +1228,9 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
             )
         }
         RigctlCommand::SetMode { mode, passband_hz } => {
+            if mode.trim().is_empty() {
+                return (RigctlResponse::Report(-1).format_wire(), false);
+            }
             state.radio.mode = Some(mode);
             if passband_hz > 0 {
                 state.radio.bandwidth = Some(passband_hz as f32);
@@ -1126,6 +1246,9 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
             false,
         ),
         RigctlCommand::SetVfo(name) => {
+            if name.trim().is_empty() {
+                return (RigctlResponse::Report(-1).format_wire(), false);
+            }
             state.selected_vfo = name;
             (RigctlResponse::Report(0).format_wire(), false)
         }
@@ -1149,6 +1272,9 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
             (RigctlResponse::Level(val).format_wire(), false)
         }
         RigctlCommand::SetLevel { name, value } => {
+            if !value.is_finite() {
+                return (RigctlResponse::Report(-1).format_wire(), false);
+            }
             if name.eq_ignore_ascii_case("SQL") {
                 state.radio.squelch_level = Some(value as f32);
             }
@@ -1185,6 +1311,78 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
     }
 }
 
+struct WsClientGuard<'a> {
+    state: &'a Arc<Mutex<ServeState>>,
+}
+
+impl Drop for WsClientGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.clients = st.clients.saturating_sub(1);
+        }
+    }
+}
+
+struct RigctlClientGuard<'a> {
+    state: &'a Arc<Mutex<ServeState>>,
+}
+
+impl Drop for RigctlClientGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.rigctl_clients = st.rigctl_clients.saturating_sub(1);
+            st.rigctl.client_connected = Some(st.rigctl_clients > 0);
+        }
+    }
+}
+
+fn format_socket_addr(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn handle_ws_text(
+    state: &Arc<Mutex<ServeState>>,
+    text: &str,
+) -> Result<(BridgeRpcResponse, bool), BridgeRpcResponse> {
+    if text.len() > MAX_WS_TEXT_PAYLOAD_BYTES {
+        return Err(BridgeRpcResponse::failure(
+            None,
+            format!("WebSocket text payload exceeds {MAX_WS_TEXT_PAYLOAD_BYTES}-byte limit"),
+        ));
+    }
+    let req: Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(err) => {
+            return Ok((
+                BridgeRpcResponse::failure(None, format!("invalid JSON: {err}")),
+                false,
+            ));
+        }
+    };
+    let fallback_id = req.get("id").and_then(Value::as_u64);
+    let parsed: Result<BridgeRpcRequest, _> = serde_json::from_value(req);
+    if let Ok(rpc) = parsed {
+        let wants_frames = matches!(rpc.call, BridgeRpcCall::SourceStart);
+        let Ok(mut st) = state.lock() else {
+            return Ok((
+                BridgeRpcResponse::failure(fallback_id, "internal server state lock poisoned"),
+                false,
+            ));
+        };
+        let resp = handle_bridge_rpc(&mut st, rpc);
+        Ok((resp, wants_frames))
+    } else {
+        Ok((
+            BridgeRpcResponse::failure(fallback_id, "unknown or invalid RPC method"),
+            false,
+        ))
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_stream: bool) {
     let Ok(mut reader) = ws::server_handshake(&mut stream) else {
@@ -1192,35 +1390,16 @@ fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_
     };
 
     if let Ok(mut st) = state.lock() {
-        st.clients += 1;
+        st.clients = st.clients.saturating_add(1);
     }
+    let _client_guard = WsClientGuard { state };
 
     while let Ok(msg) = ws::read_frame(&mut reader) {
         match msg {
             WsMessage::Text(text) => {
-                let req: Value = match serde_json::from_str(&text) {
-                    Ok(v) => v,
-                    Err(err) => {
-                        let resp = BridgeRpcResponse::failure(None, format!("invalid JSON: {err}"));
-                        let _ = ws::write_text(
-                            &mut stream,
-                            &serde_json::to_string(&resp).unwrap_or_default(),
-                        );
-                        continue;
-                    }
-                };
-                let parsed: Result<BridgeRpcRequest, _> = serde_json::from_value(req.clone());
-                let (resp, push_frames) = if let Ok(rpc) = parsed {
-                    let wants_frames = matches!(rpc.call, BridgeRpcCall::SourceStart);
-                    let mut st = state.lock().expect("state lock");
-                    let resp = handle_bridge_rpc(&mut st, rpc);
-                    (resp, wants_frames)
-                } else {
-                    let id = req.get("id").and_then(Value::as_u64);
-                    (
-                        BridgeRpcResponse::failure(id, "unknown or invalid RPC method"),
-                        false,
-                    )
+                let (resp, push_frames, close_after) = match handle_ws_text(state, &text) {
+                    Ok((resp, push_frames)) => (resp, push_frames, false),
+                    Err(resp) => (resp, false, true),
                 };
 
                 if ws::write_text(
@@ -1231,10 +1410,16 @@ fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_
                 {
                     break;
                 }
+                if close_after {
+                    let _ = ws::write_close(&mut stream);
+                    break;
+                }
 
                 if push_frames {
                     let frames: Vec<Vec<u8>> = {
-                        let mut st = state.lock().expect("state lock");
+                        let Ok(mut st) = state.lock() else {
+                            break;
+                        };
                         let (sfft, smtr) = st.sample_sfft_and_smtr();
                         let seq1 = st.next_seq();
                         let seq2 = st.next_seq();
@@ -1291,7 +1476,9 @@ fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_
                 // Allow clients to request a fresh SFFT+SMTR snapshot with b"SYNC".
                 if data == b"SYNC" {
                     let frames: Vec<Vec<u8>> = {
-                        let mut st = state.lock().expect("state lock");
+                        let Ok(mut st) = state.lock() else {
+                            break;
+                        };
                         let (sfft, smtr) = st.sample_sfft_and_smtr();
                         let seq1 = st.next_seq();
                         let seq2 = st.next_seq();
@@ -1332,10 +1519,6 @@ fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_
             }
         }
     }
-
-    if let Ok(mut st) = state.lock() {
-        st.clients = st.clients.saturating_sub(1);
-    }
 }
 
 fn handle_rigctl_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>) {
@@ -1344,8 +1527,10 @@ fn handle_rigctl_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>) {
         Err(_) => return,
     };
     if let Ok(mut st) = state.lock() {
+        st.rigctl_clients = st.rigctl_clients.saturating_add(1);
         st.rigctl.client_connected = Some(true);
     }
+    let _rigctl_guard = RigctlClientGuard { state };
     let mut buf = Vec::with_capacity(128);
     loop {
         buf.clear();
@@ -1385,9 +1570,6 @@ fn handle_rigctl_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>) {
         if close {
             break;
         }
-    }
-    if let Ok(mut st) = state.lock() {
-        st.rigctl.client_connected = Some(false);
     }
 }
 
@@ -1465,7 +1647,7 @@ pub fn run_serve(cfg: ServeConfig) -> ExitCode {
 /// is triggered.
 #[allow(clippy::too_many_lines)]
 pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle) -> ExitCode {
-    let ws_addr = format!("{}:{}", cfg.ws_host, cfg.ws_port);
+    let ws_addr = format_socket_addr(&cfg.ws_host, cfg.ws_port);
     let ws_listener = match TcpListener::bind(&ws_addr) {
         Ok(l) => l,
         Err(err) => {
@@ -1480,7 +1662,7 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
     }
 
     let rigctl_listener = if cfg.enable_rigctl {
-        let addr = format!("{}:{}", cfg.rigctl_host, cfg.rigctl_port);
+        let addr = format_socket_addr(&cfg.rigctl_host, cfg.rigctl_port);
         match TcpListener::bind(&addr) {
             Ok(l) => Some(l),
             Err(err) => {
@@ -1507,7 +1689,7 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
     let session_info = SessionInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         pid: std::process::id(),
-        ws_url: format!("ws://{}:{bound_ws_port}", cfg.ws_host),
+        ws_url: format!("ws://{}", format_socket_addr(&cfg.ws_host, bound_ws_port)),
         ws_port: bound_ws_port,
         rigctl_port: bound_rigctl_port,
         thin_stream: cfg.thin_stream,
@@ -1696,8 +1878,279 @@ mod tests {
         assert!(state
             .encode_frame_with_budget(BinaryFrameTag::Meter, 1, Vec::new(), false)
             .is_none());
+        assert!(state
+            .encode_frame_with_budget(BinaryFrameTag::Meter, 2, Vec::new(), true)
+            .is_none());
         assert_eq!(state.thin_stream_budget.used_bytes_per_sec, 0);
         assert_eq!(state.thin_stream_budget.dropped_frames, 0);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn handle_bridge_rpc_rejects_boundary_and_non_finite_params() {
+        use cq_protocol::{
+            AprsIgateConfigureParams, FftSetRangeParams, RadioSetBandwidthParams,
+            RadioSetSquelchParams, SigmfLoadParams, SourceSetParams, TunerSetFrequencyParams,
+            TxConfigureParams, VfoCreateParams, VfoSetOffsetParams,
+        };
+
+        let mut st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, true);
+        let init_freq = st.center_freq_hz;
+        let init_sr = st.sample_rate_hz;
+        let init_tx_freq = st.tx.freq_hz;
+
+        // NaN, negative, infinite, and extreme frequencies are rejected without mutating state.
+        for bad_freq in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 1.0e15] {
+            let r = call(
+                &mut st,
+                1,
+                BridgeRpcCall::TunerSetFrequency(TunerSetFrequencyParams {
+                    freq: bad_freq,
+                    vfo: None,
+                    mode: None,
+                }),
+            );
+            assert!(!r.ok, "expected failure for freq {bad_freq:?}");
+            assert_eq!(st.center_freq_hz, init_freq);
+
+            let tx = call(
+                &mut st,
+                2,
+                BridgeRpcCall::TxConfigure(TxConfigureParams {
+                    freq_hz: Some(bad_freq),
+                    ..TxConfigureParams::default()
+                }),
+            );
+            assert!(!tx.ok, "expected failure for tx freq {bad_freq:?}");
+            assert_eq!(st.tx.freq_hz, init_tx_freq);
+        }
+
+        // Non-finite TX gain rejected without mutating state.
+        assert!(
+            !call(
+                &mut st,
+                3,
+                BridgeRpcCall::TxConfigure(TxConfigureParams {
+                    tx_gain_db: Some(f32::NAN),
+                    ..TxConfigureParams::default()
+                }),
+            )
+            .ok
+        );
+
+        // Invalid / zero / overflow / non-numeric sample rates rejected atomically.
+        for bad_sr in [
+            json!(0),
+            json!(-1024),
+            json!(1.0e15),
+            json!("fast"),
+            json!(null),
+        ] {
+            let r = call(
+                &mut st,
+                4,
+                BridgeRpcCall::SourceSetParams(SourceSetParams {
+                    source: None,
+                    key: Some("gain".to_string()),
+                    value: Some(json!(99.0)),
+                    params: Some(json!({ "sampleRate": bad_sr })),
+                }),
+            );
+            assert!(!r.ok, "expected failure for sampleRate {bad_sr}");
+            assert_eq!(st.sample_rate_hz, init_sr);
+            assert!(
+                !st.source_params.contains_key("gain"),
+                "staged params must not commit on validation failure"
+            );
+        }
+
+        // SigMF NUL byte rejected.
+        assert!(
+            !call(
+                &mut st,
+                5,
+                BridgeRpcCall::SigmfLoad(SigmfLoadParams {
+                    path: "/tmp/bad\0.sigmf-meta".to_string(),
+                    auto_start: None,
+                }),
+            )
+            .ok
+        );
+
+        // VFO empty name, non-finite offset, non-positive bandwidth rejected.
+        assert!(
+            !call(
+                &mut st,
+                6,
+                BridgeRpcCall::VfoCreate(VfoCreateParams {
+                    name: "  ".to_string(),
+                    offset: None,
+                    mode: None,
+                    bandwidth: None,
+                }),
+            )
+            .ok
+        );
+        assert!(
+            !call(
+                &mut st,
+                7,
+                BridgeRpcCall::VfoCreate(VfoCreateParams {
+                    name: "Bad".to_string(),
+                    offset: Some(f64::NAN),
+                    mode: None,
+                    bandwidth: None,
+                }),
+            )
+            .ok
+        );
+        assert!(
+            !call(
+                &mut st,
+                8,
+                BridgeRpcCall::VfoCreate(VfoCreateParams {
+                    name: "Bad".to_string(),
+                    offset: None,
+                    mode: None,
+                    bandwidth: Some(0.0),
+                }),
+            )
+            .ok
+        );
+        assert!(
+            !call(
+                &mut st,
+                9,
+                BridgeRpcCall::VfoSetOffset(VfoSetOffsetParams {
+                    vfo: Some("Radio".to_string()),
+                    offset: f64::INFINITY,
+                }),
+            )
+            .ok
+        );
+
+        // Radio bandwidth and squelch level validation.
+        assert!(
+            !call(
+                &mut st,
+                10,
+                BridgeRpcCall::RadioSetBandwidth(RadioSetBandwidthParams {
+                    bandwidth: f32::NAN,
+                    radio_name: None,
+                }),
+            )
+            .ok
+        );
+        assert!(
+            !call(
+                &mut st,
+                11,
+                BridgeRpcCall::RadioSetBandwidth(RadioSetBandwidthParams {
+                    bandwidth: -10.0,
+                    radio_name: None,
+                }),
+            )
+            .ok
+        );
+        assert!(
+            !call(
+                &mut st,
+                12,
+                BridgeRpcCall::RadioSetSquelch(RadioSetSquelchParams {
+                    enabled: Some(true),
+                    level: Some(f32::NEG_INFINITY),
+                    radio_name: None,
+                }),
+            )
+            .ok
+        );
+
+        // FFT range requires finite min < max.
+        for (min, max) in [(-10.0, -10.0), (0.0, -50.0), (f32::NAN, 0.0)] {
+            assert!(
+                !call(
+                    &mut st,
+                    13,
+                    BridgeRpcCall::FftSetRange(FftSetRangeParams { min, max }),
+                )
+                .ok
+            );
+        }
+
+        // APRS IGate port 0 rejected.
+        assert!(
+            !call(
+                &mut st,
+                14,
+                BridgeRpcCall::AprsIgateConfigure(AprsIgateConfigureParams {
+                    port: Some(0),
+                    ..AprsIgateConfigureParams::default()
+                }),
+            )
+            .ok
+        );
+    }
+
+    #[test]
+    fn handle_ws_text_rejects_oversized_payload_and_format_socket_addr_brackets_ipv6() {
+        let state = Arc::new(Mutex::new(ServeState::new(
+            5259,
+            "127.0.0.1".to_string(),
+            4532,
+            false,
+        )));
+        let oversized = "x".repeat(MAX_WS_TEXT_PAYLOAD_BYTES + 1);
+        let err = handle_ws_text(&state, &oversized)
+            .expect_err("oversized WS text payload must be rejected");
+        assert!(!err.ok);
+        assert!(err.error.unwrap_or_default().contains("limit"));
+
+        // Exact boundary passes size guard (and fails as invalid JSON, not size limit).
+        let exact = "x".repeat(MAX_WS_TEXT_PAYLOAD_BYTES);
+        let (resp, push) = handle_ws_text(&state, &exact).expect("exact limit passes size guard");
+        assert!(!push);
+        assert!(!resp.ok);
+        assert!(resp.error.unwrap_or_default().starts_with("invalid JSON:"));
+
+        assert_eq!(format_socket_addr("127.0.0.1", 5259), "127.0.0.1:5259");
+        assert_eq!(format_socket_addr("::1", 5259), "[::1]:5259");
+        assert_eq!(format_socket_addr("[::1]", 5259), "[::1]:5259");
+    }
+
+    #[test]
+    fn client_drop_guards_clean_up_counters_accurately() {
+        let state = Arc::new(Mutex::new(ServeState::new(
+            5259,
+            "127.0.0.1".to_string(),
+            4532,
+            true,
+        )));
+        {
+            state.lock().unwrap().clients = 2;
+            let _g1 = WsClientGuard { state: &state };
+            {
+                let _g2 = WsClientGuard { state: &state };
+            }
+            assert_eq!(state.lock().unwrap().clients, 1);
+        }
+        assert_eq!(state.lock().unwrap().clients, 0);
+
+        {
+            let mut st = state.lock().unwrap();
+            st.rigctl_clients = 2;
+            st.rigctl.client_connected = Some(true);
+            drop(st);
+            let _r1 = RigctlClientGuard { state: &state };
+            {
+                let _r2 = RigctlClientGuard { state: &state };
+            }
+            let st = state.lock().unwrap();
+            assert_eq!(st.rigctl_clients, 1);
+            assert_eq!(st.rigctl.client_connected, Some(true));
+        }
+        let st = state.lock().unwrap();
+        assert_eq!(st.rigctl_clients, 0);
+        assert_eq!(st.rigctl.client_connected, Some(false));
     }
 
     fn call(state: &mut ServeState, id: u64, call: BridgeRpcCall) -> BridgeRpcResponse {
@@ -2676,6 +3129,8 @@ mod tests {
             "F inf",
             "S 2 VFOA",
             "L SQL abc",
+            "L SQL NaN",
+            "L SQL inf",
             "l",
         ] {
             assert_eq!(
