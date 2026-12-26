@@ -7,6 +7,11 @@
  * Zero fake/simulated RF data is ever generated client-side.
  */
 
+import {
+  DEFAULT_MAX_SYNC_BUFFERED_BYTES,
+  SYNC_FRAME_BYTES,
+  shouldSendSync,
+} from "../lib/syncLoop";
 import { LOCAL_DEFAULT_WS_URL, validateWsUrl } from "../lib/wsUrl";
 import type {
   BinaryFrameMagic,
@@ -284,7 +289,6 @@ interface PendingRpc {
 }
 
 const DEFAULT_WS_URL = LOCAL_DEFAULT_WS_URL;
-const SYNC_MAGIC = new Uint8Array([0x53, 0x59, 0x4e, 0x43]); // ASCII "SYNC"
 
 export class CqBridgeClient {
   private ws: WebSocket | null = null;
@@ -418,16 +422,39 @@ export class CqBridgeClient {
     this.callbacks.onConnectionState?.("disconnected");
   }
 
-  /** Request an immediate `SFFT` + `SMTR` snapshot pair from `cq-sentinel serve`. */
-  requestSync(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return;
+  /**
+   * Send a binary `"SYNC"` frame to request a fresh `SFFT` + `SMTR` snapshot.
+   * Returns `false` (no-op) when disconnected or when send-buffer backpressure
+   * exceeds `maxBufferedBytes`.
+   */
+  sendSync(maxBufferedBytes = DEFAULT_MAX_SYNC_BUFFERED_BYTES): boolean {
+    const ws = this.ws;
+    const connected = ws !== null && ws.readyState === WebSocket.OPEN;
+    const bufferedAmount =
+      ws && typeof ws.bufferedAmount === "number" ? ws.bufferedAmount : 0;
+    if (
+      !shouldSendSync({
+        connected,
+        running: true,
+        frozen: false,
+        bufferedAmount,
+        maxBufferedBytes,
+      })
+    ) {
+      return false;
     }
     try {
-      this.ws.send(SYNC_MAGIC);
+      ws!.send(SYNC_FRAME_BYTES);
+      return true;
     } catch (err) {
       this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
+      return false;
     }
+  }
+
+  /** Request an immediate `SFFT` + `SMTR` snapshot pair from `cq-sentinel serve`. */
+  requestSync(): void {
+    this.sendSync();
   }
 
   /** Send a typed JSON-RPC request over the active WebSocket. */
