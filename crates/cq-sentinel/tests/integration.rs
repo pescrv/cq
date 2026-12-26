@@ -1887,3 +1887,166 @@ fn serve_device_invalid_uri_and_bad_rate_fail_cleanly_with_json_error() {
     assert!(!human_err.status.success());
     assert!(String::from_utf8_lossy(&human_err.stderr).contains("bad://"));
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn serve_device_rtl_tcp_exposes_uri_and_streams_live_iq_changes() {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock rtl_tcp");
+    let rtl_port = listener.local_addr().expect("local addr").port();
+    let mode = Arc::new(AtomicU8::new(0)); // 0 = -fs/4 low amp, 1 = +fs/4 high amp
+    let stop = Arc::new(AtomicBool::new(false));
+    let mode_srv = Arc::clone(&mode);
+    let stop_srv = Arc::clone(&stop);
+
+    let mock_server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept rtl_tcp client");
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        // 12-byte RTL0 header: magic "RTL0", tuner R820T (5), gain count 29.
+        let mut hdr = [0u8; 12];
+        hdr[0..4].copy_from_slice(b"RTL0");
+        hdr[4..8].copy_from_slice(&5u32.to_be_bytes());
+        hdr[8..12].copy_from_slice(&29u32.to_be_bytes());
+        stream.write_all(&hdr).expect("write RTL0 header");
+        stream.flush().expect("flush RTL0 header");
+
+        // Drain the two initial 5-byte commands sent by open_device (rate + freq).
+        let mut cmd_buf = [0u8; 10];
+        stream
+            .read_exact(&mut cmd_buf)
+            .expect("read rate+freq cmds");
+
+        let mut cursor = 0u64;
+        let mut iq_buf = vec![0u8; 1024 * 2];
+        while !stop_srv.load(Ordering::Relaxed) {
+            let (frac, amp) = if mode_srv.load(Ordering::Relaxed) == 0 {
+                (-0.25_f32, 0.25_f32)
+            } else {
+                (0.25_f32, 0.70_f32)
+            };
+            for pair in iq_buf.chunks_exact_mut(2) {
+                let phase = std::f32::consts::TAU * frac * (cursor as f32);
+                let i = ((phase.cos() * amp) * 127.5 + 127.5)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let q = ((phase.sin() * amp) * 127.5 + 127.5)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                pair[0] = i;
+                pair[1] = q;
+                cursor = cursor.wrapping_add(1);
+            }
+            if stream.write_all(&iq_buf).is_err() {
+                break;
+            }
+            if mode_srv.load(Ordering::Relaxed) == 0 {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
+
+    let device_uri = format!("rtl_tcp://127.0.0.1:{rtl_port}");
+    let expected_id = format!("rtl_tcp:127.0.0.1:{rtl_port}");
+    let session_file = temp_path("serve-rtl-tcp-live.json");
+    let (guard, ws_port, _rigctl_port) = spawn_serve(
+        &session_file,
+        &[
+            "--device",
+            &device_uri,
+            "--freq",
+            "100000000",
+            "--rate",
+            "2048000",
+        ],
+    );
+
+    let (mut tx, mut rx) = ws_connect(ws_port);
+    let state = ws_rpc(&mut tx, &mut rx, r#"{"id":1,"method":"engine.getState"}"#);
+    assert_eq!(state["ok"], true);
+    assert_eq!(state["result"]["centerFreq"], json!(100_000_000.0));
+    assert_eq!(state["result"]["sampleRate"], json!(2_048_000.0));
+    assert_eq!(state["result"]["selectedSource"], json!(expected_id));
+    assert_eq!(state["result"]["sources"], json!([expected_id]));
+    assert_eq!(
+        state["result"]["hardwareSchema"]["selectedDevice"],
+        json!(expected_id)
+    );
+
+    // source.start emits RPC ok + exact live wire frame sizes (4128, 20, 144, 144, 40).
+    let start = ws_rpc(&mut tx, &mut rx, r#"{"id":2,"method":"source.start"}"#);
+    assert_eq!(start["ok"], true);
+    assert_eq!(start["result"]["running"], true);
+    let (_, f1) = read_ws_server_frame(&mut rx);
+    let (_, f2) = read_ws_server_frame(&mut rx);
+    let (_, f3) = read_ws_server_frame(&mut rx);
+    let (_, f4) = read_ws_server_frame(&mut rx);
+    let (_, f5) = read_ws_server_frame(&mut rx);
+    assert_eq!(
+        [f1.len(), f2.len(), f3.len(), f4.len(), f5.len()],
+        [4128, 20, 144, 144, 40]
+    );
+
+    let sfft1 = SfftFrame::decode(&f1).expect("decode sfft1");
+    let smtr1 = SmtrFrame::decode(&f2).expect("decode smtr1");
+    let scon1 = SconFrame::decode(&f4).expect("decode scon1");
+    let peak1 = sfft1
+        .bins
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .expect("peak1")
+        .0;
+    assert!(
+        peak1.abs_diff(256) <= 1,
+        "expected peak near 256, got {peak1}"
+    );
+    assert_eq!(scon1.snr_db, smtr1.vfo_snr_db);
+
+    // Switch live rtl_tcp IQ to +fs/4 high amplitude; drain TCP socket buffer via SYNC until observed.
+    mode.store(1, Ordering::Relaxed);
+    let mut saw_switched = false;
+    for _ in 0..2048 {
+        send_ws_masked_binary(&mut tx, b"SYNC");
+        let (op1, sf1) = read_ws_server_frame(&mut rx);
+        let (op2, sf2) = read_ws_server_frame(&mut rx);
+        assert_eq!([op1, op2], [0x2, 0x2]);
+        let sfft2 = SfftFrame::decode(&sf1).expect("decode sfft2");
+        let smtr2 = SmtrFrame::decode(&sf2).expect("decode smtr2");
+        let peak2 = sfft2
+            .bins
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .expect("peak2")
+            .0;
+        if peak2.abs_diff(768) <= 1 && smtr2.peak_mag > smtr1.peak_mag + 0.3 {
+            assert!(smtr2.rms_dbfs > smtr1.rms_dbfs + 6.0);
+            saw_switched = true;
+            break;
+        }
+    }
+    assert!(
+        saw_switched,
+        "expected live SFFT/SMTR frames to reflect rtl_tcp IQ tone switch"
+    );
+
+    // source.stop halts further frame emission while keeping RPC responsive.
+    let stop_resp = ws_rpc(&mut tx, &mut rx, r#"{"id":3,"method":"source.stop"}"#);
+    assert_eq!(stop_resp["ok"], true);
+    assert_eq!(stop_resp["result"]["running"], false);
+    let ping = ws_rpc(&mut tx, &mut rx, r#"{"id":4,"method":"bridge.ping"}"#);
+    assert_eq!(ping["ok"], true);
+    assert_eq!(ping["result"]["pong"], true);
+    let after = ws_rpc(&mut tx, &mut rx, r#"{"id":5,"method":"engine.getState"}"#);
+    assert_eq!(after["result"]["running"], false);
+    assert_eq!(after["result"]["hardwareSchema"]["running"], false);
+
+    stop.store(true, Ordering::Relaxed);
+    drop(guard);
+    let _ = mock_server.join();
+    let _ = std::fs::remove_file(&session_file);
+}

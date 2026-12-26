@@ -34,6 +34,18 @@ use crate::input::{resolve_device_uri, DeviceUri};
 use crate::mcp::{default_session_path, SessionInfo};
 use crate::ws::{self, WsMessage};
 
+/// Normalized IQ component threshold at or above which a sample is counted as clipped.
+/// Matches 8-bit `cu8` rail values `0` (`-1.0`) and `255` (`+1.0`).
+const CLIP_THRESHOLD: f32 = 0.999;
+
+fn fft_window_to_window_type(window: Option<FftWindow>) -> WindowType {
+    match window {
+        Some(FftWindow::Rectangular) => WindowType::Rectangular,
+        Some(FftWindow::Blackman | FftWindow::Nuttall) => WindowType::BlackmanHarris,
+        None => WindowType::Hann,
+    }
+}
+
 /// Default center frequency in Hz when `serve --freq` is omitted.
 pub const DEFAULT_SERVE_FREQ_HZ: u64 = 145_775_000;
 
@@ -135,6 +147,7 @@ pub struct ServeState {
     pub active_lease_id: Option<u64>,
     pub source: Box<dyn SdrBackend>,
     pub last_source_error: Option<String>,
+    pub last_vfo_snr_db: f32,
     pub frame_seq: u32,
 }
 
@@ -298,6 +311,7 @@ impl ServeState {
             active_lease_id,
             source,
             last_source_error: None,
+            last_vfo_snr_db: 0.0,
             frame_seq: 0,
         }
     }
@@ -305,8 +319,28 @@ impl ServeState {
     /// Replace the active SDR backend source (primarily for tests or runtime swaps).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_source(&mut self, source: Box<dyn SdrBackend>) {
+        if let Some(lease_id) = self.active_lease_id.take() {
+            let old_id = self.source.info().id.clone();
+            self.arbiter.release_lease(&old_id, lease_id);
+        }
+        let dev_info = source.info().clone();
+        let dev_id = dev_info.id.clone();
+        self.arbiter.register_device(dev_info);
+        self.active_lease_id = self
+            .arbiter
+            .acquire_lease(
+                &dev_id,
+                "serve",
+                LeasePriority::Ui,
+                self.center_freq_hz.max(0.0).round() as u64,
+                self.sample_rate_hz.max(1.0).round() as u32,
+            )
+            .ok()
+            .map(|(lease, _)| lease.lease_id);
+        self.selected_source = dev_id;
         self.source = source;
         self.last_source_error = None;
+        self.last_vfo_snr_db = 0.0;
     }
 
     /// Record a mid-stream SDR source error or disconnect, fail-safe disarming TX
@@ -315,6 +349,7 @@ impl ServeState {
         let tx_was_active = self.tx.armed || self.tx.transmitting;
         self.running = false;
         self.audio_streaming = false;
+        self.last_vfo_snr_db = 0.0;
         self.tx_pipeline.stop(None);
         self.tx.armed = false;
         self.tx.transmitting = false;
@@ -336,6 +371,7 @@ impl ServeState {
         self.tx.last_error = None;
         self.running = false;
         self.audio_streaming = false;
+        self.last_vfo_snr_db = 0.0;
         self.recorder.active = false;
         self.sigmf.active = false;
         self.rigctl.listening = false;
@@ -472,18 +508,39 @@ impl ServeState {
         };
         let mut eng = SpectrumEngine::new(SpectrumConfig {
             fft_size,
-            window: WindowType::Hann,
+            window: fft_window_to_window_type(self.frontend.fft_window),
             avg_alpha: 0.0,
             offset_db: 0.0,
         });
         let bins = eng.process_block(&block.samples).to_vec();
         let floor = eng.noise_floor_dbfs();
         let (_, peak_db) = eng.peak_bin();
-        let peak_mag = block
-            .samples
-            .iter()
-            .map(|c| c.norm())
-            .fold(0.0_f32, f32::max);
+        let mut peak_mag = 0.0_f32;
+        let mut clipped = 0_usize;
+        for c in &block.samples {
+            if !c.re.is_finite() || !c.im.is_finite() {
+                clipped += 1;
+                continue;
+            }
+            if c.re.abs() >= CLIP_THRESHOLD || c.im.abs() >= CLIP_THRESHOLD {
+                clipped += 1;
+            }
+            let mag = c.norm();
+            if mag.is_finite() && mag > peak_mag {
+                peak_mag = mag;
+            }
+        }
+        let clip_ratio = if block.samples.is_empty() {
+            0.0
+        } else {
+            clipped as f32 / block.samples.len() as f32
+        };
+        let vfo_snr_db = if peak_db.is_finite() && floor.is_finite() {
+            (peak_db - floor).max(0.0)
+        } else {
+            0.0
+        };
+        self.last_vfo_snr_db = vfo_snr_db;
         let rms_dbfs = cq_dsp::mean_power_dbfs(&block.samples);
         let sfft = SfftFrame {
             center_freq_hz: self.center_freq_hz,
@@ -495,13 +552,13 @@ impl ServeState {
         let smtr = SmtrFrame {
             peak_mag,
             rms_dbfs,
-            clip_ratio: 0.0,
-            vfo_snr_db: (peak_db - floor).max(0.0),
+            clip_ratio,
+            vfo_snr_db,
         };
         Ok((sfft, smtr))
     }
 
-    /// Generate a silence/test `SAUD` frame, `SCON` placeholder, and `SIMG` tile helpers.
+    /// Generate a silence/test `SAUD` frame, `SCON` sampler, and `SIMG` tile helpers.
     pub fn next_seq(&mut self) -> u32 {
         let seq = self.frame_seq;
         self.frame_seq = self.frame_seq.wrapping_add(1);
@@ -537,7 +594,7 @@ impl ServeState {
             .map(|c| cq_protocol::IqPoint { i: c.re, q: c.im })
             .collect();
         Ok(SconFrame {
-            snr_db: 12.0,
+            snr_db: self.last_vfo_snr_db,
             flags: 0,
             points,
         })
@@ -1776,7 +1833,9 @@ fn handle_ws_client_with_timeouts(
                 }
             }
             WsMessage::Binary(data) => {
-                // Allow clients to request a fresh SFFT+SMTR snapshot with b"SYNC".
+                // `source.start` emits one 5-frame burst and `source.stop` sets `running = false`
+                // with no further unsolicited emission. Binary `b"SYNC"` remains an explicit
+                // on-demand SFFT+SMTR snapshot/recovery probe even while `running == false`.
                 if data == b"SYNC" && !push_burst(&mut stream, &mut client_thin, false) {
                     break;
                 }
@@ -4311,5 +4370,366 @@ mod tests {
         assert_eq!(st.view_bandwidth, 1_024_000.0);
         assert!(!st.running);
         assert!(st.last_source_error.is_some());
+    }
+
+    struct DynamicToneSource {
+        info: cq_protocol::DeviceInfo,
+        tone_bin_frac: Arc<Mutex<f32>>,
+        amp: Arc<Mutex<f32>>,
+        clip_half: Arc<AtomicBool>,
+        inject_nan: Arc<AtomicBool>,
+        center_freq_hz: u64,
+        sample_rate_hz: u32,
+        phase_cursor: u64,
+        seq: u64,
+    }
+
+    impl DynamicToneSource {
+        #[allow(clippy::too_many_arguments)]
+        fn new(
+            id: &str,
+            driver: &str,
+            center_freq_hz: u64,
+            sample_rate_hz: u32,
+            tone_bin_frac: Arc<Mutex<f32>>,
+            amp: Arc<Mutex<f32>>,
+            clip_half: Arc<AtomicBool>,
+            inject_nan: Arc<AtomicBool>,
+        ) -> Self {
+            Self {
+                info: cq_protocol::DeviceInfo {
+                    id: id.to_string(),
+                    label: format!("{driver} mock"),
+                    driver: driver.to_string(),
+                    min_freq_hz: 24_000_000,
+                    max_freq_hz: 1_766_000_000,
+                    max_sample_rate_hz: 3_200_000,
+                    role: cq_protocol::DeviceRole::Shared,
+                    can_tx: false,
+                },
+                tone_bin_frac,
+                amp,
+                clip_half,
+                inject_nan,
+                center_freq_hz,
+                sample_rate_hz,
+                phase_cursor: 0,
+                seq: 0,
+            }
+        }
+    }
+
+    impl SdrBackend for DynamicToneSource {
+        fn info(&self) -> &cq_protocol::DeviceInfo {
+            &self.info
+        }
+
+        fn tune(&mut self, center_freq_hz: u64) -> Result<(), HwError> {
+            self.center_freq_hz = center_freq_hz;
+            Ok(())
+        }
+
+        fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), HwError> {
+            self.sample_rate_hz = sample_rate_hz;
+            Ok(())
+        }
+
+        fn set_gain(&mut self, _gain_db: Option<f32>) -> Result<(), HwError> {
+            Ok(())
+        }
+
+        fn read_block(&mut self, num_samples: usize) -> Result<cq_dsp::IqBlock, HwError> {
+            let frac = *self.tone_bin_frac.lock().unwrap();
+            let amp = *self.amp.lock().unwrap();
+            let clip_half = self.clip_half.load(Ordering::Relaxed);
+            let inject_nan = self.inject_nan.load(Ordering::Relaxed);
+            let mut samples = Vec::with_capacity(num_samples);
+            for i in 0..num_samples {
+                if inject_nan && i == 0 {
+                    let mut s = cq_hw::cu8_to_complex(128, 128);
+                    s.re = f32::NAN;
+                    samples.push(s);
+                    self.phase_cursor = self.phase_cursor.wrapping_add(1);
+                    continue;
+                }
+                if clip_half && i % 2 == 0 {
+                    samples.push(cq_hw::cu8_to_complex(255, 128));
+                    self.phase_cursor = self.phase_cursor.wrapping_add(1);
+                    continue;
+                }
+                let phase = std::f32::consts::TAU * frac * (self.phase_cursor as f32);
+                let mut s = cq_hw::cu8_to_complex(128, 128);
+                s.re = amp * phase.cos();
+                s.im = amp * phase.sin();
+                samples.push(s);
+                self.phase_cursor = self.phase_cursor.wrapping_add(1);
+            }
+            let seq = self.seq;
+            self.seq = self.seq.wrapping_add(1);
+            Ok(cq_dsp::IqBlock::new(
+                samples,
+                self.center_freq_hz,
+                self.sample_rate_hz,
+                0,
+                seq,
+                false,
+            ))
+        }
+    }
+
+    fn peak_bin_of(bins: &[f32]) -> (usize, f32) {
+        bins.iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, &v)| (i, v))
+            .expect("non-empty bins")
+    }
+
+    #[test]
+    fn try_sample_sfft_and_smtr_tracks_live_iq_clip_ratio_window_and_scon_snr() {
+        let tone_frac = Arc::new(Mutex::new(-0.25_f32)); // -fs/4 -> FFT-shifted bin 256
+        let amp = Arc::new(Mutex::new(0.2_f32));
+        let clip_half = Arc::new(AtomicBool::new(false));
+        let inject_nan = Arc::new(AtomicBool::new(false));
+
+        let src = DynamicToneSource::new(
+            "rtl_tcp:127.0.0.1:1234",
+            "rtl_tcp",
+            100_000_000,
+            2_048_000,
+            Arc::clone(&tone_frac),
+            Arc::clone(&amp),
+            Arc::clone(&clip_half),
+            Arc::clone(&inject_nan),
+        );
+        let mut st = ServeState::new_with_source(
+            0,
+            "127.0.0.1".to_string(),
+            0,
+            false,
+            Box::new(src),
+            100_000_000,
+            2_048_000,
+        );
+
+        // 1. Low-amplitude tone at -fs/4 (bin 256).
+        let (sfft1, smtr1) = st.try_sample_sfft_and_smtr().expect("sample 1");
+        let (peak1, _) = peak_bin_of(&sfft1.bins);
+        assert!(peak1.abs_diff(256) <= 1, "expected ~256, got {peak1}");
+        assert!((smtr1.peak_mag - 0.2).abs() < 0.01);
+        assert_eq!(smtr1.clip_ratio, 0.0);
+        let scon1 = st.try_build_scon_frame().expect("scon 1");
+        assert_eq!(scon1.snr_db, smtr1.vfo_snr_db);
+
+        // 2. Shift input IQ to stronger tone at +fs/8 (bin 640).
+        *tone_frac.lock().unwrap() = 0.125;
+        *amp.lock().unwrap() = 0.6;
+        let (sfft2, smtr2) = st.try_sample_sfft_and_smtr().expect("sample 2");
+        let (peak2, _) = peak_bin_of(&sfft2.bins);
+        assert!(peak2.abs_diff(640) <= 1, "expected ~640, got {peak2}");
+        assert!(smtr2.peak_mag > smtr1.peak_mag + 0.35);
+        assert!(smtr2.rms_dbfs > smtr1.rms_dbfs + 8.0);
+        assert!(smtr2.vfo_snr_db > 15.0);
+        assert_eq!(smtr2.clip_ratio, 0.0);
+        let scon2 = st.try_build_scon_frame().expect("scon 2");
+        assert_eq!(scon2.snr_db, smtr2.vfo_snr_db);
+
+        // 3. Window selection in frontend.configure affects sidelobe leakage on non-bin tone.
+        *tone_frac.lock().unwrap() = 0.125 + 0.5 / 1024.0;
+        st.frontend.fft_window = Some(FftWindow::Blackman);
+        let (sfft_bh, _) = st.try_sample_sfft_and_smtr().expect("sample blackman");
+        st.frontend.fft_window = Some(FftWindow::Rectangular);
+        let (sfft_rect, _) = st.try_sample_sfft_and_smtr().expect("sample rect");
+        assert!(
+            sfft_rect.bins[200] > sfft_bh.bins[200] + 15.0,
+            "expected higher spectral leakage with Rectangular window than BlackmanHarris: rect={}, bh={}",
+            sfft_rect.bins[200],
+            sfft_bh.bins[200]
+        );
+
+        // 4. Clipped samples report accurate clip_ratio.
+        *tone_frac.lock().unwrap() = 0.125;
+        *amp.lock().unwrap() = 0.4;
+        clip_half.store(true, Ordering::Relaxed);
+        let (_, smtr_clip) = st.try_sample_sfft_and_smtr().expect("sample clipped");
+        assert!(
+            (smtr_clip.clip_ratio - 0.5).abs() < 0.01,
+            "expected clip_ratio ~0.5, got {}",
+            smtr_clip.clip_ratio
+        );
+        assert!(smtr_clip.peak_mag >= 0.999);
+
+        // 5. Non-finite sample yields finite peak_mag/clip_ratio and valid encoded SMTR frame.
+        clip_half.store(false, Ordering::Relaxed);
+        inject_nan.store(true, Ordering::Relaxed);
+        let (_, smtr_nan) = st.try_sample_sfft_and_smtr().expect("sample nan");
+        assert!(smtr_nan.peak_mag.is_finite());
+        assert!(smtr_nan.rms_dbfs.is_finite());
+        assert!(smtr_nan.clip_ratio.is_finite());
+        assert!(smtr_nan.vfo_snr_db.is_finite());
+        assert!(smtr_nan.clip_ratio > 0.0);
+        assert!(SmtrFrame::decode(&smtr_nan.encode()).is_ok());
+
+        // 6. set_source updates selected_source, swaps arbiter lease, and clears last_vfo_snr_db.
+        let replacement = SimDevice::multi_carrier_preset(100_000_000, 2_048_000, 42)
+            .with_device_id("mock:swapped");
+        st.set_source(Box::new(replacement));
+        assert_eq!(st.selected_source, "mock:swapped");
+        assert_eq!(st.last_vfo_snr_db, 0.0);
+        assert!(st.arbiter.active_lease("rtl_tcp:127.0.0.1:1234").is_none());
+        assert!(st.arbiter.active_lease("mock:swapped").is_some());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn ws_source_start_stream_stop_lifecycle_and_device_exposure() {
+        let tone_frac = Arc::new(Mutex::new(-0.25_f32));
+        let amp = Arc::new(Mutex::new(0.25_f32));
+        let clip_half = Arc::new(AtomicBool::new(false));
+        let inject_nan = Arc::new(AtomicBool::new(false));
+        let dev_id = "rtl_tcp:127.0.0.1:1234";
+
+        let src = DynamicToneSource::new(
+            dev_id,
+            "rtl_tcp",
+            100_000_000,
+            2_048_000,
+            Arc::clone(&tone_frac),
+            Arc::clone(&amp),
+            Arc::clone(&clip_half),
+            Arc::clone(&inject_nan),
+        );
+        let state = Arc::new(Mutex::new(ServeState::new_with_source(
+            0,
+            "127.0.0.1".to_string(),
+            0,
+            false,
+            Box::new(src),
+            100_000_000,
+            2_048_000,
+        )));
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind lifecycle listener");
+        let port = listener.local_addr().unwrap().port();
+        let st_clone = Arc::clone(&state);
+        let server_thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            handle_ws_client_with_timeouts(
+                stream,
+                &st_clone,
+                false,
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+            );
+        });
+
+        let (mut tx, mut rx) = ws_test_connect(port);
+
+        // engine.getState exposes active rtl_tcp device URI cleanly.
+        ws_test_send_masked(&mut tx, 0x1, br#"{"id":1,"method":"engine.getState"}"#);
+        let (op, body) = ws_test_read_frame(&mut rx);
+        assert_eq!(op, 0x1);
+        let st_json: Value = serde_json::from_slice(&body).expect("state json");
+        assert_eq!(st_json["result"]["selectedSource"], dev_id);
+        assert_eq!(st_json["result"]["sources"], json!([dev_id]));
+        assert_eq!(st_json["result"]["hardwareSchema"]["source"], dev_id);
+        assert_eq!(
+            st_json["result"]["hardwareSchema"]["selectedDevice"],
+            dev_id
+        );
+        assert_eq!(
+            st_json["result"]["hardwareSchema"]["devices"],
+            json!([dev_id])
+        );
+
+        // source.start emits RPC ok + 5 binary frames reflecting live IQ.
+        ws_test_send_masked(&mut tx, 0x1, br#"{"id":2,"method":"source.start"}"#);
+        let (op, body) = ws_test_read_frame(&mut rx);
+        assert_eq!(op, 0x1);
+        let start_json: Value = serde_json::from_slice(&body).expect("start json");
+        assert_eq!(start_json["result"]["running"], true);
+
+        let (op1, f1) = ws_test_read_frame(&mut rx);
+        let (op2, f2) = ws_test_read_frame(&mut rx);
+        let (op3, f3) = ws_test_read_frame(&mut rx);
+        let (op4, f4) = ws_test_read_frame(&mut rx);
+        let (op5, f5) = ws_test_read_frame(&mut rx);
+        assert_eq!([op1, op2, op3, op4, op5], [0x2; 5]);
+        assert_eq!(
+            [f1.len(), f2.len(), f3.len(), f4.len(), f5.len()],
+            [4128, 20, 144, 144, 40]
+        );
+
+        let sfft1 = SfftFrame::decode(&f1).expect("sfft1");
+        let smtr1 = SmtrFrame::decode(&f2).expect("smtr1");
+        let scon1 = SconFrame::decode(&f4).expect("scon1");
+        let (peak1, _) = peak_bin_of(&sfft1.bins);
+        assert!(
+            peak1.abs_diff(256) <= 1,
+            "expected peak near 256, got {peak1}"
+        );
+        assert_eq!(scon1.snr_db, smtr1.vfo_snr_db);
+
+        // Mutate live IQ input and pull SYNC snapshot: spectrum and power must update.
+        *tone_frac.lock().unwrap() = 0.25; // +fs/4 -> bin 768
+        *amp.lock().unwrap() = 0.7;
+        ws_test_send_masked(&mut tx, 0x2, b"SYNC");
+        let (sop1, sf1) = ws_test_read_frame(&mut rx);
+        let (sop2, sf2) = ws_test_read_frame(&mut rx);
+        assert_eq!([sop1, sop2], [0x2, 0x2]);
+        let sfft2 = SfftFrame::decode(&sf1).expect("sfft2");
+        let smtr2 = SmtrFrame::decode(&sf2).expect("smtr2");
+        let (peak2, _) = peak_bin_of(&sfft2.bins);
+        assert!(
+            peak2.abs_diff(768) <= 1,
+            "expected peak near 768, got {peak2}"
+        );
+        assert!(smtr2.peak_mag > smtr1.peak_mag + 0.3);
+        assert!(smtr2.rms_dbfs > smtr1.rms_dbfs + 6.0);
+
+        // source.stop halts further emission while keeping RPC immediately responsive.
+        ws_test_send_masked(&mut tx, 0x1, br#"{"id":3,"method":"source.stop"}"#);
+        let (stop_op, stop_body) = ws_test_read_frame(&mut rx);
+        assert_eq!(stop_op, 0x1);
+        let stop_json: Value = serde_json::from_slice(&stop_body).expect("stop json");
+        assert_eq!(stop_json["ok"], true);
+        assert_eq!(stop_json["result"]["running"], false);
+
+        ws_test_send_masked(&mut tx, 0x1, br#"{"id":4,"method":"bridge.ping"}"#);
+        let (ping_op, ping_body) = ws_test_read_frame(&mut rx);
+        assert_eq!(
+            ping_op, 0x1,
+            "RPC after source.stop must not be preceded by stray binary frames"
+        );
+        let ping_json: Value = serde_json::from_slice(&ping_body).expect("ping json");
+        assert_eq!(ping_json["result"]["pong"], true);
+
+        ws_test_send_masked(&mut tx, 0x1, br#"{"id":5,"method":"engine.getState"}"#);
+        let (gs_op, gs_body) = ws_test_read_frame(&mut rx);
+        assert_eq!(gs_op, 0x1);
+        let gs_json: Value = serde_json::from_slice(&gs_body).expect("getState after stop");
+        assert_eq!(gs_json["result"]["running"], false);
+        assert_eq!(gs_json["result"]["hardwareSchema"]["running"], false);
+
+        // Clean restart via source.start resumes fresh frames with advancing seq.
+        let seq_before = SimgFrame::decode(&f5).expect("simg1").seq;
+        ws_test_send_masked(&mut tx, 0x1, br#"{"id":6,"method":"source.start"}"#);
+        let (restart_op, restart_body) = ws_test_read_frame(&mut rx);
+        assert_eq!(restart_op, 0x1);
+        let restart_json: Value = serde_json::from_slice(&restart_body).expect("restart json");
+        assert_eq!(restart_json["result"]["running"], true);
+        for _ in 0..4 {
+            assert_eq!(ws_test_read_frame(&mut rx).0, 0x2);
+        }
+        let (r5_op, r5) = ws_test_read_frame(&mut rx);
+        assert_eq!(r5_op, 0x2);
+        assert!(SimgFrame::decode(&r5).expect("simg2").seq > seq_before);
+
+        ws_test_send_masked(&mut tx, 0x8, &[]);
+        server_thread.join().expect("lifecycle server joined");
+        let st = state.lock().unwrap();
+        assert_eq!(st.clients, 0);
+        assert!(st.last_source_error.is_none());
+        assert!(st.arbiter.active_lease(dev_id).is_some());
     }
 }
