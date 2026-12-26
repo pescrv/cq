@@ -16,15 +16,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use cq_decoders::DecoderRegistry;
 use cq_dsp::{CwModulator, SpectrumConfig, SpectrumEngine, WindowType};
 use cq_engine::{DeviceArbiter, TxPipeline, TxPipelineState};
-use cq_hw::{SdrBackend, SimDevice, TxSafetyInterlock};
+use cq_hw::{HwError, SdrBackend, SimDevice, TxSafetyInterlock};
 use cq_protocol::{
     parse_rigctl_command, AprsIgateStatus, BinaryFrameTag, BridgePingResult, BridgeRemoteState,
-    BridgeRpcCall, BridgeRpcRequest, BridgeRpcResponse, DecoderStatus, DecodersListResult,
-    FftWindow, FrontendConfigureParams, HardwareControlOption, HardwareControlSchema,
-    HardwareSourceSchema, ItuRegion, LeasePriority, McpSafetyMode, RadioState, RecorderState,
-    ReplayDumpResult, ReplayState, RigctlCommand, RigctlResponse, RigctlState, SaudFrame,
-    SconFrame, SfftFrame, SigmfAnnotation, SigmfState, SimgFrame, SmtrFrame, ThinStreamBudget,
-    ThinStreamConfig, ThinStreamPacket, TxBackend, TxModMode, TxState, VfoSummary,
+    BridgeRpcCall, BridgeRpcEvent, BridgeRpcRequest, BridgeRpcResponse, DecoderStatus,
+    DecodersListResult, FftWindow, FrontendConfigureParams, HardwareControlOption,
+    HardwareControlSchema, HardwareSourceSchema, ItuRegion, LeasePriority, McpSafetyMode,
+    RadioState, RecorderState, ReplayDumpResult, ReplayState, RigctlCommand, RigctlResponse,
+    RigctlState, SaudFrame, SconFrame, SfftFrame, SigmfAnnotation, SigmfState, SimgFrame,
+    SmtrFrame, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket, TxBackend, TxModMode, TxState,
+    VfoSummary,
 };
 use serde_json::{json, Value};
 
@@ -115,12 +116,14 @@ pub struct ServeState {
     pub tx_pipeline: TxPipeline,
     pub thin_stream: ThinStreamConfig,
     pub thin_stream_budget: ThinStreamBudget,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub thin_stream_window_start: Instant,
     pub audio_streaming: bool,
     pub audio_vfo: Option<String>,
     pub arbiter: DeviceArbiter,
     pub active_lease_id: Option<u64>,
-    pub sim: SimDevice,
+    pub source: Box<dyn SdrBackend>,
+    pub last_source_error: Option<String>,
     pub frame_seq: u32,
 }
 
@@ -249,9 +252,34 @@ impl ServeState {
             audio_vfo: Some("Radio".to_string()),
             arbiter,
             active_lease_id,
-            sim,
+            source: Box::new(sim),
+            last_source_error: None,
             frame_seq: 0,
         }
+    }
+
+    /// Replace the active SDR backend source (primarily for tests or runtime swaps).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_source(&mut self, source: Box<dyn SdrBackend>) {
+        self.source = source;
+        self.last_source_error = None;
+    }
+
+    /// Record a mid-stream SDR source error or disconnect, fail-safe disarming TX
+    /// and stopping active streaming without panicking.
+    pub fn record_source_error(&mut self, err: &HwError) {
+        let tx_was_active = self.tx.armed || self.tx.transmitting;
+        self.running = false;
+        self.audio_streaming = false;
+        self.tx_pipeline.stop(None);
+        self.tx.armed = false;
+        self.tx.transmitting = false;
+        self.tx.elapsed_sec = 0.0;
+        let msg = err.to_string();
+        if tx_was_active {
+            self.tx.last_error = Some(msg.clone());
+        }
+        self.last_source_error = Some(msg);
     }
 
     /// Deterministically disarm TX, stop active streaming/recording, and release
@@ -375,13 +403,22 @@ impl ServeState {
         }
     }
 
-    /// Generate a real `SFFT` + `SMTR` frame pair from the active `SimDevice`.
-    pub fn sample_sfft_and_smtr(&mut self) -> (SfftFrame, SmtrFrame) {
+    /// Generate a real `SFFT` + `SMTR` frame pair from the active SDR source.
+    ///
+    /// On EOF/timeout/I/O/device error, records structured error state and fails safe
+    /// without panicking or poisoning the server mutex.
+    pub fn try_sample_sfft_and_smtr(&mut self) -> Result<(SfftFrame, SmtrFrame), HwError> {
         let fft_size = self.thin_stream.fft_bins.clamp(64, 4096) as usize;
-        let block = self
-            .sim
-            .read_block(fft_size)
-            .expect("SimDevice always produces blocks");
+        let block = match self.source.read_block(fft_size) {
+            Ok(b) => {
+                self.last_source_error = None;
+                b
+            }
+            Err(err) => {
+                self.record_source_error(&err);
+                return Err(err);
+            }
+        };
         let mut eng = SpectrumEngine::new(SpectrumConfig {
             fft_size,
             window: WindowType::Hann,
@@ -410,7 +447,7 @@ impl ServeState {
             clip_ratio: 0.0,
             vfo_snr_db: (peak_db - floor).max(0.0),
         };
-        (sfft, smtr)
+        Ok((sfft, smtr))
     }
 
     /// Generate a silence/test `SAUD` frame, `SCON` placeholder, and `SIMG` tile helpers.
@@ -431,18 +468,28 @@ impl ServeState {
         }
     }
 
-    pub fn build_scon_frame(&mut self) -> SconFrame {
-        let block = self.sim.read_block(16).expect("SimDevice block");
+    /// Sample a constellation (`SCON`) frame from the active SDR source without panicking.
+    pub fn try_build_scon_frame(&mut self) -> Result<SconFrame, HwError> {
+        let block = match self.source.read_block(16) {
+            Ok(b) => {
+                self.last_source_error = None;
+                b
+            }
+            Err(err) => {
+                self.record_source_error(&err);
+                return Err(err);
+            }
+        };
         let points = block
             .samples
             .into_iter()
             .map(|c| cq_protocol::IqPoint { i: c.re, q: c.im })
             .collect();
-        SconFrame {
+        Ok(SconFrame {
             snr_db: 12.0,
             flags: 0,
             points,
-        }
+        })
     }
 
     pub fn build_simg_stub(&mut self) -> SimgFrame {
@@ -459,6 +506,7 @@ impl ServeState {
     }
 
     /// Reset the Thin-Stream accounting window once at least one second has elapsed.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn refresh_thin_stream_window(&mut self) {
         if self.thin_stream_window_start.elapsed() >= Duration::from_secs(1) {
             self.thin_stream_budget.reset_window();
@@ -470,6 +518,7 @@ impl ServeState {
     /// its byte length against `thin_stream_budget` when `thin_stream` is enabled.
     /// Returns `None` if the raw payload is empty, exceeds `u32::MAX`, or exceeds the
     /// remaining budget.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn encode_frame_with_budget(
         &mut self,
         tag: BinaryFrameTag,
@@ -477,26 +526,121 @@ impl ServeState {
         raw: Vec<u8>,
         thin_stream: bool,
     ) -> Option<Vec<u8>> {
-        if raw.is_empty() {
+        encode_frame_with_budget_state(
+            &mut self.thin_stream_budget,
+            &mut self.thin_stream_window_start,
+            tag,
+            seq,
+            raw,
+            thin_stream,
+        )
+    }
+}
+
+fn encode_frame_with_budget_state(
+    budget: &mut ThinStreamBudget,
+    window_start: &mut Instant,
+    tag: BinaryFrameTag,
+    seq: u32,
+    raw: Vec<u8>,
+    thin_stream: bool,
+) -> Option<Vec<u8>> {
+    if raw.is_empty() {
+        return None;
+    }
+    let frame = if thin_stream {
+        ThinStreamPacket::new(tag, seq, raw).ok()?.encode()
+    } else {
+        raw
+    };
+    if thin_stream {
+        if window_start.elapsed() >= Duration::from_secs(1) {
+            budget.reset_window();
+            *window_start = Instant::now();
+        }
+        let Ok(len) = u32::try_from(frame.len()) else {
+            budget.dropped_frames = budget.dropped_frames.saturating_add(1);
+            return None;
+        };
+        if !budget.try_consume(len) {
             return None;
         }
-        let frame = if thin_stream {
-            ThinStreamPacket::new(tag, seq, raw).ok()?.encode()
-        } else {
-            raw
-        };
-        if thin_stream {
-            self.refresh_thin_stream_window();
-            let Ok(len) = u32::try_from(frame.len()) else {
-                self.thin_stream_budget.dropped_frames =
-                    self.thin_stream_budget.dropped_frames.saturating_add(1);
-                return None;
-            };
-            if !self.thin_stream_budget.try_consume(len) {
-                return None;
+    }
+    Some(frame)
+}
+
+/// Per-client Thin-Stream rate limiter so one noisy or stalled client cannot
+/// exhaust the byte budget for healthy WebSocket peers.
+struct ClientThinStream {
+    budget: ThinStreamBudget,
+    window_start: Instant,
+}
+
+impl ClientThinStream {
+    fn new(max_bytes_per_sec: u32) -> Self {
+        Self {
+            budget: ThinStreamBudget::new(max_bytes_per_sec),
+            window_start: Instant::now(),
+        }
+    }
+
+    fn sync_limit(&mut self, limit_bytes_per_sec: u32) {
+        if self.budget.limit_bytes_per_sec != limit_bytes_per_sec {
+            self.budget.limit_bytes_per_sec = limit_bytes_per_sec;
+        }
+    }
+
+    fn encode_frame(
+        &mut self,
+        tag: BinaryFrameTag,
+        seq: u32,
+        raw: Vec<u8>,
+        thin_stream: bool,
+    ) -> Option<Vec<u8>> {
+        encode_frame_with_budget_state(
+            &mut self.budget,
+            &mut self.window_start,
+            tag,
+            seq,
+            raw,
+            thin_stream,
+        )
+    }
+}
+
+fn source_error_kind(err: &HwError) -> &'static str {
+    match err {
+        HwError::EndOfStream => "eof",
+        HwError::Io(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("timed out")
+                || lower.contains("timeout")
+                || lower.contains("would block")
+            {
+                "timeout"
+            } else {
+                "io_error"
             }
         }
-        Some(frame)
+        HwError::Unavailable(_) => "unavailable",
+        HwError::DeviceError(_) => "device_error",
+        HwError::Protocol(_) => "protocol_error",
+        HwError::InvalidSigMf(_) => "invalid_sigmf",
+        HwError::InvalidSampleRate(_) => "invalid_sample_rate",
+        HwError::TxOutOfBand { .. }
+        | HwError::TxTimeoutExceeded { .. }
+        | HwError::DeadmanExpired { .. } => "tx_interlock",
+    }
+}
+
+fn source_error_event(err: &HwError) -> BridgeRpcEvent {
+    BridgeRpcEvent {
+        event: "source.error".to_string(),
+        data: json!({
+            "kind": source_error_kind(err),
+            "message": err.to_string(),
+            "running": false,
+        }),
     }
 }
 
@@ -505,6 +649,15 @@ const MAX_RPC_FREQ_HZ: f64 = 1_000_000_000_000.0;
 
 /// Upper bound for Bridge RPC sample rate parameters (`u32::MAX`).
 const MAX_RPC_SAMPLE_RATE_HZ: f64 = u32::MAX as f64;
+
+/// Read timeout enforced during the initial WebSocket HTTP upgrade handshake.
+const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Write timeout enforced on WebSocket client sockets so stalled readers cannot wedge threads.
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Write timeout enforced on `rigctl` client sockets so stalled readers cannot wedge threads.
+const RIGCTL_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Maximum accepted inbound WebSocket text payload size for JSON-RPC requests (256 KiB).
 const MAX_WS_TEXT_PAYLOAD_BYTES: usize = 256 * 1024;
@@ -592,8 +745,12 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                     "frequency must be finite and in 0..=1_000_000_000_000 Hz",
                 );
             };
+            if let Err(err) = state.source.tune(freq_u64) {
+                state.record_source_error(&err);
+                return BridgeRpcResponse::failure(id, format!("source tune failed: {err}"));
+            }
             state.center_freq_hz = p.freq;
-            let _ = state.sim.tune(freq_u64);
+            state.last_source_error = None;
             BridgeRpcResponse::success(id, json!({ "centerFreq": state.center_freq_hz }))
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
@@ -606,6 +763,7 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
         }
         BridgeRpcCall::SourceStart => {
             state.running = true;
+            state.last_source_error = None;
             BridgeRpcResponse::success(id, json!({ "running": true }))
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
@@ -1211,8 +1369,12 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
             if !(RIGCTL_MIN_FREQ_HZ..=RIGCTL_MAX_FREQ_HZ).contains(&hz) {
                 return (RigctlResponse::Report(-1).format_wire(), false);
             }
+            if let Err(err) = state.source.tune(hz) {
+                state.record_source_error(&err);
+                return (RigctlResponse::Report(-1).format_wire(), false);
+            }
             state.center_freq_hz = hz as f64;
-            let _ = state.sim.tune(hz);
+            state.last_source_error = None;
             (RigctlResponse::Report(0).format_wire(), false)
         }
         RigctlCommand::GetMode => {
@@ -1272,7 +1434,7 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
             (RigctlResponse::Level(val).format_wire(), false)
         }
         RigctlCommand::SetLevel { name, value } => {
-            if !value.is_finite() {
+            if !value.is_finite() || !(value as f32).is_finite() {
                 return (RigctlResponse::Report(-1).format_wire(), false);
             }
             if name.eq_ignore_ascii_case("SQL") {
@@ -1383,16 +1545,149 @@ fn handle_ws_text(
     }
 }
 
+fn handle_ws_client(stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_stream: bool) {
+    handle_ws_client_with_timeouts(
+        stream,
+        state,
+        thin_stream,
+        WS_HANDSHAKE_TIMEOUT,
+        WS_WRITE_TIMEOUT,
+    );
+}
+
 #[allow(clippy::too_many_lines)]
-fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_stream: bool) {
+fn handle_ws_client_with_timeouts(
+    mut stream: TcpStream,
+    state: &Arc<Mutex<ServeState>>,
+    thin_stream: bool,
+    handshake_timeout: Duration,
+    write_timeout: Duration,
+) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_write_timeout(Some(write_timeout));
+    let _ = stream.set_read_timeout(Some(handshake_timeout));
     let Ok(mut reader) = ws::server_handshake(&mut stream) else {
         return;
     };
+    let _ = stream.set_read_timeout(None);
 
-    if let Ok(mut st) = state.lock() {
+    let initial_limit = {
+        let Ok(mut st) = state.lock() else {
+            return;
+        };
         st.clients = st.clients.saturating_add(1);
-    }
+        st.thin_stream_budget.limit_bytes_per_sec
+    };
+    let mut client_thin = ClientThinStream::new(initial_limit);
     let _client_guard = WsClientGuard { state };
+
+    let push_burst =
+        |stream: &mut TcpStream, client_thin: &mut ClientThinStream, full_burst: bool| -> bool {
+            let outcome: Result<Vec<Vec<u8>>, HwError> = {
+                let Ok(mut st) = state.lock() else {
+                    return false;
+                };
+                client_thin.sync_limit(st.thin_stream_budget.limit_bytes_per_sec);
+                let before_dropped = client_thin.budget.dropped_frames;
+                let res = match st.try_sample_sfft_and_smtr() {
+                    Err(err) => Err(err),
+                    Ok((sfft, smtr)) => {
+                        let seq1 = st.next_seq();
+                        let seq2 = st.next_seq();
+                        if full_burst {
+                            match st.try_build_scon_frame() {
+                                Err(err) => Err(err),
+                                Ok(scon) => {
+                                    let saud = st.build_saud_frame(64);
+                                    let simg = st.build_simg_stub();
+                                    let seq3 = st.next_seq();
+                                    let seq4 = st.next_seq();
+                                    let seq5 = st.next_seq();
+                                    Ok([
+                                        client_thin.encode_frame(
+                                            BinaryFrameTag::Fft,
+                                            seq1,
+                                            sfft.encode().unwrap_or_default(),
+                                            thin_stream,
+                                        ),
+                                        client_thin.encode_frame(
+                                            BinaryFrameTag::Meter,
+                                            seq2,
+                                            smtr.encode().to_vec(),
+                                            thin_stream,
+                                        ),
+                                        client_thin.encode_frame(
+                                            BinaryFrameTag::Audio,
+                                            seq3,
+                                            saud.encode().unwrap_or_default(),
+                                            thin_stream,
+                                        ),
+                                        client_thin.encode_frame(
+                                            BinaryFrameTag::Constellation,
+                                            seq4,
+                                            scon.encode().unwrap_or_default(),
+                                            thin_stream,
+                                        ),
+                                        client_thin.encode_frame(
+                                            BinaryFrameTag::SatelliteImage,
+                                            seq5,
+                                            simg.encode().unwrap_or_default(),
+                                            thin_stream,
+                                        ),
+                                    ]
+                                    .into_iter()
+                                    .flatten()
+                                    .collect())
+                                }
+                            }
+                        } else {
+                            Ok([
+                                client_thin.encode_frame(
+                                    BinaryFrameTag::Fft,
+                                    seq1,
+                                    sfft.encode().unwrap_or_default(),
+                                    thin_stream,
+                                ),
+                                client_thin.encode_frame(
+                                    BinaryFrameTag::Meter,
+                                    seq2,
+                                    smtr.encode().to_vec(),
+                                    thin_stream,
+                                ),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect())
+                        }
+                    }
+                };
+                let delta_dropped = client_thin
+                    .budget
+                    .dropped_frames
+                    .saturating_sub(before_dropped);
+                if delta_dropped > 0 {
+                    st.thin_stream_budget.dropped_frames = st
+                        .thin_stream_budget
+                        .dropped_frames
+                        .saturating_add(delta_dropped);
+                }
+                res
+            };
+            match outcome {
+                Ok(frames) => {
+                    for frame in frames {
+                        if ws::write_binary(stream, &frame).is_err() {
+                            return false;
+                        }
+                    }
+                    true
+                }
+                Err(err) => {
+                    let evt = source_error_event(&err);
+                    ws::write_text(stream, &serde_json::to_string(&evt).unwrap_or_default()).is_ok()
+                }
+            }
+        };
 
     while let Ok(msg) = ws::read_frame(&mut reader) {
         match msg {
@@ -1415,96 +1710,14 @@ fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_
                     break;
                 }
 
-                if push_frames {
-                    let frames: Vec<Vec<u8>> = {
-                        let Ok(mut st) = state.lock() else {
-                            break;
-                        };
-                        let (sfft, smtr) = st.sample_sfft_and_smtr();
-                        let seq1 = st.next_seq();
-                        let seq2 = st.next_seq();
-                        let saud = st.build_saud_frame(64);
-                        let scon = st.build_scon_frame();
-                        let simg = st.build_simg_stub();
-                        let seq3 = st.next_seq();
-                        let seq4 = st.next_seq();
-                        let seq5 = st.next_seq();
-                        [
-                            st.encode_frame_with_budget(
-                                BinaryFrameTag::Fft,
-                                seq1,
-                                sfft.encode().unwrap_or_default(),
-                                thin_stream,
-                            ),
-                            st.encode_frame_with_budget(
-                                BinaryFrameTag::Meter,
-                                seq2,
-                                smtr.encode().to_vec(),
-                                thin_stream,
-                            ),
-                            st.encode_frame_with_budget(
-                                BinaryFrameTag::Audio,
-                                seq3,
-                                saud.encode().unwrap_or_default(),
-                                thin_stream,
-                            ),
-                            st.encode_frame_with_budget(
-                                BinaryFrameTag::Constellation,
-                                seq4,
-                                scon.encode().unwrap_or_default(),
-                                thin_stream,
-                            ),
-                            st.encode_frame_with_budget(
-                                BinaryFrameTag::SatelliteImage,
-                                seq5,
-                                simg.encode().unwrap_or_default(),
-                                thin_stream,
-                            ),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .collect()
-                    };
-                    for frame in frames {
-                        if ws::write_binary(&mut stream, &frame).is_err() {
-                            break;
-                        }
-                    }
+                if push_frames && !push_burst(&mut stream, &mut client_thin, true) {
+                    break;
                 }
             }
             WsMessage::Binary(data) => {
                 // Allow clients to request a fresh SFFT+SMTR snapshot with b"SYNC".
-                if data == b"SYNC" {
-                    let frames: Vec<Vec<u8>> = {
-                        let Ok(mut st) = state.lock() else {
-                            break;
-                        };
-                        let (sfft, smtr) = st.sample_sfft_and_smtr();
-                        let seq1 = st.next_seq();
-                        let seq2 = st.next_seq();
-                        [
-                            st.encode_frame_with_budget(
-                                BinaryFrameTag::Fft,
-                                seq1,
-                                sfft.encode().unwrap_or_default(),
-                                thin_stream,
-                            ),
-                            st.encode_frame_with_budget(
-                                BinaryFrameTag::Meter,
-                                seq2,
-                                smtr.encode().to_vec(),
-                                thin_stream,
-                            ),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .collect()
-                    };
-                    for frame in frames {
-                        if ws::write_binary(&mut stream, &frame).is_err() {
-                            break;
-                        }
-                    }
+                if data == b"SYNC" && !push_burst(&mut stream, &mut client_thin, false) {
+                    break;
                 }
             }
             WsMessage::Ping(payload) => {
@@ -1521,7 +1734,17 @@ fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_
     }
 }
 
-fn handle_rigctl_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>) {
+fn handle_rigctl_client(stream: TcpStream, state: &Arc<Mutex<ServeState>>) {
+    handle_rigctl_client_with_timeout(stream, state, RIGCTL_WRITE_TIMEOUT);
+}
+
+fn handle_rigctl_client_with_timeout(
+    mut stream: TcpStream,
+    state: &Arc<Mutex<ServeState>>,
+    write_timeout: Duration,
+) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_write_timeout(Some(write_timeout));
     let mut reader = match stream.try_clone() {
         Ok(s) => BufReader::new(s),
         Err(_) => return,
@@ -3249,5 +3472,628 @@ mod tests {
         assert_eq!(exit, ExitCode::SUCCESS);
         assert!(!session_path.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    enum MockSourceBehavior {
+        Healthy(SimDevice),
+        FailRead(HwError),
+        FailTune(HwError),
+    }
+
+    struct MockSdrSource {
+        info: cq_protocol::DeviceInfo,
+        behavior: Arc<Mutex<MockSourceBehavior>>,
+    }
+
+    impl MockSdrSource {
+        fn new(behavior: Arc<Mutex<MockSourceBehavior>>) -> Self {
+            let info =
+                SimDevice::multi_carrier_preset(145_775_000, 2_048_000, cq_hw::DEFAULT_SIM_SEED)
+                    .info()
+                    .clone();
+            Self { info, behavior }
+        }
+    }
+
+    fn clone_hw_error(err: &HwError) -> HwError {
+        match err {
+            HwError::TxOutOfBand { region, freq_hz } => HwError::TxOutOfBand {
+                region: *region,
+                freq_hz: *freq_hz,
+            },
+            HwError::TxTimeoutExceeded {
+                elapsed_secs,
+                max_secs,
+            } => HwError::TxTimeoutExceeded {
+                elapsed_secs: *elapsed_secs,
+                max_secs: *max_secs,
+            },
+            HwError::DeadmanExpired {
+                idle_ms,
+                timeout_ms,
+            } => HwError::DeadmanExpired {
+                idle_ms: *idle_ms,
+                timeout_ms: *timeout_ms,
+            },
+            HwError::InvalidSampleRate(sr) => HwError::InvalidSampleRate(*sr),
+            HwError::Unavailable(m) => HwError::Unavailable(m.clone()),
+            HwError::Io(m) => HwError::Io(m.clone()),
+            HwError::InvalidSigMf(m) => HwError::InvalidSigMf(m.clone()),
+            HwError::Protocol(m) => HwError::Protocol(m.clone()),
+            HwError::EndOfStream => HwError::EndOfStream,
+            HwError::DeviceError(m) => HwError::DeviceError(m.clone()),
+        }
+    }
+
+    impl SdrBackend for MockSdrSource {
+        fn info(&self) -> &cq_protocol::DeviceInfo {
+            &self.info
+        }
+
+        fn tune(&mut self, center_freq_hz: u64) -> Result<(), HwError> {
+            let mut b = self.behavior.lock().unwrap();
+            match &mut *b {
+                MockSourceBehavior::Healthy(sim) => sim.tune(center_freq_hz),
+                MockSourceBehavior::FailTune(err) | MockSourceBehavior::FailRead(err) => {
+                    Err(clone_hw_error(err))
+                }
+            }
+        }
+
+        fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), HwError> {
+            let mut b = self.behavior.lock().unwrap();
+            match &mut *b {
+                MockSourceBehavior::Healthy(sim) => sim.set_sample_rate(sample_rate_hz),
+                MockSourceBehavior::FailTune(err) | MockSourceBehavior::FailRead(err) => {
+                    Err(clone_hw_error(err))
+                }
+            }
+        }
+
+        fn set_gain(&mut self, gain_db: Option<f32>) -> Result<(), HwError> {
+            let mut b = self.behavior.lock().unwrap();
+            match &mut *b {
+                MockSourceBehavior::Healthy(sim) => sim.set_gain(gain_db),
+                MockSourceBehavior::FailTune(err) | MockSourceBehavior::FailRead(err) => {
+                    Err(clone_hw_error(err))
+                }
+            }
+        }
+
+        fn read_block(&mut self, num_samples: usize) -> Result<cq_dsp::IqBlock, HwError> {
+            let mut b = self.behavior.lock().unwrap();
+            match &mut *b {
+                MockSourceBehavior::Healthy(sim) => sim.read_block(num_samples),
+                MockSourceBehavior::FailRead(err) | MockSourceBehavior::FailTune(err) => {
+                    Err(clone_hw_error(err))
+                }
+            }
+        }
+    }
+
+    fn ws_test_connect(port: u16) -> (TcpStream, BufReader<TcpStream>) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect ws");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("set read timeout");
+        write!(
+            stream,
+            "GET / HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        .expect("write upgrade");
+        stream.flush().expect("flush upgrade");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read hdr");
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+        }
+        (stream, reader)
+    }
+
+    fn ws_test_send_masked(stream: &mut TcpStream, opcode: u8, payload: &[u8]) {
+        let mask = [0x11u8, 0x22, 0x33, 0x44];
+        let mut frame = Vec::with_capacity(payload.len() + 14);
+        frame.push(0x80 | (opcode & 0x0f));
+        if payload.len() <= 125 {
+            frame.push(0x80 | (payload.len() as u8));
+        } else if payload.len() <= 65_535 {
+            frame.push(0x80 | 0x7e);
+            frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        } else {
+            frame.push(0x80 | 0x7f);
+            frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        }
+        frame.extend_from_slice(&mask);
+        for (i, &b) in payload.iter().enumerate() {
+            frame.push(b ^ mask[i & 3]);
+        }
+        stream.write_all(&frame).expect("write ws frame");
+        stream.flush().expect("flush ws frame");
+    }
+
+    fn ws_test_read_frame(reader: &mut BufReader<TcpStream>) -> (u8, Vec<u8>) {
+        let mut hdr = [0u8; 2];
+        reader.read_exact(&mut hdr).expect("read ws hdr");
+        let opcode = hdr[0] & 0x0f;
+        let len_code = hdr[1] & 0x7f;
+        let len = if len_code == 126 {
+            let mut ext = [0u8; 2];
+            reader.read_exact(&mut ext).expect("read ws len16");
+            usize::from(u16::from_be_bytes(ext))
+        } else if len_code == 127 {
+            let mut ext = [0u8; 8];
+            reader.read_exact(&mut ext).expect("read ws len64");
+            u64::from_be_bytes(ext) as usize
+        } else {
+            usize::from(len_code)
+        };
+        let mut payload = vec![0u8; len];
+        reader.read_exact(&mut payload).expect("read ws payload");
+        (opcode, payload)
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn source_error_classification_and_fail_safe_state_transitions() {
+        use cq_protocol::{TxSetArmedParams, TxSetPttParams};
+
+        assert_eq!(source_error_kind(&HwError::EndOfStream), "eof");
+        assert_eq!(
+            source_error_kind(&HwError::Io("connection timed out".to_string())),
+            "timeout"
+        );
+        assert_eq!(
+            source_error_kind(&HwError::Io("Resource would block".to_string())),
+            "timeout"
+        );
+        assert_eq!(
+            source_error_kind(&HwError::Io("broken pipe".to_string())),
+            "io_error"
+        );
+        assert_eq!(
+            source_error_kind(&HwError::Unavailable("no dongle".to_string())),
+            "unavailable"
+        );
+        assert_eq!(
+            source_error_kind(&HwError::DeviceError("USB disconnect".to_string())),
+            "device_error"
+        );
+        assert_eq!(
+            source_error_kind(&HwError::Protocol("bad header".to_string())),
+            "protocol_error"
+        );
+        assert_eq!(
+            source_error_kind(&HwError::InvalidSigMf("truncated".to_string())),
+            "invalid_sigmf"
+        );
+        assert_eq!(
+            source_error_kind(&HwError::InvalidSampleRate(0)),
+            "invalid_sample_rate"
+        );
+
+        let behavior = Arc::new(Mutex::new(MockSourceBehavior::Healthy(
+            SimDevice::multi_carrier_preset(145_775_000, 2_048_000, cq_hw::DEFAULT_SIM_SEED),
+        )));
+        let mut st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, true);
+        st.set_source(Box::new(MockSdrSource::new(Arc::clone(&behavior))));
+        st.safety_mode = McpSafetyMode::LoopbackTx;
+        st.audio_streaming = true;
+        assert!(
+            call(
+                &mut st,
+                1,
+                BridgeRpcCall::TxSetArmed(TxSetArmedParams { armed: true })
+            )
+            .ok
+        );
+        assert!(
+            call(
+                &mut st,
+                2,
+                BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: true })
+            )
+            .ok
+        );
+
+        // Inject mid-stream EOF error: must fail cleanly, disarm TX, and clear running.
+        *behavior.lock().unwrap() = MockSourceBehavior::FailRead(HwError::EndOfStream);
+        assert_eq!(
+            st.try_sample_sfft_and_smtr().unwrap_err(),
+            HwError::EndOfStream
+        );
+        assert!(!st.running);
+        assert!(!st.audio_streaming);
+        assert!(!st.tx.armed);
+        assert!(!st.tx.transmitting);
+        assert_eq!(st.tx_pipeline.state(), TxPipelineState::Disarmed);
+        assert!(st
+            .last_source_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("end of IQ stream"));
+        assert!(st
+            .tx
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("end of IQ stream"));
+
+        // SCON read failure also returns Err cleanly.
+        *behavior.lock().unwrap() =
+            MockSourceBehavior::FailRead(HwError::Io("read timed out".to_string()));
+        assert!(st.try_build_scon_frame().is_err());
+        assert!(st
+            .last_source_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("timed out"));
+
+        // Tune failures reject RPC and rigctl without mutating center_freq_hz.
+        let orig_freq = st.center_freq_hz;
+        *behavior.lock().unwrap() =
+            MockSourceBehavior::FailTune(HwError::DeviceError("USB disconnect".to_string()));
+        let rpc_err = call(
+            &mut st,
+            3,
+            BridgeRpcCall::TunerSetFrequency(cq_protocol::TunerSetFrequencyParams {
+                freq: 145_500_000.0,
+                vfo: None,
+                mode: None,
+            }),
+        );
+        assert!(!rpc_err.ok);
+        assert!(rpc_err.error.unwrap_or_default().contains("USB disconnect"));
+        assert_eq!(st.center_freq_hz, orig_freq);
+        assert_eq!(
+            handle_rigctl_line(&mut st, "F 145500000"),
+            ("RPRT -1\n".to_string(), false)
+        );
+        assert_eq!(st.center_freq_hz, orig_freq);
+
+        // Recovery clears last_source_error and restores normal streaming.
+        *behavior.lock().unwrap() = MockSourceBehavior::Healthy(SimDevice::multi_carrier_preset(
+            145_775_000,
+            2_048_000,
+            cq_hw::DEFAULT_SIM_SEED,
+        ));
+        let (sfft, _smtr) = st
+            .try_sample_sfft_and_smtr()
+            .expect("source recovered cleanly");
+        assert_eq!(sfft.bins.len(), st.thin_stream.fft_bins as usize);
+        assert!(st.last_source_error.is_none());
+    }
+
+    #[test]
+    fn ws_client_emits_structured_source_error_without_poisoning_mutex() {
+        let behavior = Arc::new(Mutex::new(MockSourceBehavior::FailRead(
+            HwError::EndOfStream,
+        )));
+        let state = Arc::new(Mutex::new(ServeState::new(
+            0,
+            "127.0.0.1".to_string(),
+            0,
+            false,
+        )));
+        state
+            .lock()
+            .unwrap()
+            .set_source(Box::new(MockSdrSource::new(Arc::clone(&behavior))));
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ws test");
+        let port = listener.local_addr().unwrap().port();
+        let st_clone = Arc::clone(&state);
+        let server_thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            handle_ws_client_with_timeouts(
+                stream,
+                &st_clone,
+                false,
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+            );
+        });
+
+        let (mut tx, mut rx) = ws_test_connect(port);
+
+        // 1. source.start hits EndOfStream -> returns RPC ok then structured source.error event.
+        ws_test_send_masked(&mut tx, 0x1, br#"{"id":1,"method":"source.start"}"#);
+        let (op1, body1) = ws_test_read_frame(&mut rx);
+        assert_eq!(op1, 0x1);
+        let rpc_resp: Value = serde_json::from_slice(&body1).expect("rpc json");
+        assert_eq!(rpc_resp["ok"], true);
+        let (op2, body2) = ws_test_read_frame(&mut rx);
+        assert_eq!(op2, 0x1);
+        let evt1: Value = serde_json::from_slice(&body2).expect("event json");
+        assert_eq!(evt1["event"], "source.error");
+        assert_eq!(evt1["data"]["kind"], "eof");
+        assert_eq!(evt1["data"]["running"], false);
+
+        // 2. b"SYNC" hits timeout -> emits structured timeout source.error event.
+        *behavior.lock().unwrap() =
+            MockSourceBehavior::FailRead(HwError::Io("connection timed out".to_string()));
+        ws_test_send_masked(&mut tx, 0x2, b"SYNC");
+        let (op3, body3) = ws_test_read_frame(&mut rx);
+        assert_eq!(op3, 0x1);
+        let evt2: Value = serde_json::from_slice(&body3).expect("timeout event json");
+        assert_eq!(evt2["event"], "source.error");
+        assert_eq!(evt2["data"]["kind"], "timeout");
+        assert_eq!(evt2["data"]["running"], false);
+
+        // 3. Recovery on the same live connection works without mutex poisoning.
+        *behavior.lock().unwrap() = MockSourceBehavior::Healthy(SimDevice::multi_carrier_preset(
+            145_775_000,
+            2_048_000,
+            cq_hw::DEFAULT_SIM_SEED,
+        ));
+        ws_test_send_masked(&mut tx, 0x2, b"SYNC");
+        let (sfft_op, sfft_bytes) = ws_test_read_frame(&mut rx);
+        assert_eq!(sfft_op, 0x2);
+        assert!(sfft_bytes.starts_with(b"SFFT"));
+        let (smtr_op, smtr_bytes) = ws_test_read_frame(&mut rx);
+        assert_eq!(smtr_op, 0x2);
+        assert!(smtr_bytes.starts_with(b"SMTR"));
+
+        ws_test_send_masked(&mut tx, 0x8, &[]);
+        server_thread
+            .join()
+            .expect("ws server thread exited cleanly");
+        assert!(!state.is_poisoned());
+        assert_eq!(state.lock().unwrap().clients, 0);
+    }
+
+    #[test]
+    fn ws_slowloris_handshake_times_out_without_leaking_client_count() {
+        let state = Arc::new(Mutex::new(ServeState::new(
+            0,
+            "127.0.0.1".to_string(),
+            0,
+            false,
+        )));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind slowloris listener");
+        let port = listener.local_addr().unwrap().port();
+        let st_clone = Arc::clone(&state);
+        let server_thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            handle_ws_client_with_timeouts(
+                stream,
+                &st_clone,
+                false,
+                Duration::from_millis(120),
+                Duration::from_millis(120),
+            );
+        });
+
+        let mut slow_client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        slow_client
+            .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .expect("partial handshake");
+        slow_client.flush().expect("flush partial");
+
+        server_thread
+            .join()
+            .expect("stalled handshake timed out cleanly");
+        assert_eq!(state.lock().unwrap().clients, 0);
+        drop(slow_client);
+    }
+
+    #[test]
+    fn ws_thin_stream_budget_isolates_noisy_client_from_healthy_client() {
+        let state = Arc::new(Mutex::new(ServeState::new(
+            0,
+            "127.0.0.1".to_string(),
+            0,
+            false,
+        )));
+        // Compute exact byte budget for one Thin-Stream SFFT+SMTR SYNC burst.
+        let one_burst_bytes = {
+            let mut st = state.lock().unwrap();
+            let (sfft, smtr) = st.try_sample_sfft_and_smtr().expect("sample");
+            let sfft_len =
+                ThinStreamPacket::new(BinaryFrameTag::Fft, 0, sfft.encode().expect("encode sfft"))
+                    .expect("wrap sfft")
+                    .encode()
+                    .len();
+            let smtr_len = ThinStreamPacket::new(BinaryFrameTag::Meter, 1, smtr.encode().to_vec())
+                .expect("wrap smtr")
+                .encode()
+                .len();
+            let budget_bytes = (sfft_len + smtr_len) as u32;
+            st.thin_stream_budget = ThinStreamBudget::new(budget_bytes);
+            budget_bytes
+        };
+        assert!(one_burst_bytes > 0);
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind isolation listener");
+        let port = listener.local_addr().unwrap().port();
+        let st_clone = Arc::clone(&state);
+        let server_thread = thread::spawn(move || {
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().expect("accept");
+                let st = Arc::clone(&st_clone);
+                handles.push(thread::spawn(move || {
+                    handle_ws_client_with_timeouts(
+                        stream,
+                        &st,
+                        true,
+                        Duration::from_secs(2),
+                        Duration::from_secs(2),
+                    );
+                }));
+            }
+            for h in handles {
+                h.join().expect("client thread exited cleanly");
+            }
+        });
+
+        let (mut a_tx, mut a_rx) = ws_test_connect(port);
+        let (mut b_tx, mut b_rx) = ws_test_connect(port);
+
+        // Client A exhausts its own budget on the first SYNC.
+        ws_test_send_masked(&mut a_tx, 0x2, b"SYNC");
+        assert_eq!(ws_test_read_frame(&mut a_rx).0, 0x2);
+        assert_eq!(ws_test_read_frame(&mut a_rx).0, 0x2);
+
+        // Client A sends a second SYNC within the same 1s window; both frames are dropped.
+        ws_test_send_masked(&mut a_tx, 0x2, b"SYNC");
+        // Follow with a ping so we know the server processed the second SYNC without sending frames.
+        ws_test_send_masked(&mut a_tx, 0x9, b"p");
+        let (op_after_drop, body_after_drop) = ws_test_read_frame(&mut a_rx);
+        assert_eq!(
+            op_after_drop, 0xA,
+            "Client A's over-budget SYNC must be dropped before pong"
+        );
+        assert_eq!(body_after_drop, b"p");
+
+        // Healthy Client B MUST still receive its full SFFT + SMTR frames unimpeded!
+        ws_test_send_masked(&mut b_tx, 0x2, b"SYNC");
+        let (b_op1, b_body1) = ws_test_read_frame(&mut b_rx);
+        let (b_op2, b_body2) = ws_test_read_frame(&mut b_rx);
+        assert_eq!(b_op1, 0x2);
+        assert_eq!(b_op2, 0x2);
+        let pkt1 = ThinStreamPacket::decode(&b_body1).expect("valid thin SFFT");
+        let pkt2 = ThinStreamPacket::decode(&b_body2).expect("valid thin SMTR");
+        assert_eq!(pkt1.header.tag, BinaryFrameTag::Fft);
+        assert_eq!(pkt2.header.tag, BinaryFrameTag::Meter);
+
+        assert!(state.lock().unwrap().thin_stream_budget.dropped_frames >= 2);
+
+        ws_test_send_masked(&mut a_tx, 0x8, &[]);
+        ws_test_send_masked(&mut b_tx, 0x8, &[]);
+        server_thread.join().expect("server thread exited cleanly");
+        assert_eq!(state.lock().unwrap().clients, 0);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn rigctl_handles_split_commands_partial_eof_rapid_burst_and_concurrent_disconnect() {
+        let mut unit_st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, true);
+        // Finite f64 overflowing f32 must be rejected cleanly.
+        assert_eq!(
+            handle_rigctl_line(&mut unit_st, "L SQL 1e40"),
+            ("RPRT -1\n".to_string(), false)
+        );
+        assert!(unit_st.radio.squelch_level.unwrap().is_finite());
+
+        let state = Arc::new(Mutex::new(ServeState::new(
+            0,
+            "127.0.0.1".to_string(),
+            0,
+            true,
+        )));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind rigctl edge");
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let st_srv = Arc::clone(&state);
+        listener.set_nonblocking(true).expect("nonblocking");
+        let server_thread = thread::spawn(move || {
+            let mut handles = Vec::new();
+            while !stop_srv.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let st = Arc::clone(&st_srv);
+                        handles.push(thread::spawn(move || {
+                            handle_rigctl_client_with_timeout(
+                                stream,
+                                &st,
+                                Duration::from_millis(500),
+                            );
+                        }));
+                    }
+                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        });
+
+        // 1. Zero-byte connect + immediate EOF leaves client_connected false.
+        {
+            let probe = TcpStream::connect(("127.0.0.1", port)).expect("probe connect");
+            drop(probe);
+        }
+
+        // 2. Command split across multiple TCP writes (including between \r and \n).
+        let mut s_split = TcpStream::connect(("127.0.0.1", port)).expect("split connect");
+        s_split
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let mut r_split = BufReader::new(s_split.try_clone().expect("clone"));
+        s_split.write_all(b"F 145").expect("part 1");
+        s_split.flush().expect("flush 1");
+        thread::sleep(Duration::from_millis(15));
+        s_split.write_all(b"250000\r").expect("part 2");
+        s_split.flush().expect("flush 2");
+        thread::sleep(Duration::from_millis(15));
+        s_split.write_all(b"\n").expect("part 3");
+        s_split.flush().expect("flush 3");
+        let mut line = String::new();
+        r_split.read_line(&mut line).expect("read split reply");
+        assert_eq!(line, "RPRT 0\n");
+
+        // 3. Partial final command with NO trailing newline followed immediately by EOF.
+        let mut s_eof = TcpStream::connect(("127.0.0.1", port)).expect("eof connect");
+        s_eof
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        s_eof.write_all(b"f").expect("write partial final cmd");
+        s_eof.flush().expect("flush");
+        s_eof
+            .shutdown(std::net::Shutdown::Write)
+            .expect("shutdown write");
+        let mut eof_out = String::new();
+        s_eof
+            .read_to_string(&mut eof_out)
+            .expect("read partial reply until EOF");
+        assert_eq!(eof_out, "145250000\n");
+
+        // 4. Rapid burst of 100 commands + trailing command after q\n ignored.
+        let mut s_burst = TcpStream::connect(("127.0.0.1", port)).expect("burst connect");
+        s_burst
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let mut payload = "f\n".repeat(100);
+        payload.push_str("q\nF 145999000\n");
+        s_burst.write_all(payload.as_bytes()).expect("write burst");
+        s_burst.flush().expect("flush burst");
+        let mut burst_out = String::new();
+        s_burst
+            .read_to_string(&mut burst_out)
+            .expect("read burst output");
+        assert_eq!(burst_out, "145250000\n".repeat(100));
+        assert_eq!(state.lock().unwrap().center_freq_hz, 145_250_000.0);
+
+        // Close remaining split client and confirm clean teardown.
+        s_split.write_all(b"q\n").expect("quit split");
+        s_split.flush().expect("flush quit");
+        drop(r_split);
+        drop(s_split);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.lock().unwrap().rigctl_clients != 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        {
+            let st = state.lock().unwrap();
+            assert_eq!(st.rigctl_clients, 0);
+            assert_eq!(st.rigctl.client_connected, Some(false));
+        }
+
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().expect("rigctl server joined");
     }
 }
