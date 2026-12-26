@@ -14,6 +14,10 @@ import {
   normalizeDb,
 } from "../lib/signal";
 import {
+  SYNC_RATE_PRESETS,
+  type SyncRateHz,
+} from "../lib/syncLoop";
+import {
   WATERFALL_COLORMAPS,
   WATERFALL_RANGE_PRESETS,
   getWaterfallLut,
@@ -33,6 +37,9 @@ export interface SpectrumWaterfallProps {
   frameCount: number;
   vfoOffsetHz?: number;
   vfoBandwidthHz?: number;
+  syncRateHz?: SyncRateHz;
+  onSyncRateChange?: (rateHz: SyncRateHz) => void;
+  onFrozenChange?: (frozen: boolean) => void;
   onTune: (freqHz: number) => void;
 }
 
@@ -48,6 +55,9 @@ export default function SpectrumWaterfall({
   frameCount,
   vfoOffsetHz = 0,
   vfoBandwidthHz = 0,
+  syncRateHz,
+  onSyncRateChange,
+  onFrozenChange,
   onTune,
 }: SpectrumWaterfallProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -123,6 +133,11 @@ export default function SpectrumWaterfall({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+
+  // Notify parent when frozen state changes (so live SYNC polling pauses while frozen)
+  useEffect(() => {
+    onFrozenChange?.(isFrozen);
+  }, [isFrozen, onFrozenChange]);
 
   // Clear waterfall buffer and reset live FPS/freeze state when disconnected
   useEffect(() => {
@@ -437,6 +452,21 @@ export default function SpectrumWaterfall({
             >
               {fpsLabel}
             </span>
+            {syncRateHz !== undefined && onSyncRateChange && (
+              <select
+                className="select-mono spectrum-select"
+                aria-label="Live SYNC refresh rate"
+                title="Live SYNC polling rate for continuous SFFT + SMTR updates"
+                value={syncRateHz}
+                onChange={(e) => onSyncRateChange(Number(e.target.value) as SyncRateHz)}
+              >
+                {SYNC_RATE_PRESETS.map((preset) => (
+                  <option key={preset.rateHz} value={preset.rateHz}>
+                    {preset.rateHz === 0 ? "SYNC Off" : preset.label}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               className="select-mono spectrum-select"
               aria-label="Waterfall colormap"

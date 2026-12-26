@@ -30,6 +30,12 @@ import {
 } from "./lib/connectionHealth";
 import { formatByteRate } from "./lib/exportFormat";
 import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
+import {
+  DEFAULT_SYNC_RATE_HZ,
+  computeSyncIntervalMs,
+  shouldSendSync,
+  type SyncRateHz,
+} from "./lib/syncLoop";
 import { DEFAULT_TUNING_STEP_HZ, formatStepLabel } from "./lib/tuningSteps";
 import {
   buildDiagnosticsSnapshot,
@@ -121,6 +127,8 @@ export default function App() {
   });
   const [frameCount, setFrameCount] = useState(0);
   const [thinStream, setThinStream] = useState(false);
+  const [syncRateHz, setSyncRateHz] = useState<SyncRateHz>(DEFAULT_SYNC_RATE_HZ);
+  const [waterfallFrozen, setWaterfallFrozen] = useState(false);
   const [stepHz, setStepHz] = useState(DEFAULT_TUNING_STEP_HZ);
   const [bookmarkFormOpen, setBookmarkFormOpen] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
@@ -382,6 +390,30 @@ export default function App() {
   };
 
   const isConnected = connState === "connected";
+  const isSourceRunning = Boolean(engineState?.running);
+
+  useEffect(() => {
+    const intervalMs = computeSyncIntervalMs(syncRateHz);
+    if (
+      intervalMs === null ||
+      !shouldSendSync({
+        connected: isConnected,
+        running: isSourceRunning,
+        frozen: waterfallFrozen,
+      })
+    ) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      const client = clientRef.current;
+      if (!client) return;
+      client.sendSync();
+    }, intervalMs);
+
+    return () => window.clearInterval(timer);
+  }, [isConnected, isSourceRunning, waterfallFrozen, syncRateHz]);
+
   const latencyTier = classifyLatencyHealth(pingRttMs);
   const connBadgeLabel = formatConnectionBadgeLabel(
     connState,
@@ -653,6 +685,9 @@ export default function App() {
           frameCount={frameCount}
           vfoOffsetHz={activeVfo?.offset ?? 0}
           vfoBandwidthHz={activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0}
+          syncRateHz={syncRateHz}
+          onSyncRateChange={setSyncRateHz}
+          onFrozenChange={setWaterfallFrozen}
           onTune={handleTune}
         />
 
