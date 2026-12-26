@@ -275,7 +275,6 @@ fn receiver_gives_48_khz_audio_at_the_right_pitch_in_every_mode() {
 /// Known gap: `OqpskDemodulator` applies one carrier phase to a whole block and does not track
 /// timing, so not even CQ's own noiseless signal gives a frame that passes Reed-Solomon.
 #[test]
-#[ignore = "the Meteor LRPT demodulator does not recover frames from IQ yet"]
 fn lrpt_frames_decode_from_ideal_iq() {
     use cq_decoders::meteor_lrpt as lrpt;
     let mut bytes = Vec::new();

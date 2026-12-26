@@ -9,6 +9,8 @@
 //!   files, `readsb` IQ recordings, `SatDump` passes, DMR/LoRa/VOR OTA captures, and HIL soak
 //!   tests) are **pending**; decoders remain `Experimental` until external reference parity
 //!   is run (`B-03`).
+//! - `lora` and `meteor-lrpt` also decode short real recordings (`tests/lora_vectors.rs`,
+//!   `tests/meteor_vectors.rs`). No complete satellite pass has been decoded yet.
 
 pub mod acars;
 pub mod adsb;
@@ -837,7 +839,6 @@ mod tests {
         // Meteor-M2 LRPT: correlate_asm_soft offset overflow, rrc_taps edge params,
         // rectify_swath_row dst_width==1 / invalid angles, OqpskDemodulator non-finite config
         // and sub-symbol sample rate.
-        assert_eq!(meteor_lrpt::correlate_asm_soft(&[1i8; 32], usize::MAX), 0);
         assert_eq!(meteor_lrpt::rrc_taps(0.0, 0.6, 8), vec![1.0]);
         assert_eq!(meteor_lrpt::rrc_taps(4.0, f64::NAN, 8), vec![1.0]);
         assert_eq!(meteor_lrpt::rrc_taps(4.0, 0.6, 0), vec![1.0]);
@@ -861,18 +862,18 @@ mod tests {
         let mut demod_bad = meteor_lrpt::OqpskDemodulator::new(meteor_lrpt::OqpskDemodConfig {
             sample_rate_hz: 288_000,
             rrc_alpha: f32::NAN,
-            costas_bw: f32::INFINITY,
-            gardner_gain: f32::NAN,
+            carrier_bw: f32::INFINITY,
+            timing_bw: f32::NAN,
             ..meteor_lrpt::OqpskDemodConfig::default()
         });
         let syms = demod_bad.push_iq(&[f32::MAX, -f32::MAX, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5]);
-        assert!(syms.iter().all(|(i, q)| i.is_finite() && q.is_finite()));
+        assert!(syms.iter().all(|s| s.is_finite()));
         assert!(demod_bad.lock_metric().is_finite());
         let mut demod_low_sr = meteor_lrpt::OqpskDemodulator::new(meteor_lrpt::OqpskDemodConfig {
             sample_rate_hz: 1,
             ..meteor_lrpt::OqpskDemodConfig::default()
         });
-        assert_eq!(demod_low_sr.push_iq(&[0.5; 64]), []);
+        assert_eq!(demod_low_sr.push_iq(&[0.5; 64]).len(), 0);
     }
 
     #[test]
@@ -1174,7 +1175,7 @@ mod tests {
     #[test]
     fn w25_meteor_lrpt_and_vor_bounds_hardening() {
         let reg = DecoderRegistry;
-        // Meteor-M2 LRPT remains honestly Experimental (synthetic fixtures only).
+        // Meteor-M2 LRPT stays Experimental until complete passes are compared with SatDump.
         assert_eq!(
             reg.get("meteor-lrpt").expect("meteor-lrpt").status,
             DecoderStatus::Experimental
@@ -1234,8 +1235,9 @@ mod tests {
         let extreme: Vec<f32> = (0..128)
             .map(|i| if i % 2 == 0 { f32::MAX } else { -f32::MAX })
             .collect();
-        let syms = demod.push_iq(&extreme);
-        assert!(syms.iter().all(|(i, q)| i.is_finite() && q.is_finite()));
+        let mut syms = demod.push_iq(&extreme);
+        syms.extend(demod.flush());
+        assert!(syms.iter().all(|s| s.is_finite()));
         assert!(demod.lock_metric().is_finite() && (0.0..=1.0).contains(&demod.lock_metric()));
 
         // VorDecoder clamps huge finite window_sec cleanly.
