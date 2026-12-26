@@ -191,6 +191,9 @@ export function decodeSimg(bytes: Uint8Array): SIMG {
   const seq = view.getUint32(20, true);
   const timestampMs = Number(view.getBigUint64(24, true));
   const expectedPixels = width * rowCount * channels;
+  if (expectedPixels === 0) {
+    throw new Error("SIMG dimensions must produce > 0 pixels");
+  }
   const actualPixels = bytes.byteLength - 32;
   if (actualPixels !== expectedPixels) {
     throw new Error(`SIMG pixel length mismatch: expected ${expectedPixels} B, got ${actualPixels} B`);
