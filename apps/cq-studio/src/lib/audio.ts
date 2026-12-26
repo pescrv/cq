@@ -1,7 +1,7 @@
 import type { SAUD } from "../bridge/types";
 
-export const AUDIO_MAX_LEAD_SEC = 0.25;
-export const AUDIO_MIN_BUFFER_SEC = 0.04;
+export const AUDIO_MAX_LEAD_SEC = 0.6;
+export const AUDIO_MIN_BUFFER_SEC = 0.2;
 
 /** Clamp gain volume to `[0, 1]`, treating non-finite values as silence (`0`). */
 export function clampVolume(vol: number): number {
