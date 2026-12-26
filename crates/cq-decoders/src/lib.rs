@@ -20,6 +20,7 @@ pub mod fft;
 pub mod ft4;
 pub mod ft8;
 pub mod ft8_common;
+mod ldpc_osd;
 pub mod lora;
 pub mod meteor_lrpt;
 pub mod noaa_apt;

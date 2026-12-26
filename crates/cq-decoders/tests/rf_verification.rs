@@ -1079,6 +1079,103 @@ fn ft8_ldpc_awgn_collision_and_watterson_fading() {
     );
 }
 
+/// Channel symbols of `CQ K1ABC FN42` as printed by WSJT-X `ft8code`, so these tests do not depend
+/// on our own encoder.
+const FT8CODE_K1ABC: &str =
+    "3140652000000001005476704606021533433140652736011047517007334745455133543140652";
+
+/// `FT8CODE_K1ABC` in noise, at an SNR in the WSJT-X 2500 Hz convention. `fade_hz` adds a sinusoidal
+/// amplitude fade that reaches zero, keeping the mean power.
+fn ft8_reference_slot(snr_db: f64, freq_hz: f64, fade_hz: f64, seed: u64) -> Vec<f32> {
+    let syms: Vec<u8> = FT8CODE_K1ABC.bytes().map(|b| b - b'0').collect();
+    let mut audio = vec![0.0f32; ft8::SLOT_SAMPLES];
+    synth_ft8_audio(
+        &mut audio,
+        &syms.try_into().expect("79 symbols"),
+        freq_hz,
+        0.63,
+        1.0,
+    );
+    let sigma = (0.5 * 6_000.0 / 2_500.0 * 10f64.powf(-snr_db / 10.0)).sqrt();
+    let mut rng = Rng::new(seed);
+    for (i, x) in audio.iter_mut().enumerate() {
+        let t = i as f64 / f64::from(ft8::AUDIO_SR_HZ);
+        let fade = if fade_hz > 0.0 {
+            2f64.sqrt() * (PI * fade_hz * t).sin()
+        } else {
+            1.0
+        };
+        *x = (f64::from(*x) * fade + rng.normal(sigma)) as f32 * 0.05;
+    }
+    audio
+}
+
+fn ft8_decoder() -> Ft8Decoder {
+    Ft8Decoder::new(DecoderRegistry.get("ft8").expect("ft8").clone())
+}
+
+#[test]
+fn ft8_reports_snr_in_2500_hz() {
+    let mut decoder = ft8_decoder();
+    for (i, snr) in [10.0, 0.0, -10.0, -15.0, -18.0].into_iter().enumerate() {
+        let audio = ft8_reference_slot(snr, 1_234.4, 0.0, 50 + i as u64);
+        let found = decoder.decode_slot(&audio, ft8::AUDIO_SR_HZ);
+        assert_eq!(found.len(), 1, "{snr} dB: {found:?}");
+        let d = &found[0];
+        assert_eq!(d.message, "CQ K1ABC FN42");
+        assert!(
+            (f64::from(d.snr_db) - snr).abs() <= 2.0,
+            "reported {} for {snr} dB",
+            d.snr_db
+        );
+        assert!((d.audio_hz - 1_234.4).abs() <= 2.0, "{} Hz", d.audio_hz);
+        assert!((d.dt_sec - 0.13).abs() <= 0.1, "dt {}", d.dt_sec);
+    }
+}
+
+#[test]
+fn ft8_decodes_weak_and_fading_signals() {
+    let mut decoder = ft8_decoder();
+    // The previous decoder found under half of the steady signals at -18 dB and none at -20 dB.
+    for (snr, fade_hz, needed) in [(-18.0, 0.0, 8), (-20.0, 0.0, 4), (-16.0, 0.3, 6)] {
+        let hits = (0..8u64)
+            .filter(|&seed| {
+                let freq = 700.0 + 211.3 * seed as f64;
+                let audio = ft8_reference_slot(snr, freq, fade_hz, 70 + seed);
+                decoder
+                    .decode_slot(&audio, ft8::AUDIO_SR_HZ)
+                    .iter()
+                    .any(|d| d.message == "CQ K1ABC FN42")
+            })
+            .count();
+        assert!(
+            hits >= needed,
+            "{snr} dB, fade {fade_hz} Hz: {hits}/8 decoded"
+        );
+    }
+}
+
+#[test]
+fn ft8_decodes_at_the_edges_of_the_audio_band() {
+    let mut decoder = ft8_decoder();
+    for freq in [198.0, 2_950.0] {
+        let audio = ft8_reference_slot(-5.0, freq, 0.0, 90);
+        let found = decoder.decode_slot(&audio, ft8::AUDIO_SR_HZ);
+        assert_eq!(found.len(), 1, "{freq} Hz: {found:?}");
+        assert!((f64::from(found[0].snr_db) + 5.0).abs() <= 2.0);
+    }
+}
+
+#[test]
+fn ft8_decodes_nothing_from_noise() {
+    let mut decoder = ft8_decoder();
+    for seed in 0..8 {
+        let noise = ft8_reference_slot(-60.0, 1_500.0, 0.0, 500 + seed);
+        let found = decoder.decode_slot(&noise, ft8::AUDIO_SR_HZ);
+        assert!(found.is_empty(), "seed {seed}: {found:?}");
+    }
+}
+
 // -------------------------------------------------------------------------
 // 8. FT4 (4-GFSK Costas A/B/C/D + 77-bit XOR whitening + LDPC(174,91))
 // -------------------------------------------------------------------------
@@ -1208,6 +1305,111 @@ fn noaa_apt_sync_a_and_b_scanline_assembly() {
     let events = dec.push_audio_or_iq(&iq, 48_000);
     assert!(events.len() >= 3);
     assert_eq!(events[0].payload["width"], noaa_apt::LINE_WIDTH);
+}
+
+/// APT line content at a fractional pixel position: both sync pulses over a brightness ramp.
+fn apt_envelope(pix_pos: f64) -> f64 {
+    let col = (pix_pos as usize) % noaa_apt::LINE_WIDTH;
+    let sync = |t: f32| if t > 0.0 { 0.95 } else { 0.05 };
+    if let Some(&t) = noaa_apt::SYNC_A_TEMPLATE.get(col) {
+        sync(t)
+    } else if let Some(&t) = col
+        .checked_sub(noaa_apt::CHANNEL_B_OFFSET)
+        .and_then(|c| noaa_apt::SYNC_B_TEMPLATE.get(c))
+    {
+        sync(t)
+    } else {
+        0.1 + 0.8 * col as f64 / noaa_apt::LINE_WIDTH as f64
+    }
+}
+
+/// FM-modulated APT at 48 kHz starting at `first_pixel` of a line, in noise of `cnr_db` over the
+/// whole 48 kHz.
+fn synth_apt_iq(seconds: f64, first_pixel: f64, cnr_db: f64, seed: u64) -> Vec<f32> {
+    let fs = 48_000.0;
+    let sigma = (0.5 * 10f64.powf(-cnr_db / 10.0)).sqrt();
+    let mut rng = Rng::new(seed);
+    let mut phase = 0.0f64;
+    (0..(seconds * fs) as usize)
+        .flat_map(|i| {
+            let t = i as f64 / fs;
+            let env = apt_envelope(first_pixel + t * noaa_apt::PIXEL_RATE_HZ);
+            let audio = env * (2.0 * PI * noaa_apt::SUBCARRIER_HZ * t).sin();
+            phase = (phase + 2.0 * PI * 17_000.0 * audio / fs) % (2.0 * PI);
+            [
+                (phase.cos() + rng.normal(sigma)) as f32,
+                (phase.sin() + rng.normal(sigma)) as f32,
+            ]
+        })
+        .collect()
+}
+
+fn apt_decoder() -> NoaaAptDecoder {
+    NoaaAptDecoder::new(DecoderRegistry.get("noaa-apt").expect("noaa-apt").clone())
+}
+
+/// One-pole low-pass (`feedback` near 1 gives strongly coloured noise).
+fn coloured_noise(samples: usize, feedback: f64, seed: u64) -> Vec<f32> {
+    let mut rng = Rng::new(seed);
+    let mut y = 0.0;
+    (0..samples)
+        .map(|_| {
+            y = feedback * y + rng.normal(0.3);
+            y as f32
+        })
+        .collect()
+}
+
+#[test]
+fn noaa_apt_emits_nothing_from_noise() {
+    let mut events = 0;
+    for seed in 0..2u64 {
+        for feedback in [0.0, 0.6, 0.95] {
+            // 60 s of IQ: white, then with the noise power concentrated near the carrier.
+            let i = coloured_noise(48_000 * 60, feedback, 10 + seed);
+            let q = coloured_noise(48_000 * 60, feedback, 900 + seed);
+            let iq: Vec<f32> = i.iter().zip(&q).flat_map(|(&i, &q)| [i, q]).collect();
+            let mut dec = apt_decoder();
+            for block in iq.chunks(9_600) {
+                events += dec.push_audio_or_iq(block, 48_000).len();
+            }
+            // The same noise as subcarrier audio, which skips the discriminator.
+            dec.reset();
+            events += dec.push_am_audio(&i, 48_000).len();
+        }
+    }
+    assert_eq!(events, 0, "scanlines decoded from noise");
+}
+
+#[test]
+fn noaa_apt_locks_mid_line_and_releases_after_the_signal() {
+    // The recording starts 1000 pixels into a line, far from the next sync pulse.
+    let mut iq = synth_apt_iq(20.0, 1000.0, 12.0, 42);
+    let noise = coloured_noise(2 * 48_000 * 40, 0.0, 43);
+    iq.extend(noise);
+    let mut dec = apt_decoder();
+    let mut lines = Vec::new();
+    // An odd block size exercises resampling across block boundaries.
+    for block in iq.chunks(2 * 1_013) {
+        lines.extend(dec.process_interleaved_iq(block, 48_000));
+    }
+    let synced: Vec<_> = lines.iter().filter(|l| l.synced).collect();
+    // 20 s hold 39 whole lines after the partial first one.
+    assert!(
+        (38..=39).contains(&synced.len()),
+        "synced lines: {}",
+        synced.len()
+    );
+    assert!(lines.len() <= synced.len() + 9, "lines: {}", lines.len());
+    // Geometry: every synced line has the brightness ramp in the right columns.
+    for l in synced {
+        let mean = |r: std::ops::Range<usize>| -> f64 {
+            let n = r.len() as f64;
+            l.pixels[r].iter().map(|&p| f64::from(p)).sum::<f64>() / n
+        };
+        let (left, right) = (mean(100..300), mean(1800..2000));
+        assert!(right > left + 80.0, "ramp {left:.0} -> {right:.0}");
+    }
 }
 
 // -------------------------------------------------------------------------

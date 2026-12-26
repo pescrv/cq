@@ -318,6 +318,19 @@ pub fn ldpc_check(codeword: &[u8; LDPC_N]) -> usize {
 /// Positive LLR favours bit `1`; negative LLR favours bit `0`.
 /// Returns the minimum number of parity-check failures encountered (`0` means valid codeword).
 pub fn bp_decode(llr: &[f32; LDPC_N], max_iters: usize, plain: &mut [u8; LDPC_N]) -> usize {
+    bp_decode_soft(llr, max_iters, plain, &mut [0.0; LDPC_N])
+}
+
+/// [`bp_decode`] that also adds up the bit beliefs of every iteration in `belief_sum`.
+///
+/// When decoding fails, the sum is a better reliability estimate than `llr` alone because it
+/// includes what the parity checks say, without the oscillation of any single iteration.
+pub fn bp_decode_soft(
+    llr: &[f32; LDPC_N],
+    max_iters: usize,
+    plain: &mut [u8; LDPC_N],
+    belief_sum: &mut [f32; LDPC_N],
+) -> usize {
     if llr.iter().any(|v| !v.is_finite()) {
         return LDPC_M;
     }
@@ -328,7 +341,9 @@ pub fn bp_decode(llr: &[f32; LDPC_N], max_iters: usize, plain: &mut [u8; LDPC_N]
     for _ in 0..max_iters {
         let mut plain_sum = 0u32;
         for n in 0..LDPC_N {
-            let bit = u8::from((llr[n] + tov[n][0] + tov[n][1] + tov[n][2]) > 0.0);
+            let belief = llr[n] + tov[n][0] + tov[n][1] + tov[n][2];
+            belief_sum[n] += belief;
+            let bit = u8::from(belief > 0.0);
             plain[n] = bit;
             plain_sum += u32::from(bit);
         }

@@ -1,20 +1,28 @@
 //! Clean-room FT8 UTC-windowed decoder (8-GFSK, 6.25 Hz tone spacing, 15 s slots).
 //!
+//! Written from the published protocol description (Franke, Somerville and Taylor, "The FT4 and
+//! FT8 Communication Protocols", QEX, July/August 2020), not from WSJT-X source.
+//!
 //! Pipeline:
 //! - Resamples audio to 12 kHz if needed.
-//! - Computes 3840-pt Hann-windowed spectrogram (2x freq oversampling = 3.125 Hz/bin, 40 ms hop).
-//! - Correlates 3x7 Costas arrays (`[3, 1, 4, 0, 6, 5, 2]`) with non-max suppression.
-//! - Extracts Gray-mapped LLRs, runs LDPC(174, 91) belief propagation (45 iters) + CRC-14 check.
-//! - Applies 3-pass successive interference cancellation (SIC) to resolve co-channel collisions.
+//! - Searches a power spectrogram (3.125 Hz x 40 ms grid) for the three 7x7 Costas arrays.
+//! - Moves each candidate to complex baseband at 200 Hz and refines its time and frequency.
+//! - Computes bit log-likelihood ratios from 1, 2 and 3 symbols added coherently. Longer groups
+//!   gain on steady signals, shorter ones survive fading.
+//! - Decodes LDPC(174, 91) with belief propagation, then ordered statistics, and checks CRC-14.
+//! - Subtracts decoded signals, following their fading, and searches again (3 passes).
+//!
+//! Reported SNR uses the WSJT-X convention: mean signal power over noise power in 2500 Hz.
 
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 use crate::fft::{FftPlan, C32};
 use crate::ft8_common::{
-    bp_decode, normalize_llrs, resample_linear, unpack_std_message, verify_and_extract_a77, LDPC_K,
+    bp_decode_soft, resample_linear, unpack_std_message, verify_and_extract_a77, LDPC_K,
     LDPC_K_BYTES, LDPC_N,
 };
+use crate::ldpc_osd::OsdDecoder;
 use crate::{DecodedEvent, DecoderSpec, UtcWindowedDecoder};
 
 pub const AUDIO_SR_HZ: u32 = 12_000;
@@ -24,13 +32,36 @@ pub const HOP: usize = 480; // 40 ms quarter-symbol hop
 pub const SLOT_SAMPLES: usize = 180_000; // 15 s @ 12 kHz
 const MIN_BIN: usize = 64; // 200 Hz
 const MAX_BIN: usize = 960; // 3000 Hz
+const BIN_SPAN: usize = MAX_BIN - MIN_BIN;
+const BIN_HZ: f64 = 3.125;
+const TONE_HZ: f64 = 6.25;
 
 pub const COSTAS_PATTERN: [u8; 7] = [3, 1, 4, 0, 6, 5, 2];
 pub const GRAY_MAP: [u8; 8] = [0, 1, 3, 2, 5, 6, 4, 7];
 
+const NUM_SYMBOLS: usize = 79;
+const COSTAS_STARTS: [usize; 3] = [0, 36, 72];
+/// Shortest audio searched: one full transmission.
+const MIN_BLOCKS: usize = 316;
+/// Transmissions may start this many 40 ms blocks before the audio does, or run past its end.
+const EDGE_BLOCKS: isize = 50;
+
+/// 12 kHz to 200 Hz.
+const DECIMATION: usize = 60;
+const BASEBAND_SR_HZ: f64 = 200.0;
+const BASEBAND_SYMBOL: usize = WIN_SAMPLES / DECIMATION;
+
+const BP_ITERATIONS: usize = 12;
+/// Fewest of the 21 Costas symbols whose strongest tone must be the right one.
+const MIN_SYNC_HITS: usize = 7;
+/// Least share of the power that must be in a codeword's tones (1/8 for noise).
+const MIN_TONE_SHARE: f32 = 0.33;
+const NOISE_QUANTILE: f32 = 0.3;
+
 /// Decoded FT8 message metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ft8Decode {
+    /// Mean signal power over noise power in 2500 Hz.
     pub snr_db: f32,
     pub dt_sec: f32,
     pub audio_hz: f32,
@@ -42,8 +73,69 @@ pub struct Ft8Decode {
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
     f_bin: usize,
-    t_blk: usize,
+    /// Start in 40 ms blocks; negative when the first symbols precede the audio.
+    t_blk: isize,
     score: f32,
+}
+
+/// Spectrogram power, `BIN_SPAN` bins per block.
+struct Spectrogram {
+    power: Vec<f32>,
+    num_blocks: usize,
+}
+
+impl Spectrogram {
+    fn row(&self, blk: usize) -> &[f32] {
+        &self.power[blk * BIN_SPAN..(blk + 1) * BIN_SPAN]
+    }
+}
+
+/// A candidate at its refined time and frequency.
+struct Demodulated {
+    /// Complex amplitude of each tone in each symbol; zero for symbols outside the audio.
+    tones: Vec<[C32; 8]>,
+    freq_hz: f64,
+    start_sample: isize,
+}
+
+impl Demodulated {
+    /// Improves the time and frequency estimates once every transmitted tone is known.
+    ///
+    /// A window that starts `late` seconds after the symbol turns tone `k` by `k * 6.25 * late`
+    /// cycles, and a frequency error turns each symbol further than the one before. Both show in
+    /// the phase between neighbouring symbols, far more finely than in their power.
+    fn align_to(&mut self, syms: &[u8; NUM_SYMBOLS]) {
+        const LATE_STEP: f64 = 0.000_25;
+        const FREQ_STEP: f64 = 0.05;
+        // Phase products summed by tone difference (-7..=7).
+        let mut by_step = [(0.0f64, 0.0f64); 15];
+        for (rows, pair) in self.tones.windows(2).zip(syms.windows(2)) {
+            let a = rows[0][usize::from(pair[0])];
+            let b = rows[1][usize::from(pair[1])];
+            let sum = &mut by_step[usize::from(7 + pair[1] - pair[0])];
+            sum.0 += f64::from(a.re * b.re + a.im * b.im);
+            sum.1 += f64::from(a.re * b.im - a.im * b.re);
+        }
+        let symbol_sec = WIN_SAMPLES as f64 / f64::from(AUDIO_SR_HZ);
+        let mut best = (0.0f64, 0.0f64, 0.0f64);
+        for late in (-28..=28).map(|i| f64::from(i) * LATE_STEP) {
+            for freq in (-16..=16).map(|i| f64::from(i) * FREQ_STEP) {
+                let score: f64 = by_step
+                    .iter()
+                    .zip(-7i32..)
+                    .map(|(&(re, im), step)| {
+                        let turn = TAU * (freq * symbol_sec + f64::from(step) * TONE_HZ * late);
+                        re * turn.cos() + im * turn.sin()
+                    })
+                    .sum();
+                if score > best.0 {
+                    best = (score, late, freq);
+                }
+            }
+        }
+        self.start_sample -= (best.1 * f64::from(AUDIO_SR_HZ)).round() as isize;
+        self.freq_hz += best.2;
+    }
 }
 
 /// UTC-windowed FT8 decoder.
@@ -52,22 +144,29 @@ pub struct Ft8Decoder {
     fft_plan: FftPlan,
     hann_win: Vec<f32>,
     fft_buf: Vec<C32>,
+    /// Slot-length and matching 200 Hz plans, kept for the last window length seen.
+    slot_plans: Option<(FftPlan, FftPlan)>,
+    osd: OsdDecoder,
+    gfsk_pulse: Vec<f64>,
 }
 
 impl Ft8Decoder {
     pub fn new(spec: DecoderSpec) -> Self {
         let hann_win: Vec<f32> = (0..WIN_SAMPLES)
-            .map(|i| (0.5 * (1.0 - (TAU * i as f64 / (WIN_SAMPLES - 1) as f64).cos())) as f32)
+            .map(|i| (0.5 * (1.0 - (TAU * i as f64 / WIN_SAMPLES as f64).cos())) as f32)
             .collect();
         Self {
             spec,
             fft_plan: FftPlan::new(FFT_SIZE),
             hann_win,
             fft_buf: vec![C32::default(); FFT_SIZE],
+            slot_plans: None,
+            osd: OsdDecoder::new(),
+            gfsk_pulse: gfsk_pulse(),
         }
     }
 
-    /// Decodes a single 15 s FT8 audio slot at `sample_rate_hz`.
+    /// Decodes FT8 audio of at least one transmission (12.8 s) at `sample_rate_hz`.
     pub fn decode_slot(&mut self, audio: &[f32], sample_rate_hz: u32) -> Vec<Ft8Decode> {
         if sample_rate_hz < 6_000 || audio.is_empty() {
             return Vec::new();
@@ -81,41 +180,60 @@ impl Ft8Decoder {
                 *s = 0.0;
             }
         }
+        // Only ratios matter below; unit RMS keeps single precision comfortable.
+        let energy: f64 = work_audio.iter().map(|&s| f64::from(s).powi(2)).sum();
+        let rms = (energy / work_audio.len() as f64).sqrt();
+        if !rms.is_finite() || rms <= 0.0 {
+            return Vec::new();
+        }
+        for s in &mut work_audio {
+            *s = (f64::from(*s) / rms) as f32;
+        }
         let num_blocks = (work_audio.len() - WIN_SAMPLES) / HOP + 1;
-        if num_blocks < 316 {
+        if num_blocks < MIN_BLOCKS {
             return Vec::new();
         }
 
-        let bin_span = MAX_BIN - MIN_BIN;
-        let mut wf_db = vec![0.0f32; num_blocks * bin_span];
+        // Hann sidelobes stay below the noise even next to strong signals, so this one measures
+        // the noise floor. The search uses a plain window: it is matched to the symbol.
+        let noise_map = self.spectrogram(&work_audio, num_blocks, true);
         let mut dedup = BTreeSet::new();
         let mut results = Vec::new();
 
-        for pass in 0..3 {
-            self.compute_spectrogram(&work_audio, num_blocks, bin_span, &mut wf_db);
-            let min_score = if pass == 0 { 0.65 } else { 0.40 };
-            let max_cands = if pass == 0 { 256 } else { 384 };
-            let cands = find_ft8_candidates(&wf_db, num_blocks, bin_span, min_score, max_cands);
+        for _pass in 0..3 {
+            let wf = self.spectrogram(&work_audio, num_blocks, false);
+            let cands = find_ft8_candidates(&wf, 1.4, 300);
+            let spectrum = self.slot_spectrum(&work_audio);
 
             let mut new_in_pass = 0usize;
             for c in cands {
-                let Some((dec, plain)) = try_decode_ft8_candidate(&wf_db, num_blocks, bin_span, c)
+                let Some(mut demod) = self.demodulate(&spectrum, work_audio.len(), c) else {
+                    continue;
+                };
+                let Some(codeword) = self.decode_candidate(&demod) else {
+                    continue;
+                };
+                let Some(msg) = message_of(&codeword).and_then(|a77| unpack_std_message(&a77))
                 else {
                     continue;
                 };
-                if !dedup.insert(dec.message.clone()) {
+                if !dedup.insert(msg.full.clone()) {
                     continue;
                 }
-                results.push(dec);
+                let syms = reencode_ft8_symbols(&codeword);
+                demod.align_to(&syms);
+                results.push(Ft8Decode {
+                    snr_db: snr_2500_db(&demod, &syms, noise_power(&noise_map, &demod)),
+                    dt_sec: ((demod.start_sample as f64 / f64::from(AUDIO_SR_HZ) - 0.5) * 10.0)
+                        .round() as f32
+                        / 10.0,
+                    audio_hz: demod.freq_hz.round() as f32,
+                    callsign: msg.de,
+                    grid: msg.grid,
+                    message: msg.full,
+                });
                 new_in_pass += 1;
-
-                let tx_syms = reencode_ft8_symbols(&plain);
-                subtract_decoded_signal(
-                    &mut work_audio,
-                    (MIN_BIN + c.f_bin) as f64 * 3.125,
-                    (c.t_blk * HOP) as isize,
-                    &tx_syms,
-                );
+                subtract_decoded_signal(&mut work_audio, &self.gfsk_pulse, &demod, &syms);
             }
 
             if new_in_pass == 0 {
@@ -126,69 +244,211 @@ impl Ft8Decoder {
         results
     }
 
-    fn compute_spectrogram(
-        &mut self,
-        audio: &[f32],
-        num_blocks: usize,
-        bin_span: usize,
-        wf_db: &mut [f32],
-    ) {
-        for blk in 0..num_blocks {
-            let start = blk * HOP;
+    /// Power spectrogram on the 3.125 Hz x 40 ms grid.
+    fn spectrogram(&mut self, audio: &[f32], num_blocks: usize, hann: bool) -> Spectrogram {
+        let mut power = vec![0.0f32; num_blocks * BIN_SPAN];
+        // Two real blocks share one complex transform and are separated by symmetry.
+        for (pair, rows) in power.chunks_mut(2 * BIN_SPAN).enumerate() {
+            self.fft_buf.fill(C32::default());
+            let first = pair * 2 * HOP;
+            let second_exists = rows.len() > BIN_SPAN;
             for i in 0..WIN_SAMPLES {
-                self.fft_buf[i] = C32::new(audio[start + i] * self.hann_win[i], 0.0);
-            }
-            for slot in &mut self.fft_buf[WIN_SAMPLES..FFT_SIZE] {
-                *slot = C32::default();
+                let w = if hann { self.hann_win[i] } else { 1.0 };
+                let im = if second_exists {
+                    audio[first + HOP + i]
+                } else {
+                    0.0
+                };
+                self.fft_buf[i] = C32::new(audio[first + i] * w, im * w);
             }
             self.fft_plan.fft_in_place(&mut self.fft_buf);
-
-            let row = &mut wf_db[blk * bin_span..(blk + 1) * bin_span];
-            for (b, slot) in row.iter_mut().enumerate() {
-                let c = self.fft_buf[MIN_BIN + b];
-                let pwr = c.mag_sq();
-                let db = if pwr.is_finite() {
-                    10.0 * (pwr + 1e-12).log10()
-                } else {
-                    20.0 * c.mag().max(1e-6).log10()
-                };
-                *slot = if db.is_finite() { db } else { -120.0 };
+            let (row_a, row_b) = rows.split_at_mut(BIN_SPAN);
+            for b in 0..BIN_SPAN {
+                let p = self.fft_buf[MIN_BIN + b];
+                let q = self.fft_buf[FFT_SIZE - MIN_BIN - b];
+                row_a[b] = 0.25 * C32::new(p.re + q.re, p.im - q.im).mag_sq();
+                if let Some(slot) = row_b.get_mut(b) {
+                    *slot = 0.25 * C32::new(p.im + q.im, q.re - p.re).mag_sq();
+                }
             }
         }
+        Spectrogram { power, num_blocks }
+    }
+
+    /// Spectrum of the whole window, zero-padded to a length the FFT supports.
+    fn slot_spectrum(&mut self, audio: &[f32]) -> Vec<C32> {
+        let len = smooth_len(audio.len());
+        if self.slot_plans.as_ref().map(|(p, _)| p.len()) != Some(len) {
+            self.slot_plans = Some((FftPlan::new(len), FftPlan::new(len / DECIMATION)));
+        }
+        let mut buf = vec![C32::default(); len];
+        for (slot, &x) in buf.iter_mut().zip(audio) {
+            slot.re = x;
+        }
+        if let Some((plan, _)) = &mut self.slot_plans {
+            plan.fft_in_place(&mut buf);
+        }
+        buf
+    }
+
+    /// Complex baseband at 200 Hz with `base_hz` (the lowest tone) at zero frequency.
+    fn baseband(&mut self, spectrum: &[C32], base_hz: f64) -> (Vec<C32>, f64) {
+        let bin_hz = f64::from(AUDIO_SR_HZ) / spectrum.len() as f64;
+        let centre = (base_hz / bin_hz).round() as isize;
+        let out_len = spectrum.len() / DECIMATION;
+        let mut buf = vec![C32::default(); out_len];
+        let edge = 1.5 * TONE_HZ;
+        let (low, high) = (-edge, 7.0 * TONE_HZ + edge);
+        let first = (low / bin_hz).ceil() as isize;
+        let last = (high / bin_hz).floor() as isize;
+        for k in first..=last {
+            let Some(&x) = usize::try_from(centre + k)
+                .ok()
+                .and_then(|i| spectrum.get(i))
+            else {
+                continue;
+            };
+            let f = k as f64 * bin_hz;
+            let margin = ((f - low).min(high - f) / (0.5 * TONE_HZ)).clamp(0.0, 1.0);
+            let gain = (0.5 - 0.5 * (margin * TAU * 0.5).cos()) as f32;
+            // Conjugating here and below turns the forward transform into an inverse one.
+            buf[k.rem_euclid(out_len as isize) as usize] = C32::new(x.re * gain, -x.im * gain);
+        }
+        if let Some((_, plan)) = &mut self.slot_plans {
+            plan.fft_in_place(&mut buf);
+        }
+        let scale = 1.0 / spectrum.len() as f32;
+        for v in &mut buf {
+            *v = C32::new(v.re * scale, -v.im * scale);
+        }
+        (buf, centre as f64 * bin_hz)
+    }
+
+    fn demodulate(
+        &mut self,
+        spectrum: &[C32],
+        audio_len: usize,
+        c: Candidate,
+    ) -> Option<Demodulated> {
+        let coarse_hz = (MIN_BIN + c.f_bin) as f64 * BIN_HZ;
+        let (mut iq, centre_hz) = self.baseband(spectrum, coarse_hz);
+        iq.truncate(audio_len / DECIMATION);
+
+        let mut start = c.t_blk * (HOP / DECIMATION) as isize;
+        let mut offset_hz = coarse_hz - centre_hz;
+        let refine_time = |start: isize, offset_hz: f64, reach: isize| {
+            let refs = tone_references(offset_hz);
+            (start - reach..=start + reach)
+                .max_by(|&a, &b| sync_power(&iq, a, &refs).total_cmp(&sync_power(&iq, b, &refs)))
+                .unwrap_or(start)
+        };
+        start = refine_time(start, offset_hz, 6);
+        offset_hz = (-5..=5)
+            .map(|i| offset_hz + f64::from(i) * 0.5)
+            .map(|f| (f, sync_power(&iq, start, &tone_references(f))))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(offset_hz, |best| best.0);
+        start = refine_time(start, offset_hz, 3);
+
+        let refs = tone_references(offset_hz);
+        let tones: Vec<[C32; 8]> = (0..NUM_SYMBOLS)
+            .map(|s| {
+                symbol_at(&iq, start, s).map_or([C32::default(); 8], |sym| {
+                    std::array::from_fn(|t| correlate(sym, &refs[t]))
+                })
+            })
+            .collect();
+        let sync_hits = costas_symbols()
+            .filter(|&(s, tone)| {
+                let p = tones[s].map(C32::mag_sq);
+                p[tone] > 0.0 && p.iter().all(|&x| x <= p[tone])
+            })
+            .count();
+        (sync_hits >= MIN_SYNC_HITS).then_some(Demodulated {
+            tones,
+            freq_hz: centre_hz + offset_hz,
+            start_sample: start * DECIMATION as isize,
+        })
+    }
+
+    fn decode_candidate(&self, demod: &Demodulated) -> Option<[u8; LDPC_N]> {
+        let (amplitude_sq, noise) = costas_levels(&demod.tones)?;
+        let mut plain = [0u8; LDPC_N];
+        let mut soft = Vec::with_capacity(6);
+        for group in 1..=3usize {
+            let llr = bit_llrs(&demod.tones, group, amplitude_sq, noise);
+            let mut belief = [0.0f32; LDPC_N];
+            if bp_decode_soft(&llr, BP_ITERATIONS, &mut plain, &mut belief) == 0
+                && message_of(&plain).is_some()
+            {
+                return Some(plain);
+            }
+            soft.push(llr);
+            soft.push(belief);
+        }
+        soft.iter()
+            .map(|llr| self.osd.decode(llr))
+            .find(|cw| message_of(cw).is_some() && is_plausible(demod, cw))
     }
 }
 
-fn find_ft8_candidates(
-    wf_db: &[f32],
-    num_blocks: usize,
-    bin_span: usize,
-    min_score: f32,
-    max_cands: usize,
-) -> Vec<Candidate> {
-    let max_t = num_blocks.saturating_sub(78 * 4 + 1);
+/// Rejects codewords that OSD built from noise and that passed the 14-bit CRC by chance.
+///
+/// On `ft8sim` files down to -22 dB, steady and fading, real messages had a share of 0.334 or
+/// more; chance codewords from the same files and from pure noise had 0.319 or less.
+fn is_plausible(demod: &Demodulated, codeword: &[u8; LDPC_N]) -> bool {
+    let mut on = 0.0f32;
+    let mut all = 0.0f32;
+    for (row, &tone) in demod.tones.iter().zip(&reencode_ft8_symbols(codeword)) {
+        let p = row.map(C32::mag_sq);
+        on += p[usize::from(tone)];
+        all += p.iter().sum::<f32>();
+    }
+    on >= MIN_TONE_SHARE * all
+}
+
+/// `(symbol index, expected tone)` of the 21 synchronisation symbols.
+fn costas_symbols() -> impl Iterator<Item = (usize, usize)> {
+    COSTAS_STARTS.iter().flat_map(|&base| {
+        COSTAS_PATTERN
+            .iter()
+            .enumerate()
+            .map(move |(k, &tone)| (base + k, usize::from(tone)))
+    })
+}
+
+fn find_ft8_candidates(wf: &Spectrogram, min_score: f32, max_cands: usize) -> Vec<Candidate> {
+    let last_start = wf.num_blocks as isize - (78 * 4 + 1) + EDGE_BLOCKS;
+    let costas: Vec<(usize, usize)> = costas_symbols().collect();
+    let mut on = vec![0.0f32; BIN_SPAN - 14];
+    let mut all = vec![0.0f32; BIN_SPAN - 14];
     let mut raw_cands = Vec::new();
-    for t in 0..=max_t {
-        for f in 0..=(bin_span - 15) {
-            let mut sync_sum = 0.0f32;
-            let mut bg_sum = 0.0f32;
-            for m in 0..3usize {
-                let base_sym = m * 36;
-                for (k, &expected) in COSTAS_PATTERN.iter().enumerate() {
-                    let blk = t + (base_sym + k) * 4;
-                    let row = &wf_db[blk * bin_span + f..];
-                    let exp_u = usize::from(expected);
-                    sync_sum += row[exp_u * 2];
-                    for tone in 0..8usize {
-                        if tone != exp_u {
-                            bg_sum += row[tone * 2];
-                        }
-                    }
+    for t in -EDGE_BLOCKS..=last_start {
+        on.fill(0.0);
+        all.fill(0.0);
+        for &(sym, tone) in &costas {
+            let Some(blk) = usize::try_from(t + 4 * sym as isize)
+                .ok()
+                .filter(|&b| b < wf.num_blocks)
+            else {
+                continue;
+            };
+            let row = wf.row(blk);
+            for (slot, &p) in on.iter_mut().zip(&row[2 * tone..]) {
+                *slot += p;
+            }
+            for k in 0..8 {
+                for (slot, &p) in all.iter_mut().zip(&row[2 * k..]) {
+                    *slot += p;
                 }
             }
-            let score = sync_sum / 21.0 - bg_sum / 147.0;
+        }
+        for (f_bin, (&s, &a)) in on.iter().zip(&all).enumerate() {
+            // Mean power in the expected tone over mean power in the other seven.
+            let score = 7.0 * s / (a - s).max(1e-9);
             if score > min_score {
                 raw_cands.push(Candidate {
-                    f_bin: f,
+                    f_bin,
                     t_blk: t,
                     score,
                 });
@@ -202,7 +462,7 @@ fn find_ft8_candidates(
     for rc in raw_cands {
         let suppressed = cands
             .iter()
-            .any(|kept| rc.f_bin.abs_diff(kept.f_bin) <= 3 && rc.t_blk.abs_diff(kept.t_blk) <= 3);
+            .any(|kept| rc.f_bin.abs_diff(kept.f_bin) <= 1 && rc.t_blk.abs_diff(kept.t_blk) <= 2);
         if !suppressed {
             cands.push(rc);
             if cands.len() >= max_cands {
@@ -213,70 +473,198 @@ fn find_ft8_candidates(
     cands
 }
 
-fn try_decode_ft8_candidate(
-    wf_db: &[f32],
-    num_blocks: usize,
-    bin_span: usize,
-    c: Candidate,
-) -> Option<(Ft8Decode, [u8; LDPC_N])> {
-    let mut log174 = [0.0f32; LDPC_N];
-    for k in 0..58usize {
-        let sym_idx = k + if k < 29 { 7 } else { 14 };
-        let blk = c.t_blk + sym_idx * 4;
-        if blk >= num_blocks {
-            continue;
-        }
-        let row = &wf_db[blk * bin_span + c.f_bin..];
-        let mut s2 = [0.0f32; 8];
-        for (j, slot) in s2.iter_mut().enumerate() {
-            *slot = row[usize::from(GRAY_MAP[j]) * 2];
-        }
-        let bit_base = k * 3;
-        for b in 0..3usize {
-            let mask = 1usize << (2 - b);
-            let mut max_zero = f32::NEG_INFINITY;
-            let mut max_one = f32::NEG_INFINITY;
-            for (sym, &val) in s2.iter().enumerate() {
-                if (sym & mask) != 0 {
-                    max_one = max_one.max(val);
-                } else {
-                    max_zero = max_zero.max(val);
-                }
+/// Smallest multiple of 960 samples that is `>= len` and has no prime factor above 5.
+fn smooth_len(len: usize) -> usize {
+    let is_smooth = |mut n: usize| {
+        for p in [2, 3, 5] {
+            while n % p == 0 {
+                n /= p;
             }
-            log174[bit_base + b] = max_one - max_zero;
+        }
+        n == 1
+    };
+    let mut units = len.div_ceil(960).max(1);
+    while !is_smooth(units) {
+        units += 1;
+    }
+    units * 960
+}
+
+/// One symbol of each tone at 200 Hz, shifted by `offset_hz` and conjugated for correlation.
+fn tone_references(offset_hz: f64) -> [[C32; BASEBAND_SYMBOL]; 8] {
+    std::array::from_fn(|tone| {
+        let step = TAU * (offset_hz + tone as f64 * TONE_HZ) / BASEBAND_SR_HZ;
+        std::array::from_fn(|i| {
+            let (s, c) = (step * i as f64).sin_cos();
+            C32::new(c as f32, -s as f32)
+        })
+    })
+}
+
+fn symbol_at(iq: &[C32], start: isize, symbol: usize) -> Option<&[C32]> {
+    let at = usize::try_from(start + (symbol * BASEBAND_SYMBOL) as isize).ok()?;
+    iq.get(at..at + BASEBAND_SYMBOL)
+}
+
+fn correlate(symbol: &[C32], reference: &[C32; BASEBAND_SYMBOL]) -> C32 {
+    let mut re = 0.0f32;
+    let mut im = 0.0f32;
+    for (x, r) in symbol.iter().zip(reference) {
+        re += x.re * r.re - x.im * r.im;
+        im += x.re * r.im + x.im * r.re;
+    }
+    C32::new(re, im)
+}
+
+fn sync_power(iq: &[C32], start: isize, refs: &[[C32; BASEBAND_SYMBOL]; 8]) -> f32 {
+    costas_symbols()
+        .filter_map(|(s, tone)| {
+            symbol_at(iq, start, s).map(|sym| correlate(sym, &refs[tone]).mag_sq())
+        })
+        .sum()
+}
+
+/// Signal and per-tone noise power measured on the synchronisation symbols.
+fn costas_levels(tones: &[[C32; 8]]) -> Option<(f32, f32)> {
+    let mut on = 0.0f32;
+    let mut off = 0.0f32;
+    let mut count = 0.0f32;
+    for (s, tone) in costas_symbols() {
+        let p = tones[s].map(C32::mag_sq);
+        let sum: f32 = p.iter().sum();
+        if sum > 0.0 {
+            on += p[tone];
+            off += sum - p[tone];
+            count += 1.0;
         }
     }
-
-    normalize_llrs(&mut log174);
-    let mut plain = [0u8; LDPC_N];
-    if bp_decode(&log174, 45, &mut plain) != 0 {
+    if count == 0.0 {
         return None;
     }
+    let on = on / count;
+    // The floor stands in for modulation sidelobes when there is no noise at all.
+    let noise = (off / (7.0 * count)).max(on * 1e-3);
+    (noise > 0.0 && noise.is_finite()).then_some(((on - noise).max(0.5 * noise), noise))
+}
 
+/// Bit log-likelihood ratios (positive favours `1`) from groups of `group` symbols whose phase is
+/// continuous but unknown: `p(r | tones) ~ I0(2 A |sum r| / noise)`.
+fn bit_llrs(tones: &[[C32; 8]], group: usize, amplitude_sq: f32, noise: f32) -> [f32; LDPC_N] {
+    let mut llr = [0.0f32; LDPC_N];
+    let gain = 2.0 * amplitude_sq.sqrt() / noise;
+    let mut metrics = Vec::with_capacity(512);
+    for half in 0..2usize {
+        let first_symbol = 7 + half * 36;
+        let mut k = 0;
+        while k < 29 {
+            let len = group.min(29 - k);
+            let bits = 3 * len;
+            metrics.clear();
+            for word in 0..1usize << bits {
+                let mut sum = C32::default();
+                for i in 0..len {
+                    let v = (word >> (3 * (len - 1 - i))) & 7;
+                    let c = tones[first_symbol + k + i][usize::from(GRAY_MAP[v])];
+                    sum = C32::new(sum.re + c.re, sum.im + c.im);
+                }
+                metrics.push(ln_bessel_i0(gain * sum.mag()));
+            }
+            let peak = metrics.iter().copied().fold(0.0f32, f32::max);
+            let mut ones = [1e-9f32; 9];
+            let mut zeros = [1e-9f32; 9];
+            for (word, &m) in metrics.iter().enumerate() {
+                let p = (m - peak).exp();
+                for b in 0..bits {
+                    if (word >> (bits - 1 - b)) & 1 != 0 {
+                        ones[b] += p;
+                    } else {
+                        zeros[b] += p;
+                    }
+                }
+            }
+            for b in 0..bits {
+                llr[(half * 29 + k) * 3 + b] = (ones[b] / zeros[b]).ln();
+            }
+            k += len;
+        }
+    }
+    llr
+}
+
+/// `ln(I0(x))` for `x >= 0` (Abramowitz & Stegun 9.8.1 and 9.8.2).
+fn ln_bessel_i0(x: f32) -> f32 {
+    if x < 3.75 {
+        let t = (x / 3.75).powi(2);
+        let poly = 1.0
+            + t * (3.515_623
+                + t * (3.089_942_4
+                    + t * (1.206_749_2 + t * (0.265_973_2 + t * (0.036_076_8 + t * 0.004_581_3)))));
+        poly.ln()
+    } else {
+        let t = 3.75 / x;
+        let poly = 0.398_942_3 + t * (0.013_285_92 + t * (0.002_253_19 - t * 0.001_575_65));
+        x + (poly / x.sqrt()).ln()
+    }
+}
+
+/// The 77-bit payload of a codeword whose CRC is right.
+fn message_of(codeword: &[u8; LDPC_N]) -> Option<[u8; 10]> {
     let mut a91 = [0u8; LDPC_K_BYTES];
-    for (i, &bit) in plain[..LDPC_K].iter().enumerate() {
+    for (i, &bit) in codeword[..LDPC_K].iter().enumerate() {
         if bit != 0 {
             a91[i >> 3] |= 0x80u8 >> (i & 7);
         }
     }
-    let a77 = verify_and_extract_a77(&a91)?;
-    let msg = unpack_std_message(&a77)?;
-
-    Some((
-        Ft8Decode {
-            audio_hz: ((MIN_BIN + c.f_bin) as f32 * 3.125).round(),
-            dt_sec: (((c.t_blk as f32) * 0.04 - 0.5) * 10.0).round() / 10.0,
-            snr_db: (c.score - 6.0).clamp(-24.0, 30.0).round(),
-            callsign: msg.de,
-            grid: msg.grid,
-            message: msg.full,
-        },
-        plain,
-    ))
+    verify_and_extract_a77(&a91)
 }
 
-fn reencode_ft8_symbols(plain: &[u8; LDPC_N]) -> [u8; 79] {
-    let mut tx_syms = [0u8; 79];
+/// Mean Hann-window noise power per spectrogram bin around a signal, during that signal.
+///
+/// A low quantile ignores other signals. Noise power is exponentially distributed, which gives
+/// the ratio between quantile and mean.
+fn noise_power(noise_map: &Spectrogram, demod: &Demodulated) -> f32 {
+    let f_bin = ((demod.freq_hz / BIN_HZ).round() as usize).saturating_sub(MIN_BIN);
+    let bins = f_bin.saturating_sub(64)..(f_bin + 15 + 64).min(BIN_SPAN);
+    let first_blk = demod.start_sample.div_euclid(HOP as isize);
+    let mut powers: Vec<f32> = (0..NUM_SYMBOLS as isize)
+        .filter_map(|s| usize::try_from(first_blk + 4 * s).ok())
+        .filter(|&blk| blk < noise_map.num_blocks)
+        .flat_map(|blk| &noise_map.row(blk)[bins.clone()])
+        .copied()
+        // Padding with digital silence is not noise.
+        .filter(|&p| p > 1e-9)
+        .collect();
+    if powers.is_empty() {
+        return 0.0;
+    }
+    let rank = (powers.len() as f32 * NOISE_QUANTILE) as usize;
+    let (_, &mut q, _) = powers.select_nth_unstable_by(rank, f32::total_cmp);
+    -q / (1.0 - NOISE_QUANTILE).ln()
+}
+
+fn snr_2500_db(demod: &Demodulated, syms: &[u8; NUM_SYMBOLS], hann_noise: f32) -> f32 {
+    // White noise of variance v gives v * sum(hann^2) = v * 3/8 * WIN_SAMPLES per Hann bin.
+    let variance = hann_noise / (0.375 * WIN_SAMPLES as f32);
+    let noise_2500 = variance * 2500.0 / (AUDIO_SR_HZ as f32 / 2.0);
+    // The same noise adds variance / DECIMATION to every baseband sample.
+    let tone_noise = variance / DECIMATION as f32 * BASEBAND_SYMBOL as f32;
+    let mut sum = 0.0f32;
+    let mut count = 0.0f32;
+    for (row, &tone) in demod.tones.iter().zip(syms) {
+        let p = row[usize::from(tone)].mag_sq();
+        if p > 0.0 {
+            sum += p - tone_noise;
+            count += 1.0;
+        }
+    }
+    // A sine of amplitude A is A/2 at baseband, so its tone power is (A/2 * symbol)^2.
+    let signal = 2.0 * (sum / count.max(1.0)) / (BASEBAND_SYMBOL as f32).powi(2);
+    let db = 10.0 * (signal.max(1e-12) / noise_2500.max(1e-12)).log10();
+    db.clamp(-24.0, 30.0).round()
+}
+
+fn reencode_ft8_symbols(plain: &[u8; LDPC_N]) -> [u8; NUM_SYMBOLS] {
+    let mut tx_syms = [0u8; NUM_SYMBOLS];
     let mut data_idx = 0usize;
     for (sym, slot) in tx_syms.iter_mut().enumerate() {
         *slot = if sym < 7 {
@@ -296,84 +684,108 @@ fn reencode_ft8_symbols(plain: &[u8; LDPC_N]) -> [u8; 79] {
     tx_syms
 }
 
+/// Frequency pulse of the 8-GFSK modulation (BT = 2), three symbols long, in tone steps.
+fn gfsk_pulse() -> Vec<f64> {
+    // Gaussian-smoothed rectangle, integrated numerically to avoid an `erf` dependency.
+    let sigma = 2.0f64.ln().sqrt() / (TAU * 2.0);
+    let len = 3 * WIN_SAMPLES;
+    let step = 1.0 / WIN_SAMPLES as f64;
+    let time = |i: usize| (i as f64 + 0.5) * step - 1.5;
+    let density = |t: f64| (-0.5 * (t / sigma).powi(2)).exp() / (sigma * TAU.sqrt());
+    let mut cdf = Vec::with_capacity(len);
+    let mut acc = 0.0;
+    for i in 0..len {
+        acc += density(time(i)) * step;
+        cdf.push(acc);
+    }
+    let at = |i: isize| -> f64 {
+        if i < 0 {
+            0.0
+        } else {
+            cdf.get(i as usize).copied().unwrap_or(1.0)
+        }
+    };
+    let half = (WIN_SAMPLES / 2) as isize;
+    (0..len as isize)
+        .map(|i| at(i + half) - at(i - half))
+        .collect()
+}
+
+/// Removes a decoded signal from `audio`, following its slow amplitude and phase changes.
 fn subtract_decoded_signal(
     audio: &mut [f32],
-    base_freq_hz: f64,
-    start_sam: isize,
-    syms: &[u8; 79],
+    pulse: &[f64],
+    demod: &Demodulated,
+    syms: &[u8; NUM_SYMBOLS],
 ) {
-    const DF_GRID: [f64; 3] = [-1.5625, 0.0, 1.5625];
-    const DT_GRID: [isize; 3] = [-160, 0, 160];
-
-    let total_sam = audio.len() as isize;
-    let mut best_energy = -1.0f64;
-    let mut best_freq_off = 0.0f64;
-    let mut best_sam_off = 0isize;
-    let mut best_a = 0.0f64;
-    let mut best_b = 0.0f64;
-
-    for &df in &DF_GRID {
-        for &dt in &DT_GRID {
-            let s0 = start_sam + dt;
-            let mut dot_i = 0.0f64;
-            let mut dot_q = 0.0f64;
-            let mut norm_sq = 0.0f64;
-            let mut phase = 0.0f64;
-            for (s, &tone) in syms.iter().enumerate() {
-                let f_hz = base_freq_hz + df + f64::from(tone) * 6.25;
-                let d_phi = TAU * f_hz / f64::from(AUDIO_SR_HZ);
-                let sym_base = s0 + (s * WIN_SAMPLES) as isize;
-                for i in 0..WIN_SAMPLES {
-                    phase += d_phi;
-                    if phase > TAU {
-                        phase -= TAU;
-                    }
-                    let idx = sym_base + i as isize;
-                    if idx < 0 || idx >= total_sam {
-                        continue;
-                    }
-                    let (sn, c) = phase.sin_cos();
-                    let x = f64::from(audio[idx as usize]);
-                    dot_i += x * c;
-                    dot_q += x * sn;
-                    norm_sq += c * c + sn * sn;
-                }
-            }
-            let half_norm = (norm_sq * 0.5).max(1.0);
-            let energy = (dot_i * dot_i + dot_q * dot_q) / half_norm;
-            if energy > best_energy {
-                best_energy = energy;
-                best_freq_off = df;
-                best_sam_off = dt;
-                best_a = dot_i / half_norm;
-                best_b = dot_q / half_norm;
-            }
-        }
-    }
-
-    if !best_energy.is_finite() || best_energy <= 0.0 || !best_a.is_finite() || !best_b.is_finite()
-    {
-        return;
-    }
-    let s0 = start_sam + best_sam_off;
-    let mut phase = 0.0f64;
+    /// Half width of each of the two moving averages applied to the signal's envelope.
+    const SMOOTH: usize = 1200;
+    let len = NUM_SYMBOLS * WIN_SAMPLES;
+    let mut tone_track = vec![0.0f64; len];
     for (s, &tone) in syms.iter().enumerate() {
-        let f_hz = base_freq_hz + best_freq_off + f64::from(tone) * 6.25;
-        let d_phi = TAU * f_hz / f64::from(AUDIO_SR_HZ);
-        let sym_base = s0 + (s * WIN_SAMPLES) as isize;
-        for i in 0..WIN_SAMPLES {
-            phase += d_phi;
-            if phase > TAU {
-                phase -= TAU;
+        for (i, &p) in pulse.iter().enumerate() {
+            if let Some(slot) = (s * WIN_SAMPLES + i)
+                .checked_sub(WIN_SAMPLES)
+                .and_then(|n| tone_track.get_mut(n))
+            {
+                *slot += f64::from(tone) * p;
             }
-            let idx = sym_base + i as isize;
-            if idx < 0 || idx >= total_sam {
-                continue;
-            }
-            let (sn, c) = phase.sin_cos();
-            audio[idx as usize] -= (best_a * c + best_b * sn) as f32;
         }
     }
+    let mut phase = 0.0f64;
+    let reference: Vec<(f64, f64)> = tone_track
+        .iter()
+        .map(|&t| {
+            let v = phase.sin_cos();
+            phase = (phase + TAU * (demod.freq_hz + t * TONE_HZ) / f64::from(AUDIO_SR_HZ)) % TAU;
+            v
+        })
+        .collect();
+
+    let index = |i: usize| {
+        usize::try_from(demod.start_sample + i as isize)
+            .ok()
+            .filter(|&n| n < audio.len())
+    };
+    let first = (0..len).find(|&i| index(i).is_some());
+    let last = (0..len).rfind(|&i| index(i).is_some());
+    let (Some(first), Some(last)) = (first, last) else {
+        return;
+    };
+    let base = (demod.start_sample + first as isize) as usize;
+    let reference = &reference[first..=last];
+    let segment = &mut audio[base..base + reference.len()];
+    let mix = |part: fn(&(f64, f64)) -> f64| -> Vec<f64> {
+        let mixed: Vec<f64> = segment
+            .iter()
+            .zip(reference)
+            .map(|(&x, r)| 2.0 * f64::from(x) * part(r))
+            .collect();
+        moving_average(&moving_average(&mixed, SMOOTH), SMOOTH)
+    };
+    let sine = mix(|r| r.0);
+    let cosine = mix(|r| r.1);
+    for (i, x) in segment.iter_mut().enumerate() {
+        *x -= (sine[i] * reference[i].0 + cosine[i] * reference[i].1) as f32;
+    }
+}
+
+/// Centred moving average of `2 * half + 1` samples, shortened at the ends.
+fn moving_average(x: &[f64], half: usize) -> Vec<f64> {
+    let mut prefix = Vec::with_capacity(x.len() + 1);
+    let mut acc = 0.0;
+    prefix.push(acc);
+    for v in x {
+        acc += v;
+        prefix.push(acc);
+    }
+    (0..x.len())
+        .map(|i| {
+            let lo = i.saturating_sub(half);
+            let hi = (i + half + 1).min(x.len());
+            (prefix[hi] - prefix[lo]) / (hi - lo) as f64
+        })
+        .collect()
 }
 
 impl UtcWindowedDecoder for Ft8Decoder {
