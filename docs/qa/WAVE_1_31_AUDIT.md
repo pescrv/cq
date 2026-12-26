@@ -44,3 +44,4 @@ The libraries are largely real. The product layer that joins them is largely stu
 ## Follow-up
 
 - 2026-12-26, W32-2 (`c3aef80`): A5, A6, A9, A12 and A13 fixed in the CLI. A4 contained: MCP no longer invents results but still has no hardware access. AIS had never been able to read a real ship (bytes were bit-reversed, and our test encoder shared the mistake).
+- 2026-12-26, W32-1 (`8fd77f7`): A1, A3 and A7 fixed; A14 fixed except images, which are no longer faked. Checked with a mock `rtl_tcp`, not yet on the dongle.

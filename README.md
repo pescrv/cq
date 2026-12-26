@@ -30,10 +30,10 @@ State at `89fced2`. Evidence codes (A1–A14) refer to the [audit](docs/qa/WAVE_
 | Meteor LRPT | **Not yet** | Recovers no frame even from a clean synthetic signal |
 | `decode` from I/Q or `--device` | **Works** | One front end tunes, filters and demodulates for each decoder; streams for the whole duration. Live path tested with a fake `rtl_tcp`, not yet on the dongle |
 | `tune` | **Works on generated signals** | Bandwidth per mode, 48 kHz audio |
-| `serve` waterfall and meters | **Partial** | `SFFT`, `SMTR`, `SCON` carry RF; with `rtl_tcp` the waterfall falls behind real time (A7) |
-| `serve` audio, decoders, images | **Not yet** | `SAUD` is all zeros, enabling a decoder only sets a flag, `SIMG` is a fixed grey tile (A1, A2, A14) |
-| `serve` recording, replay, SigMF, source select | **Not yet** | Flags only; `replay.dumpLast` reports files it never writes (A3) |
-| `rigctl` server | **Partial** | `f`/`F`/`m` exercised (HIL report); `STRENGTH` is a fixed -45 (A14) |
+| `serve` waterfall, meters, audio | **Works on generated signals** | One capture thread, 48 kHz audio of the selected VFO. A retune shows up in about 60 ms with a mock `rtl_tcp`; not yet run on the dongle |
+| `serve` decoders, images | **Not yet** | Enabling a decoder returns an error; no `SIMG` is sent (A2, A14) |
+| `serve` recording, replay, SigMF, source select | **Works on generated signals** | Real WAV and SigMF files in the data directory; anything unsupported returns an error |
+| `rigctl` server | **Works on generated signals** | `f`/`F`/`m` exercised (HIL report); `STRENGTH` is the measured level |
 | `mcp` | **Not yet** | Never touches hardware. Tools that do nothing say "not implemented"; survey and identify are labelled simulated (A4) |
 | `watch` | **Not yet** | Opens the device but reads no samples; ticks are simulated (A8) |
 | `sat` | **Works** | Predicts from now with your `--tle`; matches the reference `sgp4` library. Old elements are flagged or refused |
