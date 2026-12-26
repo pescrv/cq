@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
 import type { DecoderEventRow, DecoderStatus } from "../bridge/types";
 import {
+  extractDecoderKinds,
+  filterDecoderEvents,
+  summarizeDecoderCounts,
+} from "../lib/decoderFilter";
+import {
   buildExportFilename,
   formatDecoderEventsCsv,
   formatDecoderEventsJsonl,
@@ -38,22 +43,46 @@ export default function DecoderPanel({
   onClearEvents,
 }: DecoderPanelProps) {
   const [filter, setFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [minSnrInput, setMinSnrInput] = useState<string>("");
+
+  const counts = useMemo(() => summarizeDecoderCounts(events), [events]);
 
   const protocols = useMemo(() => {
-    const set = new Set<string>();
-    for (const ev of events) {
-      set.add(ev.decoderId);
-    }
+    const set = new Set<string>(extractDecoderKinds(events));
     for (const dec of decoders) {
-      if (dec.enabled) set.add(dec.module);
+      if (dec.enabled && dec.module.trim()) {
+        set.add(dec.module.trim().toLowerCase());
+      }
     }
-    return ["all", ...Array.from(set).sort()];
+    return ["all", ...Array.from(set).sort((a, b) => a.localeCompare(b))];
   }, [events, decoders]);
 
-  const filteredEvents = useMemo(() => {
-    if (filter === "all") return events;
-    return events.filter((ev) => ev.decoderId === filter);
-  }, [events, filter]);
+  const parsedMinSnr = useMemo(() => {
+    const trimmed = minSnrInput.trim();
+    if (!trimmed) return undefined;
+    const value = Number(trimmed);
+    return Number.isFinite(value) ? value : undefined;
+  }, [minSnrInput]);
+
+  const filteredEvents = useMemo(
+    () =>
+      filterDecoderEvents(events, {
+        query: searchQuery,
+        decoder: filter,
+        minSnrDb: parsedMinSnr,
+      }),
+    [events, searchQuery, filter, parsedMinSnr],
+  );
+
+  const isFiltered =
+    filter !== "all" || searchQuery.trim().length > 0 || parsedMinSnr !== undefined;
+
+  const handleResetFilters = () => {
+    setFilter("all");
+    setSearchQuery("");
+    setMinSnrInput("");
+  };
 
   const triggerDownload = (content: string, mimeType: string, ext: string) => {
     if (!content) return;
@@ -81,8 +110,11 @@ export default function DecoderPanel({
       <div className="panel-header">
         <span>Decoders &amp; Live Events</span>
         <div className="panel-header-actions">
-          <span className="mono muted">
-            {filteredEvents.length} events · {decoders.length} modules
+          <span className="badge badge-metric" aria-live="polite">
+            {isFiltered
+              ? `${filteredEvents.length} / ${counts.total}`
+              : `${counts.total}`}{" "}
+            events · {decoders.length} modules
           </span>
           <button
             type="button"
@@ -116,18 +148,55 @@ export default function DecoderPanel({
         </div>
       </div>
 
-      <div className="filter-bar" role="group" aria-label="Protocol filter">
-        {protocols.map((proto) => (
-          <button
-            key={proto}
-            type="button"
-            className={`filter-pill${filter === proto ? " filter-pill-active" : ""}`}
-            aria-pressed={filter === proto}
-            onClick={() => setFilter(proto)}
-          >
-            {proto.toUpperCase()}
-          </button>
-        ))}
+      <div className="filter-bar">
+        <div className="filter-pills" role="group" aria-label="Protocol filter">
+          {protocols.map((proto) => {
+            const count = proto === "all" ? counts.total : (counts.byDecoder[proto] ?? 0);
+            return (
+              <button
+                key={proto}
+                type="button"
+                className={`filter-pill${filter === proto ? " filter-pill-active" : ""}`}
+                aria-pressed={filter === proto}
+                onClick={() => setFilter(proto)}
+              >
+                <span>{proto.toUpperCase()}</span>
+                <span className="filter-pill-count">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="filter-controls">
+          <input
+            type="search"
+            className="url-input filter-search-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search decoder, message…"
+            aria-label="Search decoder events"
+          />
+          <input
+            type="number"
+            step="0.5"
+            className="url-input filter-snr-input"
+            value={minSnrInput}
+            onChange={(e) => setMinSnrInput(e.target.value)}
+            placeholder="Min SNR"
+            aria-label="Minimum SNR in dB"
+            title="Filter events with SNR greater than or equal to this value (dB)"
+          />
+          {isFiltered && (
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={handleResetFilters}
+              aria-label="Reset decoder event filters"
+            >
+              Reset
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="table-wrap">
@@ -145,7 +214,13 @@ export default function DecoderPanel({
             {filteredEvents.length === 0 ? (
               <tr>
                 <td colSpan={5} className="empty-row muted">
-                  No live <code>SCON</code> or decoder events received yet.
+                  {events.length === 0 ? (
+                    <>
+                      No live <code>SCON</code> or decoder events received yet.
+                    </>
+                  ) : (
+                    "No decoder events match the active filter."
+                  )}
                 </td>
               </tr>
             ) : (
