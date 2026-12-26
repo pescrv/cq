@@ -211,7 +211,7 @@ impl TxSafetyInterlock {
                 max_secs: self.tot_max_secs,
             });
         }
-        if heartbeat_idle_ms > self.deadman_timeout_ms {
+        if heartbeat_idle_ms > self.deadman_timeout_ms || heartbeat_idle_ms == u64::MAX {
             return Err(HwError::DeadmanExpired {
                 idle_ms: heartbeat_idle_ms,
                 timeout_ms: self.deadman_timeout_ms,
@@ -306,5 +306,102 @@ mod tests {
         assert!(r3.validate_tx_frequency(1_912_501).is_err());
         assert!(r3.validate_tx_frequency(146_000_000).is_ok());
         assert!(r3.validate_tx_frequency(146_000_001).is_err());
+    }
+
+    #[test]
+    fn tx_safety_interlock_covers_all_band_edges_and_custom_timer_limits() {
+        for region in [ItuRegion::ItuR1Es, ItuRegion::ItuR2Us, ItuRegion::ItuR3Jp] {
+            let guard = TxSafetyInterlock::new(region);
+            assert_eq!(guard.region(), region);
+            assert_eq!(
+                guard.validate_tx_frequency(0),
+                Err(HwError::TxOutOfBand { region, freq_hz: 0 })
+            );
+            assert_eq!(
+                guard.validate_tx_frequency(u64::MAX),
+                Err(HwError::TxOutOfBand {
+                    region,
+                    freq_hz: u64::MAX,
+                })
+            );
+            for &(lo, hi) in legal_amateur_bands_hz(region) {
+                assert_eq!(
+                    guard.validate_tx_frequency(lo - 1),
+                    Err(HwError::TxOutOfBand {
+                        region,
+                        freq_hz: lo - 1,
+                    }),
+                    "{region:?} lower edge - 1"
+                );
+                assert!(
+                    guard.validate_tx_frequency(lo).is_ok(),
+                    "{region:?} lower edge {lo}"
+                );
+                assert!(
+                    guard.validate_tx_frequency(hi).is_ok(),
+                    "{region:?} upper edge {hi}"
+                );
+                assert_eq!(
+                    guard.validate_tx_frequency(hi + 1),
+                    Err(HwError::TxOutOfBand {
+                        region,
+                        freq_hz: hi + 1,
+                    }),
+                    "{region:?} upper edge + 1"
+                );
+            }
+        }
+
+        // Zero TOT fails closed immediately at elapsed_secs == 0.
+        let zero_tot = TxSafetyInterlock::with_limits(ItuRegion::ItuR1Es, 0, 500);
+        assert_eq!(
+            zero_tot.check_runtime_limits(0, 0),
+            Err(HwError::TxTimeoutExceeded {
+                elapsed_secs: 0,
+                max_secs: 0,
+            })
+        );
+
+        // Zero deadman permits exact 0 ms idle and rejects 1 ms idle.
+        let zero_dm = TxSafetyInterlock::with_limits(ItuRegion::ItuR1Es, 10, 0);
+        assert_eq!(zero_dm.deadman_timeout_ms(), 0);
+        assert!(zero_dm.check_runtime_limits(9, 0).is_ok());
+        assert_eq!(
+            zero_dm.check_runtime_limits(9, 1),
+            Err(HwError::DeadmanExpired {
+                idle_ms: 1,
+                timeout_ms: 0,
+            })
+        );
+
+        // TOT takes deterministic precedence when both limits are exceeded.
+        let both = TxSafetyInterlock::new(ItuRegion::ItuR1Es);
+        assert_eq!(
+            both.check_runtime_limits(180, 999),
+            Err(HwError::TxTimeoutExceeded {
+                elapsed_secs: 180,
+                max_secs: 180,
+            })
+        );
+
+        // Saturated u64::MAX / u32::MAX counters always fail closed even with max limits.
+        let max_limits = TxSafetyInterlock::with_limits(ItuRegion::ItuR1Es, u32::MAX, u64::MAX);
+        assert!(max_limits
+            .check_runtime_limits(u32::MAX - 1, u64::MAX - 1)
+            .is_ok());
+        assert_eq!(
+            max_limits.check_runtime_limits(u32::MAX, 0),
+            Err(HwError::TxTimeoutExceeded {
+                elapsed_secs: u32::MAX,
+                max_secs: u32::MAX,
+            })
+        );
+        assert_eq!(
+            max_limits.check_runtime_limits(0, u64::MAX),
+            Err(HwError::DeadmanExpired {
+                idle_ms: u64::MAX,
+                timeout_ms: u64::MAX,
+            })
+        );
     }
 }

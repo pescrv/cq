@@ -61,9 +61,16 @@ impl CarrierState {
     fn next_sample(&mut self, sample_rate_hz: f64) -> Complex32 {
         match self.spec {
             SimCarrier::Tone { offset_hz, amp } => {
-                let inc = TAU * offset_hz / sample_rate_hz;
+                let inc = if offset_hz.is_finite() {
+                    TAU * offset_hz / sample_rate_hz
+                } else {
+                    0.0
+                };
                 let (s, c) = self.carrier_phase.sin_cos();
                 self.carrier_phase = wrap_tau(self.carrier_phase + inc);
+                if !amp.is_finite() {
+                    return Complex32::new(0.0, 0.0);
+                }
                 Complex32::new(amp * (c as f32), amp * (s as f32))
             }
             SimCarrier::Cw {
@@ -72,18 +79,32 @@ impl CarrierState {
                 key_rate_hz,
                 duty_cycle,
             } => {
-                let inc = TAU * offset_hz / sample_rate_hz;
+                let inc = if offset_hz.is_finite() {
+                    TAU * offset_hz / sample_rate_hz
+                } else {
+                    0.0
+                };
                 let active = match key_rate_hz {
-                    Some(rate) if rate > 0.0 => {
-                        let on = self.key_phase < f64::from(duty_cycle.clamp(0.0, 1.0));
-                        self.key_phase = (self.key_phase + rate / sample_rate_hz).rem_euclid(1.0);
+                    Some(rate) if rate.is_finite() && rate > 0.0 => {
+                        let duty = if duty_cycle.is_finite() {
+                            duty_cycle.clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let on = self.key_phase < f64::from(duty);
+                        let next_key = self.key_phase + rate / sample_rate_hz;
+                        self.key_phase = if next_key.is_finite() {
+                            next_key.rem_euclid(1.0)
+                        } else {
+                            0.0
+                        };
                         on
                     }
                     _ => true,
                 };
                 let (s, c) = self.carrier_phase.sin_cos();
                 self.carrier_phase = wrap_tau(self.carrier_phase + inc);
-                if active {
+                if active && amp.is_finite() {
                     Complex32::new(amp * (c as f32), amp * (s as f32))
                 } else {
                     Complex32::new(0.0, 0.0)
@@ -95,12 +116,30 @@ impl CarrierState {
                 mod_freq_hz,
                 deviation_hz,
             } => {
-                let mod_inc = TAU * mod_freq_hz / sample_rate_hz;
-                let inst_freq = offset_hz + deviation_hz * self.mod_phase.sin();
+                let safe_offset = if offset_hz.is_finite() {
+                    offset_hz
+                } else {
+                    0.0
+                };
+                let safe_mod = if mod_freq_hz.is_finite() {
+                    mod_freq_hz
+                } else {
+                    0.0
+                };
+                let safe_dev = if deviation_hz.is_finite() {
+                    deviation_hz
+                } else {
+                    0.0
+                };
+                let mod_inc = TAU * safe_mod / sample_rate_hz;
+                let inst_freq = safe_offset + safe_dev * self.mod_phase.sin();
                 let carrier_inc = TAU * inst_freq / sample_rate_hz;
                 let (s, c) = self.carrier_phase.sin_cos();
                 self.carrier_phase = wrap_tau(self.carrier_phase + carrier_inc);
                 self.mod_phase = wrap_tau(self.mod_phase + mod_inc);
+                if !amp.is_finite() {
+                    return Complex32::new(0.0, 0.0);
+                }
                 Complex32::new(amp * (c as f32), amp * (s as f32))
             }
         }
@@ -109,6 +148,9 @@ impl CarrierState {
 
 #[inline]
 fn wrap_tau(phase: f64) -> f64 {
+    if !phase.is_finite() {
+        return 0.0;
+    }
     let p = phase % TAU;
     if p < 0.0 {
         p + TAU
@@ -211,7 +253,11 @@ impl SimDevice {
     /// Set the uniform per-component noise peak amplitude in linear full-scale units.
     #[must_use]
     pub fn with_noise_amp(mut self, noise_amp: f32) -> Self {
-        self.noise_amp = noise_amp.max(0.0);
+        self.noise_amp = if noise_amp.is_finite() {
+            noise_amp.max(0.0)
+        } else {
+            0.0
+        };
         self
     }
 
@@ -222,7 +268,12 @@ impl SimDevice {
     #[must_use]
     pub fn with_noise_floor_dbfs(mut self, dbfs: f32) -> Self {
         let linear_power = 10.0_f64.powf(f64::from(dbfs) / 10.0);
-        self.noise_amp = (1.5 * linear_power).sqrt() as f32;
+        let amp = (1.5 * linear_power).sqrt() as f32;
+        self.noise_amp = if dbfs.is_finite() && amp.is_finite() {
+            amp
+        } else {
+            0.0
+        };
         self
     }
 
@@ -383,7 +434,7 @@ impl SdrBackend for SimDevice {
         let timestamp_ns = ((u128::from(self.sample_cursor) * 1_000_000_000u128)
             / u128::from(self.sample_rate_hz)) as u64;
         self.sample_cursor = self.sample_cursor.saturating_add(num_samples as u64);
-        self.sequence += 1;
+        self.sequence = self.sequence.saturating_add(1);
 
         Ok(IqBlock::new(
             samples,
@@ -519,5 +570,145 @@ mod tests {
         assert_eq!(r0.sequence, 0);
         assert!(!r0.discontinuity);
         assert_eq!(r0.samples, f0.samples);
+    }
+
+    #[test]
+    fn sim_device_handles_nonfinite_and_extreme_carrier_and_noise_params() {
+        let mut dev = SimDevice::new(145_775_000, 48_000)
+            .with_noise_amp(f32::INFINITY)
+            .with_carriers(vec![
+                SimCarrier::Tone {
+                    offset_hz: f64::NAN,
+                    amp: 0.5,
+                },
+                SimCarrier::Tone {
+                    offset_hz: 1_000.0,
+                    amp: f32::INFINITY,
+                },
+                SimCarrier::Cw {
+                    offset_hz: f64::INFINITY,
+                    amp: 0.5,
+                    key_rate_hz: Some(f64::INFINITY),
+                    duty_cycle: f32::NAN,
+                },
+                SimCarrier::Fm {
+                    offset_hz: f64::NEG_INFINITY,
+                    amp: f32::NAN,
+                    mod_freq_hz: f64::NAN,
+                    deviation_hz: f64::INFINITY,
+                },
+            ]);
+        assert_eq!(dev.noise_amp(), 0.0);
+
+        let block = dev.read_block(127).expect("non-finite carriers");
+        for sample in &block.samples {
+            assert!(sample.re.is_finite() && sample.im.is_finite());
+        }
+
+        // Non-finite and overflowing noise floor dBFS clamp cleanly to 0.0.
+        assert_eq!(
+            SimDevice::new(100_000_000, 48_000)
+                .with_noise_amp(f32::NAN)
+                .noise_amp(),
+            0.0
+        );
+        assert_eq!(
+            SimDevice::new(100_000_000, 48_000)
+                .with_noise_amp(-1.5)
+                .noise_amp(),
+            0.0
+        );
+        assert_eq!(
+            SimDevice::new(100_000_000, 48_000)
+                .with_noise_floor_dbfs(f32::NAN)
+                .noise_amp(),
+            0.0
+        );
+        assert_eq!(
+            SimDevice::new(100_000_000, 48_000)
+                .with_noise_floor_dbfs(f32::INFINITY)
+                .noise_amp(),
+            0.0
+        );
+        assert_eq!(
+            SimDevice::new(100_000_000, 48_000)
+                .with_noise_floor_dbfs(1_000.0)
+                .noise_amp(),
+            0.0
+        );
+
+        // Zero sample rate constructed directly returns InvalidSampleRate on read.
+        let mut zero_fs = SimDevice::new(145_775_000, 0);
+        assert_eq!(
+            zero_fs.read_block(16).err(),
+            Some(HwError::InvalidSampleRate(0))
+        );
+
+        // Extreme finite amplitudes and frequencies (0, Nyquist, negative Nyquist, above Nyquist).
+        let mut ext = SimDevice::new(145_775_000, 48_000)
+            .with_noise_amp(0.0)
+            .with_carriers(vec![
+                SimCarrier::Tone {
+                    offset_hz: 0.0,
+                    amp: 10.0,
+                },
+                SimCarrier::Tone {
+                    offset_hz: 24_000.0,
+                    amp: -0.5,
+                },
+                SimCarrier::Tone {
+                    offset_hz: -24_000.0,
+                    amp: 0.0,
+                },
+                SimCarrier::Tone {
+                    offset_hz: 1_000_000_000.0,
+                    amp: 0.25,
+                },
+            ]);
+        let ext_block = ext.read_block(257).expect("extreme finite carriers");
+        for sample in &ext_block.samples {
+            assert!(sample.re.is_finite() && sample.im.is_finite());
+        }
+        assert!(ext_block.samples[0].re.abs() > 5.0);
+    }
+
+    #[test]
+    fn sim_device_odd_reads_are_continuous_and_start_stop_are_idempotent() {
+        let mut whole = SimDevice::multi_carrier_preset(145_775_000, 1_024_000, 2026);
+        let mut chunked = SimDevice::multi_carrier_preset(145_775_000, 1_024_000, 2026);
+
+        let chunk_sizes = [1, 3, 7, 13, 127, 5, 19, 1];
+        let total: usize = chunk_sizes.iter().sum();
+        let expected = whole.read_block(total).expect("whole");
+
+        let mut got = Vec::with_capacity(total);
+        for &n in &chunk_sizes {
+            let b = chunked.read_block(n).expect("chunk");
+            assert_eq!(b.samples.len(), n);
+            assert!(!b.discontinuity);
+            got.extend_from_slice(&b.samples);
+        }
+        assert_eq!(got, expected.samples);
+
+        // Idempotent start() while already running does not flag discontinuity.
+        chunked.start();
+        chunked.start();
+        let after_noop_start = chunked.read_block(5).expect("after noop start");
+        assert!(!after_noop_start.discontinuity);
+
+        // Idempotent stop() stays stopped across repeated calls.
+        chunked.stop();
+        chunked.stop();
+        assert!(!chunked.is_running());
+        assert_eq!(chunked.read_block(3).err(), Some(HwError::EndOfStream));
+        assert_eq!(chunked.read_block(0).err(), Some(HwError::EndOfStream));
+
+        // Repeated start() after stop() marks discontinuity only once.
+        chunked.start();
+        chunked.start();
+        let first_resumed = chunked.read_block(3).expect("first resumed");
+        let second_resumed = chunked.read_block(3).expect("second resumed");
+        assert!(first_resumed.discontinuity);
+        assert!(!second_resumed.discontinuity);
     }
 }
