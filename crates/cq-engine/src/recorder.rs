@@ -140,6 +140,25 @@ impl WavWriter {
         Ok(())
     }
 
+    /// Flush and patch the header sizes while recording continues, so that the file stays
+    /// readable up to this point if the process is killed.
+    pub fn checkpoint(&mut self) -> Result<(), RecorderError> {
+        let (rate, channels, format, bytes) = (
+            self.sample_rate_hz,
+            self.channels,
+            self.format,
+            self.data_bytes_written,
+        );
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or(RecorderError::AlreadyFinalized)?;
+        writer.seek(SeekFrom::Start(0))?;
+        write_wav_header(writer, rate, channels, format, bytes)?;
+        writer.seek(SeekFrom::End(0))?;
+        Ok(())
+    }
+
     /// Patch RIFF and `data` chunk sizes and flush the file cleanly.
     pub fn finalize(mut self) -> Result<u64, RecorderError> {
         self.finalize_inner()?;

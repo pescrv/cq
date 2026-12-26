@@ -254,19 +254,11 @@ impl InstantReplayBuffer {
             });
         }
 
-        // Convert ring window back through SigMfSink in small stack-friendly chunks.
-        let mut chunk = Vec::with_capacity(1024);
-        for i in 0..count {
-            let idx = (start + i) % cap;
-            chunk.push(self.decode_at(idx));
-            if chunk.len() == 1024 {
-                sink.write_samples(&chunk)?;
-                chunk.clear();
-            }
-        }
-        if !chunk.is_empty() {
-            sink.write_samples(&chunk)?;
-        }
+        // The ring already holds the on-disk encoding, so the window is one or two raw slices.
+        let bps = self.bytes_per_sample;
+        let first = count.min(cap - start);
+        sink.write_encoded(&self.ring[start * bps..(start + first) * bps])?;
+        sink.write_encoded(&self.ring[..(count - first) * bps])?;
         sink.finish()?;
 
         let duration_ms =
@@ -281,34 +273,6 @@ impl InstantReplayBuffer {
             sample_rate_hz: self.config.sample_rate_hz,
             datatype: self.config.datatype,
         })
-    }
-
-    fn decode_at(&self, index: usize) -> Complex32 {
-        let offset = index * self.bytes_per_sample;
-        match self.config.datatype {
-            SigMfDataType::Cf32Le => {
-                let re = f32::from_le_bytes([
-                    self.ring[offset],
-                    self.ring[offset + 1],
-                    self.ring[offset + 2],
-                    self.ring[offset + 3],
-                ]);
-                let im = f32::from_le_bytes([
-                    self.ring[offset + 4],
-                    self.ring[offset + 5],
-                    self.ring[offset + 6],
-                    self.ring[offset + 7],
-                ]);
-                Complex32::new(re, im)
-            }
-            SigMfDataType::Cu8 => cq_hw::cu8_to_complex(self.ring[offset], self.ring[offset + 1]),
-            SigMfDataType::Ci16Le => cq_hw::ci16_le_to_complex([
-                self.ring[offset],
-                self.ring[offset + 1],
-                self.ring[offset + 2],
-                self.ring[offset + 3],
-            ]),
-        }
     }
 }
 

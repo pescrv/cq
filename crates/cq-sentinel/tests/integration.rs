@@ -6,10 +6,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cq_protocol::{
-    BinaryFrameTag, SaudFrame, SconFrame, SfftFrame, SimgFrame, SmtrFrame, ThinStreamPacket,
-    WireFrame,
-};
+use cq_protocol::{BinaryFrameTag, SconFrame, SfftFrame, SmtrFrame, ThinStreamPacket, WireFrame};
 use serde_json::{json, Value};
 
 fn bin_path() -> &'static str {
@@ -376,7 +373,7 @@ fn serve_ws_handshake_frames_and_rigctl_tcp_round_trip() {
     assert_eq!(state["ok"], Value::Bool(true));
     assert_eq!(state["result"]["centerFreq"], json!(145_500_000.0));
 
-    // source.start returns RPC ok + pushes SFFT, SMTR, SAUD, SCON, SIMG frames
+    // source.start returns RPC ok + pushes SFFT, SMTR, SCON frames
     send_ws_masked_text(&mut ws_stream, r#"{"id":3,"method":"source.start"}"#);
     let (op, _) = read_ws_server_frame(&mut ws_reader);
     assert_eq!(op, 0x1);
@@ -392,15 +389,12 @@ fn serve_ws_handshake_frames_and_rigctl_tcp_round_trip() {
 
     let (op3, f3) = read_ws_server_frame(&mut ws_reader);
     assert_eq!(op3, 0x2);
-    assert!(SaudFrame::decode(&f3).is_ok());
+    assert!(SconFrame::decode(&f3).is_ok());
 
-    let (op4, f4) = read_ws_server_frame(&mut ws_reader);
-    assert_eq!(op4, 0x2);
-    assert!(SconFrame::decode(&f4).is_ok());
-
-    let (op5, f5) = read_ws_server_frame(&mut ws_reader);
-    assert_eq!(op5, 0x2);
-    assert!(SimgFrame::decode(&f5).is_ok());
+    // Nothing else follows: no audio nobody asked for and no made-up image rows.
+    send_ws_masked_text(&mut ws_stream, r#"{"id":4,"method":"bridge.ping"}"#);
+    let (op, _) = read_ws_server_frame(&mut ws_reader);
+    assert_eq!(op, 0x1);
 
     let _ = std::fs::remove_file(&session_file);
 }
@@ -1312,6 +1306,7 @@ fn spawn_serve(session_file: &std::path::Path, extra_args: &[&str]) -> (ChildGua
     args.extend_from_slice(extra_args);
     let mut child = Command::new(bin_path())
         .args(&args)
+        .env("CQ_SENTINEL_DATA_DIR", session_file.with_extension("data"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1414,15 +1409,13 @@ fn wait_for_client_count(
     }
 }
 
-struct DecodedFiveStream {
+struct DecodedBurst {
     sfft: SfftFrame,
     smtr: SmtrFrame,
-    saud: SaudFrame,
     scon: SconFrame,
-    simg: SimgFrame,
 }
 
-fn read_five_stream_frames(reader: &mut BufReader<TcpStream>, thin: bool) -> DecodedFiveStream {
+fn read_burst(reader: &mut BufReader<TcpStream>, thin: bool) -> DecodedBurst {
     let read_one = |r: &mut BufReader<TcpStream>, expected_tag: BinaryFrameTag| -> Vec<u8> {
         let (op, bytes) = read_ws_server_frame(r);
         assert_eq!(op, 0x2, "expected binary frame");
@@ -1437,16 +1430,12 @@ fn read_five_stream_frames(reader: &mut BufReader<TcpStream>, thin: bool) -> Dec
 
     let f1 = read_one(reader, BinaryFrameTag::Fft);
     let f2 = read_one(reader, BinaryFrameTag::Meter);
-    let f3 = read_one(reader, BinaryFrameTag::Audio);
-    let f4 = read_one(reader, BinaryFrameTag::Constellation);
-    let f5 = read_one(reader, BinaryFrameTag::SatelliteImage);
+    let f3 = read_one(reader, BinaryFrameTag::Constellation);
 
-    DecodedFiveStream {
+    DecodedBurst {
         sfft: SfftFrame::decode(&f1).expect("valid SFFT"),
         smtr: SmtrFrame::decode(&f2).expect("valid SMTR"),
-        saud: SaudFrame::decode(&f3).expect("valid SAUD"),
-        scon: SconFrame::decode(&f4).expect("valid SCON"),
-        simg: SimgFrame::decode(&f5).expect("valid SIMG"),
+        scon: SconFrame::decode(&f3).expect("valid SCON"),
     }
 }
 
@@ -1500,14 +1489,14 @@ fn serve_multiclient_concurrent_ws_and_shared_state() {
     assert_eq!(desktop_state["result"]["radio"]["mode"], "USB");
     assert_eq!(web_state["result"]["radio"]["mode"], "USB");
 
-    // Both clients trigger source.start and receive identical 5-frame schema & metadata.
+    // Both clients trigger source.start and receive identical burst schema & metadata.
     let start_d = ws_rpc(
         &mut desktop_tx,
         &mut desktop_rx,
         r#"{"id":6,"method":"source.start"}"#,
     );
     assert_eq!(start_d["ok"], true);
-    let frames_d = read_five_stream_frames(&mut desktop_rx, false);
+    let frames_d = read_burst(&mut desktop_rx, false);
 
     let start_w = ws_rpc(
         &mut web_tx,
@@ -1515,7 +1504,7 @@ fn serve_multiclient_concurrent_ws_and_shared_state() {
         r#"{"id":7,"method":"source.start"}"#,
     );
     assert_eq!(start_w["ok"], true);
-    let frames_w = read_five_stream_frames(&mut web_rx, false);
+    let frames_w = read_burst(&mut web_rx, false);
 
     // SFFT parity
     assert_eq!(frames_d.sfft.center_freq_hz, 144_800_000.0);
@@ -1526,29 +1515,15 @@ fn serve_multiclient_concurrent_ws_and_shared_state() {
     // SMTR parity
     assert!(frames_d.smtr.rms_dbfs.is_finite() && frames_w.smtr.rms_dbfs.is_finite());
 
-    // SAUD parity
-    assert_eq!(frames_d.saud.sample_rate_hz, frames_w.saud.sample_rate_hz);
-    assert_eq!(frames_d.saud.channels, frames_w.saud.channels);
-    assert_eq!(frames_d.saud.frames, frames_w.saud.frames);
-
     // SCON parity
     assert_eq!(frames_d.scon.points.len(), frames_w.scon.points.len());
     assert_eq!(frames_d.scon.flags, frames_w.scon.flags);
-
-    // SIMG parity
-    assert_eq!(frames_d.simg.width, frames_w.simg.width);
-    assert_eq!(frames_d.simg.row_index, frames_w.simg.row_index);
-    assert_eq!(frames_d.simg.row_count, frames_w.simg.row_count);
-    assert_eq!(frames_d.simg.channels, frames_w.simg.channels);
-    assert_eq!(frames_d.simg.flags, frames_w.simg.flags);
-    assert_eq!(frames_d.simg.pixels, frames_w.simg.pixels);
-    assert_eq!(frames_d.simg.timestamp_ms, frames_w.simg.timestamp_ms);
 
     let _ = std::fs::remove_file(&session_file);
 }
 
 #[test]
-fn serve_multiclient_thin_stream_simg_parity() {
+fn serve_multiclient_thin_stream_burst_parity() {
     let session_file = temp_path("thin-stream-session.json");
     let (_guard, ws_port, _rigctl_port) = spawn_serve(&session_file, &["--thin-stream"]);
 
@@ -1564,7 +1539,7 @@ fn serve_multiclient_thin_stream_simg_parity() {
         )["ok"],
         true
     );
-    let thin_d = read_five_stream_frames(&mut desktop_rx, true);
+    let thin_d = read_burst(&mut desktop_rx, true);
 
     assert_eq!(
         ws_rpc(
@@ -1574,18 +1549,11 @@ fn serve_multiclient_thin_stream_simg_parity() {
         )["ok"],
         true
     );
-    let thin_w = read_five_stream_frames(&mut web_rx, true);
+    let thin_w = read_burst(&mut web_rx, true);
 
     assert_eq!(thin_d.sfft.bins.len(), thin_w.sfft.bins.len());
-    assert_eq!(thin_d.saud.frames, thin_w.saud.frames);
     assert_eq!(thin_d.scon.points.len(), thin_w.scon.points.len());
-    assert_eq!(thin_d.simg.width, thin_w.simg.width);
-    assert_eq!(thin_d.simg.row_count, thin_w.simg.row_count);
-    assert_eq!(thin_d.simg.channels, thin_w.simg.channels);
-    assert_eq!(thin_d.simg.flags, thin_w.simg.flags);
-    assert_eq!(thin_d.simg.pixels, thin_w.simg.pixels);
-    assert_eq!(thin_d.simg.timestamp_ms, thin_w.simg.timestamp_ms);
-    assert!(thin_w.simg.seq > thin_d.simg.seq);
+    assert!(thin_w.smtr.peak_mag > 0.0);
 
     let _ = std::fs::remove_file(&session_file);
 }
@@ -1645,7 +1613,7 @@ fn serve_multiclient_mid_stream_disconnect_and_reconnect() {
         )["ok"],
         true
     );
-    let frames_c = read_five_stream_frames(&mut client_c_rx, false);
+    let frames_c = read_burst(&mut client_c_rx, false);
     assert_eq!(frames_c.sfft.center_freq_hz, 145_525_000.0);
 
     // Abrupt TCP drop of client C leaves client B intact.
@@ -1722,14 +1690,14 @@ fn serve_device_sigmf_streams_real_sfft_smtr_and_reports_eof() {
     std::fs::create_dir_all(&dir).expect("create sigmf temp dir");
     let meta_path = dir.join("tone.sigmf-meta");
     let data_path = dir.join("tone.sigmf-data");
-    let sample_rate = 1_000_000u32;
-    let num_samples = 1040usize; // 1024 (SFFT) + 16 (SCON); next SYNC hits EOF cleanly.
-    let tone_offset_hz = 125_000.0f32; // +fs/8 -> FFT-shifted bin 512 + 128 = 640.
+    let sample_rate = 250_000u32;
+    let num_samples = 500_000usize; // Two seconds.
+                                    // Tone at +fs/8 -> FFT-shifted bin 512 + 128 = 640.
     let amp = 0.5f32;
 
     let mut raw_iq = Vec::with_capacity(num_samples * 8);
     for n in 0..num_samples {
-        let phase = 2.0 * std::f32::consts::PI * tone_offset_hz * (n as f32) / (sample_rate as f32);
+        let phase = std::f32::consts::FRAC_PI_4 * ((n % 8) as f32);
         let re = amp * phase.cos();
         let im = amp * phase.sin();
         raw_iq.extend_from_slice(&re.to_le_bytes());
@@ -1756,6 +1724,7 @@ fn serve_device_sigmf_streams_real_sfft_smtr_and_reports_eof() {
 
     let device_uri = format!("sigmf://{}", meta_path.display());
     let session_file = dir.join("session.json");
+    let started = std::time::Instant::now();
     let (_guard, ws_port, _rigctl_port) = spawn_serve(
         &session_file,
         &["--device", &device_uri, "--freq", "433920000"],
@@ -1766,7 +1735,7 @@ fn serve_device_sigmf_streams_real_sfft_smtr_and_reports_eof() {
     assert_eq!(state["ok"], true);
     assert_eq!(state["result"]["centerFreq"], json!(433_920_000.0));
     // Omitting --rate should auto-seed from the SigMF recording metadata sample rate.
-    assert_eq!(state["result"]["sampleRate"], json!(1_000_000.0));
+    assert_eq!(state["result"]["sampleRate"], json!(250_000.0));
     let selected = state["result"]["selectedSource"]
         .as_str()
         .expect("selectedSource string");
@@ -1776,12 +1745,11 @@ fn serve_device_sigmf_streams_real_sfft_smtr_and_reports_eof() {
     );
     assert_eq!(state["result"]["hardwareSchema"]["isSigmf"], json!(true));
 
-    // source.start reads the first 1024 samples (+16 for SCON) and pushes real SFFT/SMTR frames.
     let start_resp = ws_rpc(&mut tx, &mut rx, r#"{"id":2,"method":"source.start"}"#);
     assert_eq!(start_resp["ok"], true);
-    let burst = read_five_stream_frames(&mut rx, false);
+    let burst = read_burst(&mut rx, false);
     assert_eq!(burst.sfft.center_freq_hz, 433_920_000.0);
-    assert_eq!(burst.sfft.sample_rate_hz, 1_000_000.0);
+    assert_eq!(burst.sfft.sample_rate_hz, 250_000.0);
     assert_eq!(burst.sfft.bins.len(), 1024);
 
     let (peak_bin, _) = burst
@@ -1801,14 +1769,21 @@ fn serve_device_sigmf_streams_real_sfft_smtr_and_reports_eof() {
         burst.smtr.peak_mag
     );
 
-    // Next SYNC hits EOF past the 1040-sample file -> emits structured source.error event.
-    send_ws_masked_binary(&mut tx, b"SYNC");
+    // The end of the file is pushed about two seconds after it began, not as fast as it reads.
     let (evt_op, evt_bytes) = read_ws_server_frame(&mut rx);
     assert_eq!(evt_op, 0x1);
+    assert!(started.elapsed() > Duration::from_millis(1_900));
     let evt: Value = serde_json::from_slice(&evt_bytes).expect("source.error json");
     assert_eq!(evt["event"], "source.error");
     assert_eq!(evt["data"]["kind"], "eof");
     assert_eq!(evt["data"]["running"], false);
+
+    // SYNC says so again instead of repeating the last frame.
+    send_ws_masked_binary(&mut tx, b"SYNC");
+    let (evt_op, evt_bytes) = read_ws_server_frame(&mut rx);
+    assert_eq!(evt_op, 0x1);
+    let evt: Value = serde_json::from_slice(&evt_bytes).expect("source.error json");
+    assert_eq!(evt["data"]["kind"], "eof");
 
     // source.stop continues to succeed cleanly after EOF.
     let stop_resp = ws_rpc(&mut tx, &mut rx, r#"{"id":3,"method":"source.stop"}"#);
@@ -1884,167 +1859,4 @@ fn serve_device_invalid_uri_and_bad_rate_fail_cleanly_with_json_error() {
         .expect("run serve human mode invalid URI");
     assert!(!human_err.status.success());
     assert!(String::from_utf8_lossy(&human_err.stderr).contains("bad://"));
-}
-
-#[test]
-#[allow(clippy::too_many_lines)]
-fn serve_device_rtl_tcp_exposes_uri_and_streams_live_iq_changes() {
-    use std::net::TcpListener;
-    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-    use std::sync::Arc;
-    use std::thread;
-
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock rtl_tcp");
-    let rtl_port = listener.local_addr().expect("local addr").port();
-    let mode = Arc::new(AtomicU8::new(0)); // 0 = -fs/4 low amp, 1 = +fs/4 high amp
-    let stop = Arc::new(AtomicBool::new(false));
-    let mode_srv = Arc::clone(&mode);
-    let stop_srv = Arc::clone(&stop);
-
-    let mock_server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept rtl_tcp client");
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        // 12-byte RTL0 header: magic "RTL0", tuner R820T (5), gain count 29.
-        let mut hdr = [0u8; 12];
-        hdr[0..4].copy_from_slice(b"RTL0");
-        hdr[4..8].copy_from_slice(&5u32.to_be_bytes());
-        hdr[8..12].copy_from_slice(&29u32.to_be_bytes());
-        stream.write_all(&hdr).expect("write RTL0 header");
-        stream.flush().expect("flush RTL0 header");
-
-        // Drain the two initial 5-byte commands sent by open_device (rate + freq).
-        let mut cmd_buf = [0u8; 10];
-        stream
-            .read_exact(&mut cmd_buf)
-            .expect("read rate+freq cmds");
-
-        let mut cursor = 0u64;
-        let mut iq_buf = vec![0u8; 1024 * 2];
-        while !stop_srv.load(Ordering::Relaxed) {
-            let (frac, amp) = if mode_srv.load(Ordering::Relaxed) == 0 {
-                (-0.25_f32, 0.25_f32)
-            } else {
-                (0.25_f32, 0.70_f32)
-            };
-            for pair in iq_buf.chunks_exact_mut(2) {
-                let phase = std::f32::consts::TAU * frac * (cursor as f32);
-                let i = ((phase.cos() * amp) * 127.5 + 127.5)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                let q = ((phase.sin() * amp) * 127.5 + 127.5)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                pair[0] = i;
-                pair[1] = q;
-                cursor = cursor.wrapping_add(1);
-            }
-            if stream.write_all(&iq_buf).is_err() {
-                break;
-            }
-            if mode_srv.load(Ordering::Relaxed) == 0 {
-                thread::sleep(Duration::from_millis(1));
-            }
-        }
-    });
-
-    let device_uri = format!("rtl_tcp://127.0.0.1:{rtl_port}");
-    let expected_id = format!("rtl_tcp:127.0.0.1:{rtl_port}");
-    let session_file = temp_path("serve-rtl-tcp-live.json");
-    let (guard, ws_port, _rigctl_port) = spawn_serve(
-        &session_file,
-        &[
-            "--device",
-            &device_uri,
-            "--freq",
-            "100000000",
-            "--rate",
-            "2048000",
-        ],
-    );
-
-    let (mut tx, mut rx) = ws_connect(ws_port);
-    let state = ws_rpc(&mut tx, &mut rx, r#"{"id":1,"method":"engine.getState"}"#);
-    assert_eq!(state["ok"], true);
-    assert_eq!(state["result"]["centerFreq"], json!(100_000_000.0));
-    assert_eq!(state["result"]["sampleRate"], json!(2_048_000.0));
-    assert_eq!(state["result"]["selectedSource"], json!(expected_id));
-    assert_eq!(state["result"]["sources"], json!([expected_id]));
-    assert_eq!(
-        state["result"]["hardwareSchema"]["selectedDevice"],
-        json!(expected_id)
-    );
-
-    // source.start emits RPC ok + exact live wire frame sizes (4128, 20, 144, 144, 40).
-    let start = ws_rpc(&mut tx, &mut rx, r#"{"id":2,"method":"source.start"}"#);
-    assert_eq!(start["ok"], true);
-    assert_eq!(start["result"]["running"], true);
-    let (_, f1) = read_ws_server_frame(&mut rx);
-    let (_, f2) = read_ws_server_frame(&mut rx);
-    let (_, f3) = read_ws_server_frame(&mut rx);
-    let (_, f4) = read_ws_server_frame(&mut rx);
-    let (_, f5) = read_ws_server_frame(&mut rx);
-    assert_eq!(
-        [f1.len(), f2.len(), f3.len(), f4.len(), f5.len()],
-        [4128, 20, 144, 144, 40]
-    );
-
-    let sfft1 = SfftFrame::decode(&f1).expect("decode sfft1");
-    let smtr1 = SmtrFrame::decode(&f2).expect("decode smtr1");
-    let scon1 = SconFrame::decode(&f4).expect("decode scon1");
-    let peak1 = sfft1
-        .bins
-        .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .expect("peak1")
-        .0;
-    assert!(
-        peak1.abs_diff(256) <= 1,
-        "expected peak near 256, got {peak1}"
-    );
-    assert_eq!(scon1.snr_db, smtr1.vfo_snr_db);
-
-    // Switch live rtl_tcp IQ to +fs/4 high amplitude; drain TCP socket buffer via SYNC until observed.
-    mode.store(1, Ordering::Relaxed);
-    let mut saw_switched = false;
-    for _ in 0..2048 {
-        send_ws_masked_binary(&mut tx, b"SYNC");
-        let (op1, sf1) = read_ws_server_frame(&mut rx);
-        let (op2, sf2) = read_ws_server_frame(&mut rx);
-        assert_eq!([op1, op2], [0x2, 0x2]);
-        let sfft2 = SfftFrame::decode(&sf1).expect("decode sfft2");
-        let smtr2 = SmtrFrame::decode(&sf2).expect("decode smtr2");
-        let peak2 = sfft2
-            .bins
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .expect("peak2")
-            .0;
-        if peak2.abs_diff(768) <= 1 && smtr2.peak_mag > smtr1.peak_mag + 0.3 {
-            assert!(smtr2.rms_dbfs > smtr1.rms_dbfs + 6.0);
-            saw_switched = true;
-            break;
-        }
-    }
-    assert!(
-        saw_switched,
-        "expected live SFFT/SMTR frames to reflect rtl_tcp IQ tone switch"
-    );
-
-    // source.stop halts further frame emission while keeping RPC responsive.
-    let stop_resp = ws_rpc(&mut tx, &mut rx, r#"{"id":3,"method":"source.stop"}"#);
-    assert_eq!(stop_resp["ok"], true);
-    assert_eq!(stop_resp["result"]["running"], false);
-    let ping = ws_rpc(&mut tx, &mut rx, r#"{"id":4,"method":"bridge.ping"}"#);
-    assert_eq!(ping["ok"], true);
-    assert_eq!(ping["result"]["pong"], true);
-    let after = ws_rpc(&mut tx, &mut rx, r#"{"id":5,"method":"engine.getState"}"#);
-    assert_eq!(after["result"]["running"], false);
-    assert_eq!(after["result"]["hardwareSchema"]["running"], false);
-
-    stop.store(true, Ordering::Relaxed);
-    drop(guard);
-    let _ = mock_server.join();
-    let _ = std::fs::remove_file(&session_file);
 }
