@@ -33,9 +33,9 @@ On Windows, append `.exe` to both the source and staged filenames.
 
 ## Development
 
-> Live web preview is deployed at [`https://cq-studio.pabloescriva.com/`](https://cq-studio.pabloescriva.com/) (`HTTP/2 200`, **W21-2** `23f499e`). **W23-2 (`5407b12`)** adds ITU Region 1 (ES) quick-jump bookmarks (`localStorage`-persisted) and keyboard shortcuts (`ArrowLeft`/`ArrowRight` + `Shift` 10×, `M` mute, `Escape`). **W22-2 (`953c5cf`)** adds endpoint presets, `bridge.ping` RTT/throughput badges, `SIMG` PNG export, and `DecoderPanel` JSONL/CSV export.
+> Live web preview is deployed at [`https://cq-studio.pabloescriva.com/`](https://cq-studio.pabloescriva.com/) (`HTTP/2 200`, **W21-2** `23f499e`). **W24-2 (`4af128b`)** adds connection/latency health tiers, reconnect countdown, audio buffer/underrun status badge, and `SpectrumWaterfall` a11y (`aria-label`) + hover cursor readout. **W23-2 (`5407b12`)** adds ITU Region 1 (ES) quick-jump bookmarks (`localStorage`-persisted) and keyboard shortcuts (`ArrowLeft`/`ArrowRight` + `Shift` 10×, `M` mute, `Escape`). **W22-2 (`953c5cf`)** adds endpoint presets, `bridge.ping` RTT/throughput badges, `SIMG` PNG export, and `DecoderPanel` JSONL/CSV export.
 >
-> Verified against `origin/main` (`0a40364`): **`311` Rust workspace tests + `75` CQ Studio `npm test` tests (`node:test`, 23 suites) = `386` passing, `0` failed** (local CI on `oracle-server` — `B-06`: GitHub Actions CI disabled due to private-repo billing limit). Rust breakdown: `cq-decoders` 48 [26 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`], `cq-engine` 59 [41 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 41, `cq-sentinel` 77 [42 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]. Native Tauri desktop bundling (`tauri:build`) remains pending; Bazzite RTL-SDR Blog V4 live OTA verification for FM/Auto-ID/ADS-B is documented in [`docs/qa/BAZZITE_HIL_QA_REPORT.md`](../../docs/qa/BAZZITE_HIL_QA_REPORT.md).
+> Verified against `origin/main` (`cbab25e`): **`317` Rust workspace tests + `90` CQ Studio `npm test` tests (`node:test`, 29 suites) = `407` passing, `0` failed** (local CI on `oracle-server` — `B-06`: GitHub Actions CI disabled due to private-repo billing limit). Rust breakdown: `cq-decoders` 48 [26 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`], `cq-engine` 59 [41 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 41, `cq-sentinel` 83 [48 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]. Native Tauri desktop bundling (`tauri:build`) remains pending; Bazzite RTL-SDR Blog V4 live OTA verification for FM/Auto-ID/ADS-B is documented in [`docs/qa/BAZZITE_HIL_QA_REPORT.md`](../../docs/qa/BAZZITE_HIL_QA_REPORT.md).
 
 1. Start `cq-sentinel serve` in another terminal (loopback, RX-only):
    ```bash
@@ -58,7 +58,7 @@ On Windows, append `.exe` to both the source and staged filenames.
 ```bash
 cd apps/cq-studio
 npm install
-npm test           # 75 tests across 23 suites (node:test, zero new npm deps)
+npm test           # 90 tests across 29 suites (node:test, zero new npm deps)
 npx tsc --noEmit   # or: npm run typecheck
 npm run build      # runs: tsc --noEmit && vite build
 npm run preview    # optional: preview built Vite bundle
