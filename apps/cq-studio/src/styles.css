@@ -245,6 +245,139 @@ body,
   grid-column: 1 / -1;
 }
 
+.panel-bookmarks {
+  grid-column: 1 / -1;
+}
+
+.bookmark-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--panel-alt);
+  border-bottom: 1px solid var(--border);
+}
+
+.bookmark-input-label {
+  width: 180px;
+}
+
+.bookmark-input-freq {
+  width: 130px;
+}
+
+.bookmark-form-error {
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.bookmark-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+}
+
+.bookmark-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.bookmark-chip:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.bookmark-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.bookmark-chip-active {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.bookmark-chip-user {
+  padding: 0;
+  gap: 0;
+}
+
+.bookmark-chip-tune {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px 4px 8px;
+  background: transparent;
+  color: inherit;
+  border: none;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.bookmark-chip-tune:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.bookmark-chip-remove {
+  padding: 4px 6px;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-left: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bookmark-chip-remove:hover {
+  color: var(--danger);
+}
+
+.bookmark-chip-label {
+  font-weight: 500;
+}
+
+.bookmark-chip-meta {
+  color: var(--accent);
+  font-size: 10px;
+}
+
+.shortcut-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 5px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+}
+
+.kbd {
+  display: inline-block;
+  padding: 1px 4px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.2;
+}
+
 .panel-header {
   display: flex;
   align-items: center;

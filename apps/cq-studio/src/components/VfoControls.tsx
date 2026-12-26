@@ -9,6 +9,8 @@ export interface VfoControlsProps {
   audioEnabled: boolean;
   audioMuted: boolean;
   audioVolume: number;
+  stepHz?: number;
+  onStepChange?: (stepHz: number) => void;
   onTune: (freqHz: number) => void;
   onSetMode: (mode: DemodMode) => void;
   onSetSquelch: (enabled: boolean, levelDb: number) => void;
@@ -46,6 +48,8 @@ export default function VfoControls({
   audioEnabled,
   audioMuted,
   audioVolume,
+  stepHz: controlledStepHz,
+  onStepChange,
   onTune,
   onSetMode,
   onSetSquelch,
@@ -55,7 +59,12 @@ export default function VfoControls({
   onToggleMute,
   onSetVolume,
 }: VfoControlsProps) {
-  const [stepHz, setStepHz] = useState(25_000);
+  const [localStepHz, setLocalStepHz] = useState(25_000);
+  const stepHz = controlledStepHz ?? localStepHz;
+  const setStepHz = (next: number) => {
+    setLocalStepHz(next);
+    onStepChange?.(next);
+  };
   const [freqInput, setFreqInput] = useState("");
   const [localGain, setLocalGain] = useState(30);
 
