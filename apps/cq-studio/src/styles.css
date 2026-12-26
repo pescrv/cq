@@ -609,6 +609,41 @@ body,
   gap: 4px;
 }
 
+.step-preset-row {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.step-preset-btn {
+  padding: 3px 0;
+  background: var(--bg);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.step-preset-btn:hover {
+  color: var(--text);
+  border-color: var(--accent-dim);
+}
+
+.step-preset-btn-active {
+  background: var(--accent-dim);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.step-preset-btn:focus-visible,
+.smeter-decay-btn:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .freq-form {
   display: flex;
   gap: 6px;
@@ -771,6 +806,51 @@ body,
   display: flex;
   justify-content: space-between;
   font-size: 9px;
+}
+
+.smeter-peak-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.smeter-decay-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.smeter-controls-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-right: 2px;
+}
+
+.smeter-decay-btn {
+  padding: 2px 7px;
+  background: var(--bg);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.smeter-decay-btn:hover {
+  color: var(--text);
+  border-color: var(--accent-dim);
+}
+
+.smeter-decay-btn-active {
+  background: var(--accent-dim);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
 }
 
 .metrics {

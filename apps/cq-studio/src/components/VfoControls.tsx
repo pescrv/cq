@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { BridgeRemoteState, DemodMode } from "../bridge/types";
+import { computeSteppedFrequency } from "../lib/keyboard";
+import {
+  DEFAULT_TUNING_STEP_HZ,
+  TUNING_STEP_OPTIONS,
+  TUNING_STEP_PRESETS,
+  formatStepLabel,
+} from "../lib/tuningSteps";
 
 export interface VfoControlsProps {
   engineState: BridgeRemoteState | null;
@@ -22,15 +29,6 @@ export interface VfoControlsProps {
 }
 
 const MODES: DemodMode[] = ["NFM", "WFM", "AM", "SAM", "USB", "LSB", "CW"];
-const STEP_OPTIONS: Array<{ label: string; hz: number }> = [
-  { label: "10 Hz", hz: 10 },
-  { label: "100 Hz", hz: 100 },
-  { label: "1 kHz", hz: 1_000 },
-  { label: "12.5 kHz", hz: 12_500 },
-  { label: "25 kHz", hz: 25_000 },
-  { label: "100 kHz", hz: 100_000 },
-  { label: "1 MHz", hz: 1_000_000 },
-];
 
 function formatFreqMhz(hz: number | undefined): string {
   if (hz === undefined || !Number.isFinite(hz)) return "—.——————";
@@ -59,7 +57,7 @@ export default function VfoControls({
   onToggleMute,
   onSetVolume,
 }: VfoControlsProps) {
-  const [localStepHz, setLocalStepHz] = useState(25_000);
+  const [localStepHz, setLocalStepHz] = useState(DEFAULT_TUNING_STEP_HZ);
   const stepHz = controlledStepHz ?? localStepHz;
   const setStepHz = (next: number) => {
     setLocalStepHz(next);
@@ -92,10 +90,12 @@ export default function VfoControls({
     }
   }, [centerFreq]);
 
-  const handleStep = (delta: number) => {
+  const handleStep = (direction: -1 | 1, fast = false) => {
     if (!connected || centerFreq === undefined) return;
-    const next = Math.max(0, Math.round(centerFreq + delta));
-    onTune(next);
+    const next = computeSteppedFrequency(centerFreq, direction, stepHz, fast);
+    if (next !== null) {
+      onTune(next);
+    }
   };
 
   const handleFreqSubmit = (e: FormEvent) => {
@@ -112,10 +112,10 @@ export default function VfoControls({
     if (!connected || centerFreq === undefined) return;
     if (e.key === "ArrowUp" || e.key === "ArrowRight") {
       e.preventDefault();
-      handleStep(e.shiftKey ? stepHz * 10 : stepHz);
+      handleStep(1, e.shiftKey);
     } else if (e.key === "ArrowDown" || e.key === "ArrowLeft") {
       e.preventDefault();
-      handleStep(e.shiftKey ? -stepHz * 10 : -stepHz);
+      handleStep(-1, e.shiftKey);
     }
   };
 
@@ -139,9 +139,9 @@ export default function VfoControls({
             type="button"
             className="btn"
             disabled={!connected || centerFreq === undefined}
-            onClick={() => handleStep(-stepHz)}
-            title={`Step -${stepHz} Hz`}
-            aria-label={`Decrease frequency by ${stepHz} Hz`}
+            onClick={() => handleStep(-1)}
+            title={`Step -${formatStepLabel(stepHz)}`}
+            aria-label={`Decrease frequency by ${formatStepLabel(stepHz)}`}
           >
             −
           </button>
@@ -151,7 +151,7 @@ export default function VfoControls({
             onChange={(e) => setStepHz(Number(e.target.value))}
             aria-label="Frequency step size"
           >
-            {STEP_OPTIONS.map((opt) => (
+            {TUNING_STEP_OPTIONS.map((opt) => (
               <option key={opt.hz} value={opt.hz}>
                 {opt.label}
               </option>
@@ -161,13 +161,31 @@ export default function VfoControls({
             type="button"
             className="btn"
             disabled={!connected || centerFreq === undefined}
-            onClick={() => handleStep(stepHz)}
-            title={`Step +${stepHz} Hz`}
-            aria-label={`Increase frequency by ${stepHz} Hz`}
+            onClick={() => handleStep(1)}
+            title={`Step +${formatStepLabel(stepHz)}`}
+            aria-label={`Increase frequency by ${formatStepLabel(stepHz)}`}
           >
             +
           </button>
         </div>
+      </div>
+
+      <div className="step-preset-row" role="group" aria-label="Tuning step presets">
+        {TUNING_STEP_PRESETS.map((preset) => {
+          const active = stepHz === preset.hz;
+          return (
+            <button
+              key={preset.hz}
+              type="button"
+              className={`step-preset-btn${active ? " step-preset-btn-active" : ""}`}
+              aria-pressed={active}
+              title={`Set tuning step to ${preset.label} (Shift+Arrows: ${formatStepLabel(preset.hz * 10)})`}
+              onClick={() => setStepHz(preset.hz)}
+            >
+              {preset.label}
+            </button>
+          );
+        })}
       </div>
 
       <form className="freq-form" onSubmit={handleFreqSubmit}>

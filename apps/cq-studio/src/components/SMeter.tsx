@@ -6,26 +6,57 @@ import {
   dbToPercent,
   dbToSUnit,
   formatDbfs,
-  stepPeakHoldDb,
 } from "../lib/signal";
+import {
+  DEFAULT_SMETER_DECAY_MODE,
+  SMETER_DECAY_PROFILE_LIST,
+  getSMeterDecayProfile,
+  resetPeakHoldDb,
+  stepPeakHoldWithProfile,
+  type SMeterDecayMode,
+} from "../lib/smeter";
 
 export interface SMeterProps {
   smtr: SMTR | null;
   squelchEnabled?: boolean;
   squelchLevelDb?: number;
+  decayMode?: SMeterDecayMode;
+  onDecayModeChange?: (mode: SMeterDecayMode) => void;
 }
 
 /**
  * Crisp linear/dBFS signal meter bound directly to live `SMTR` frames.
- * Includes peak-hold indicator and squelch threshold marker.
+ * Includes peak-hold indicator, configurable decay speed, reset button,
+ * and squelch threshold marker.
  */
 export default function SMeter({
   smtr,
   squelchEnabled = false,
   squelchLevelDb = -60,
+  decayMode: controlledDecayMode,
+  onDecayModeChange,
 }: SMeterProps) {
   const [peakHoldDb, setPeakHoldDb] = useState<number | null>(null);
+  const [localDecayMode, setLocalDecayMode] = useState<SMeterDecayMode>(
+    DEFAULT_SMETER_DECAY_MODE,
+  );
   const peakRef = useRef<number | null>(null);
+  const smtrRef = useRef<SMTR | null>(smtr);
+  smtrRef.current = smtr;
+
+  const activeDecayMode = controlledDecayMode ?? localDecayMode;
+  const decayProfile = getSMeterDecayProfile(activeDecayMode);
+
+  const handleDecayModeSelect = (mode: SMeterDecayMode) => {
+    setLocalDecayMode(mode);
+    onDecayModeChange?.(mode);
+  };
+
+  const handleResetPeak = () => {
+    const next = resetPeakHoldDb(smtrRef.current?.rmsDbfs);
+    peakRef.current = next;
+    setPeakHoldDb(next);
+  };
 
   useEffect(() => {
     if (!smtr || !Number.isFinite(smtr.rmsDbfs)) return;
@@ -36,16 +67,19 @@ export default function SMeter({
   }, [smtr]);
 
   useEffect(() => {
-    if (peakRef.current === null) return;
     const timer = setInterval(() => {
       if (peakRef.current === null) return;
-      const next = stepPeakHoldDb(peakRef.current, smtr?.rmsDbfs);
-      if (next === null) return;
+      const next = stepPeakHoldWithProfile(
+        peakRef.current,
+        smtrRef.current?.rmsDbfs,
+        decayProfile.id,
+      );
+      if (next === null || next === peakRef.current) return;
       peakRef.current = next;
       setPeakHoldDb(next);
-    }, 150);
+    }, decayProfile.tickIntervalMs);
     return () => clearInterval(timer);
-  }, [smtr]);
+  }, [decayProfile.id, decayProfile.tickIntervalMs]);
 
   const rmsPct = smtr ? dbToPercent(smtr.rmsDbfs) : 0;
   const peakPct = peakHoldDb !== null ? dbToPercent(peakHoldDb) : 0;
@@ -100,6 +134,37 @@ export default function SMeter({
         <span>-53 +20</span>
         <span>-33 +40</span>
         <span>0 dBFS</span>
+      </div>
+
+      <div className="smeter-peak-controls">
+        <div className="smeter-decay-group" role="group" aria-label="Peak hold decay speed">
+          <span className="smeter-controls-label muted">Decay</span>
+          {SMETER_DECAY_PROFILE_LIST.map((profile) => {
+            const active = activeDecayMode === profile.id;
+            return (
+              <button
+                key={profile.id}
+                type="button"
+                className={`smeter-decay-btn${active ? " smeter-decay-btn-active" : ""}`}
+                aria-pressed={active}
+                title={profile.description}
+                onClick={() => handleDecayModeSelect(profile.id)}
+              >
+                {profile.label}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          className="btn btn-xs"
+          disabled={peakHoldDb === null}
+          onClick={handleResetPeak}
+          aria-label="Reset peak hold"
+          title="Reset peak hold marker to current signal level"
+        >
+          Reset
+        </button>
       </div>
 
       <dl className="metrics smeter-metrics">
