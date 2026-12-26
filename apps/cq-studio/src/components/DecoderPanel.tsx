@@ -1,5 +1,10 @@
 import { useMemo, useState } from "react";
 import type { DecoderEventRow, DecoderStatus } from "../bridge/types";
+import {
+  buildExportFilename,
+  formatDecoderEventsCsv,
+  formatDecoderEventsJsonl,
+} from "../lib/exportFormat";
 
 export interface DecoderPanelProps {
   decoders: DecoderStatus[];
@@ -50,6 +55,27 @@ export default function DecoderPanel({
     return events.filter((ev) => ev.decoderId === filter);
   }, [events, filter]);
 
+  const triggerDownload = (content: string, mimeType: string, ext: string) => {
+    if (!content) return;
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = buildExportFilename("cq-studio-events", ext);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportJsonl = () => {
+    triggerDownload(formatDecoderEventsJsonl(filteredEvents), "application/x-ndjson;charset=utf-8", "jsonl");
+  };
+
+  const handleExportCsv = () => {
+    triggerDownload(formatDecoderEventsCsv(filteredEvents), "text/csv;charset=utf-8", "csv");
+  };
+
   return (
     <section className="panel panel-decoders">
       <div className="panel-header">
@@ -58,6 +84,26 @@ export default function DecoderPanel({
           <span className="mono muted">
             {filteredEvents.length} events · {decoders.length} modules
           </span>
+          <button
+            type="button"
+            className="btn btn-xs"
+            onClick={handleExportJsonl}
+            disabled={filteredEvents.length === 0}
+            aria-label="Export decoder events as JSONL"
+            title="Download visible decoder events as JSONL"
+          >
+            JSONL
+          </button>
+          <button
+            type="button"
+            className="btn btn-xs"
+            onClick={handleExportCsv}
+            disabled={filteredEvents.length === 0}
+            aria-label="Export decoder events as CSV"
+            title="Download visible decoder events as CSV"
+          >
+            CSV
+          </button>
           <button
             type="button"
             className="btn btn-xs"

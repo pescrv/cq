@@ -93,3 +93,71 @@ export function resolveDefaultWsUrl(loc?: LocationLike | null): string {
 
   return LOCAL_DEFAULT_WS_URL;
 }
+
+export type WsEndpointPresetId = "local" | "origin" | "custom";
+
+export interface WsEndpointPreset {
+  id: WsEndpointPresetId;
+  label: string;
+  url: string | null;
+}
+
+/**
+ * Derive the same-origin `/ws` WebSocket URL for any `http:` / `https:` page,
+ * or return `null` when running in non-HTTP contexts (e.g. `file://`, `tauri:`).
+ */
+export function resolveOriginWsUrl(loc?: LocationLike | null): string | null {
+  const effectiveLoc =
+    loc !== undefined ? loc : typeof window !== "undefined" ? window.location : null;
+  if (!effectiveLoc) return null;
+  const proto = effectiveLoc.protocol.toLowerCase();
+  if ((proto !== "https:" && proto !== "http:") || !effectiveLoc.host) {
+    return null;
+  }
+  const wsProto = proto === "https:" ? "wss:" : "ws:";
+  const basePath = normalizeBasePath(effectiveLoc.pathname || "/");
+  return `${wsProto}//${effectiveLoc.host}${basePath}/ws`;
+}
+
+/**
+ * Return quick WebSocket endpoint presets for the CQ Studio connection bar.
+ */
+export function getWsEndpointPresets(loc?: LocationLike | null): WsEndpointPreset[] {
+  const presets: WsEndpointPreset[] = [
+    {
+      id: "local",
+      label: "Local Sidecar (127.0.0.1:5259)",
+      url: LOCAL_DEFAULT_WS_URL,
+    },
+  ];
+  const originUrl = resolveOriginWsUrl(loc);
+  if (originUrl && originUrl !== LOCAL_DEFAULT_WS_URL) {
+    presets.push({
+      id: "origin",
+      label: "Current Origin /ws",
+      url: originUrl,
+    });
+  }
+  presets.push({
+    id: "custom",
+    label: "Custom ws://...",
+    url: null,
+  });
+  return presets;
+}
+
+/**
+ * Identify which endpoint preset matches the given URL, falling back to `"custom"`.
+ */
+export function matchWsEndpointPreset(
+  url: string,
+  presets: readonly WsEndpointPreset[],
+): WsEndpointPresetId {
+  const normalized = validateWsUrl(url) ?? url.trim();
+  for (const preset of presets) {
+    if (preset.url !== null && normalized === preset.url) {
+      return preset.id;
+    }
+  }
+  return "custom";
+}
