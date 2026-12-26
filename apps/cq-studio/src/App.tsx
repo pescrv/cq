@@ -20,6 +20,13 @@ import SpectrumWaterfall from "./components/SpectrumWaterfall";
 import VfoControls from "./components/VfoControls";
 import { useAudioPlayer } from "./hooks/useAudioPlayer";
 import type { BookmarkEntry } from "./lib/bookmarks";
+import {
+  classifyLatencyHealth,
+  formatAudioStatus,
+  formatConnectionBadgeLabel,
+  formatUptime,
+  parseRetryDelayMs,
+} from "./lib/connectionHealth";
 import { formatByteRate } from "./lib/exportFormat";
 import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
 import {
@@ -92,6 +99,10 @@ export default function App() {
   const [connState, setConnState] = useState<ConnectionState>("disconnected");
   const [connDetail, setConnDetail] = useState<string>("");
   const [pingRttMs, setPingRttMs] = useState<number | null>(null);
+  const [connectedAtMs, setConnectedAtMs] = useState<number | null>(null);
+  const [uptimeMs, setUptimeMs] = useState<number | null>(null);
+  const [retryDeadlineMs, setRetryDeadlineMs] = useState<number | null>(null);
+  const [retryRemainingMs, setRetryRemainingMs] = useState<number | null>(null);
   const [bytesPerSec, setBytesPerSec] = useState(0);
   const [engineState, setEngineState] = useState<BridgeRemoteState | null>(null);
   const [lastSfft, setLastSfft] = useState<SFFT | null>(null);
@@ -121,8 +132,14 @@ export default function App() {
     if (connState !== "connected") {
       bytesWindowRef.current = 0;
       setBytesPerSec(0);
+      setConnectedAtMs(null);
+      setUptimeMs(null);
       return;
     }
+
+    const startMs = Date.now();
+    setConnectedAtMs(startMs);
+    setUptimeMs(0);
 
     lastSampleMsRef.current = performance.now();
     const rateTimer = window.setInterval(() => {
@@ -132,6 +149,7 @@ export default function App() {
       bytesWindowRef.current = 0;
       lastSampleMsRef.current = now;
       setBytesPerSec(bytes / elapsedSec);
+      setUptimeMs(Math.max(0, Date.now() - startMs));
     }, 1000);
 
     const pingTimer = window.setInterval(() => {
@@ -147,6 +165,29 @@ export default function App() {
       window.clearInterval(pingTimer);
     };
   }, [connState, measurePing]);
+
+  useEffect(() => {
+    if (connState !== "reconnecting") {
+      setRetryDeadlineMs(null);
+      setRetryRemainingMs(null);
+      return;
+    }
+    const delayMs = parseRetryDelayMs(connDetail);
+    if (delayMs === null) {
+      setRetryDeadlineMs(null);
+      setRetryRemainingMs(null);
+      return;
+    }
+    const deadline = Date.now() + delayMs;
+    setRetryDeadlineMs(deadline);
+    setRetryRemainingMs(delayMs);
+
+    const timer = window.setInterval(() => {
+      setRetryRemainingMs(Math.max(0, deadline - Date.now()));
+    }, 200);
+
+    return () => window.clearInterval(timer);
+  }, [connState, connDetail]);
 
   const refreshState = useCallback(async (client: CqBridgeClient) => {
     try {
@@ -331,6 +372,19 @@ export default function App() {
   };
 
   const isConnected = connState === "connected";
+  const latencyTier = classifyLatencyHealth(pingRttMs);
+  const connBadgeLabel = formatConnectionBadgeLabel(
+    connState,
+    connDetail,
+    retryDeadlineMs !== null ? retryRemainingMs : null,
+  );
+  const audioStatus = formatAudioStatus({
+    enabled: audio.enabled,
+    muted: audio.muted,
+    sampleRateHz: audio.sampleRateHz,
+    queuedMs: audio.queuedMs,
+    underruns: audio.underruns,
+  });
   const activeVfo = engineState?.vfos.find((v) => v.name === engineState.selectedVfo);
   const centerFreq = engineState?.centerFreq;
   const activeMode = (engineState?.radio.mode?.toUpperCase() ?? "NFM") as DemodMode;
@@ -397,17 +451,30 @@ export default function App() {
           <span className="brand-title">Studio</span>
           <span className="badge badge-safety">RX-ONLY</span>
           {thinStream && <span className="badge badge-thin">THIN</span>}
-          <span className={`badge badge-${connState}`}>
-            {connState.toUpperCase()}
-            {connDetail ? ` · ${connDetail}` : ""}
+          <span
+            className={`badge badge-${connState}`}
+            aria-live="polite"
+            title={
+              connectedAtMs !== null
+                ? `Connected for ${formatUptime(uptimeMs)}`
+                : connDetail || undefined
+            }
+          >
+            {connBadgeLabel}
           </span>
           {isConnected && (
             <>
               <span
-                className="badge badge-metric"
-                title="bridge.ping round-trip latency"
+                className={`badge badge-metric badge-health-${latencyTier}`}
+                title={`bridge.ping round-trip latency (${latencyTier})`}
               >
                 RTT {pingRttMs !== null ? `${pingRttMs} ms` : "—"}
+              </span>
+              <span
+                className="badge badge-metric"
+                title="WebSocket connection uptime"
+              >
+                UP {formatUptime(uptimeMs)}
               </span>
               <span
                 className="badge badge-metric"
@@ -417,6 +484,14 @@ export default function App() {
                 {formatByteRate(bytesPerSec)}
               </span>
             </>
+          )}
+          {(audio.enabled || audio.sampleRateHz !== null) && (
+            <span
+              className={`badge badge-audio-${audioStatus.tier}`}
+              title={audioStatus.detail}
+            >
+              {audioStatus.label}
+            </span>
           )}
         </div>
 
@@ -561,7 +636,9 @@ export default function App() {
             </span>
             <span>
               Audio:{" "}
-              {audio.sampleRateHz ? `${audio.sampleRateHz} Hz · #${audio.lastSeq ?? 0}` : "idle"}
+              {audio.sampleRateHz
+                ? `${audio.sampleRateHz} Hz · #${audio.lastSeq ?? 0}${audio.queuedMs !== null ? ` · ${audio.queuedMs} ms` : ""}${audio.underruns > 0 ? ` · ${audio.underruns}x underrun` : ""}`
+                : "idle"}
             </span>
           </div>
         </section>
