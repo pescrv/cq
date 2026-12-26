@@ -7,6 +7,7 @@
  * Zero fake/simulated RF data is ever generated client-side.
  */
 
+import { LOCAL_DEFAULT_WS_URL, validateWsUrl } from "../lib/wsUrl";
 import type {
   BinaryFrameMagic,
   BridgeBinaryFrame,
@@ -281,7 +282,7 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
 }
 
-const DEFAULT_WS_URL = "ws://127.0.0.1:5259";
+const DEFAULT_WS_URL = LOCAL_DEFAULT_WS_URL;
 const SYNC_MAGIC = new Uint8Array([0x53, 0x59, 0x4e, 0x43]); // ASCII "SYNC"
 
 export class CqBridgeClient {
@@ -325,12 +326,28 @@ export class CqBridgeClient {
       return;
     }
 
+    const validUrl = validateWsUrl(this.url);
+    if (!validUrl) {
+      const err = new Error(`Invalid WebSocket URL: ${this.url}`);
+      this.callbacks.onConnectionState?.("error", "invalid URL");
+      this.callbacks.onError?.(err);
+      return;
+    }
+
     this.callbacks.onConnectionState?.(
       this.reconnectAttempt > 0 ? "reconnecting" : "connecting",
-      this.url,
+      validUrl,
     );
 
-    const ws = new WebSocket(this.url);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(validUrl);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      this.callbacks.onConnectionState?.("error", error.message);
+      this.callbacks.onError?.(error);
+      return;
+    }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
 
@@ -390,7 +407,11 @@ export class CqBridgeClient {
       ws.onmessage = null;
       ws.onerror = null;
       ws.onclose = null;
-      ws.close();
+      try {
+        ws.close();
+      } catch {
+        // Ignore close errors on already-closed sockets
+      }
     }
     this.callbacks.onConnectionState?.("disconnected");
   }
@@ -400,7 +421,11 @@ export class CqBridgeClient {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return;
     }
-    this.ws.send(SYNC_MAGIC);
+    try {
+      this.ws.send(SYNC_MAGIC);
+    } catch (err) {
+      this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   /** Send a typed JSON-RPC request over the active WebSocket. */

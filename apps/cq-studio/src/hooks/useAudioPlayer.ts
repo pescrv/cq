@@ -80,10 +80,10 @@ export function useAudioPlayer(): UseAudioPlayerResult {
       if (nextEnabled) {
         const ctx = ensureContext();
         if (ctx && ctx.state === "suspended") {
-          void ctx.resume();
+          void ctx.resume().catch(() => {});
         }
       } else if (ctxRef.current && ctxRef.current.state === "running") {
-        void ctxRef.current.suspend();
+        void ctxRef.current.suspend().catch(() => {});
       }
     },
     [ensureContext],
@@ -103,7 +103,7 @@ export function useAudioPlayer(): UseAudioPlayerResult {
       const gain = gainRef.current;
       if (!ctx || !gain) return;
       if (ctx.state === "suspended") {
-        void ctx.resume();
+        void ctx.resume().catch(() => {});
       }
 
       const frames = computeAvailableAudioFrames(frame);
@@ -146,7 +146,7 @@ export function useAudioPlayer(): UseAudioPlayerResult {
   useEffect(() => {
     return () => {
       if (ctxRef.current) {
-        void ctxRef.current.close();
+        void ctxRef.current.close().catch(() => {});
         ctxRef.current = null;
         gainRef.current = null;
       }

@@ -18,8 +18,8 @@ import SMeter from "./components/SMeter";
 import SpectrumWaterfall from "./components/SpectrumWaterfall";
 import VfoControls from "./components/VfoControls";
 import { useAudioPlayer } from "./hooks/useAudioPlayer";
+import { resolveDefaultWsUrl, validateWsUrl } from "./lib/wsUrl";
 
-const DEFAULT_WS_URL = "ws://127.0.0.1:5259";
 const MAX_DECODER_EVENTS = 200;
 
 function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
@@ -74,7 +74,7 @@ export default function App() {
   const clientRef = useRef<CqBridgeClient | null>(null);
   const audio = useAudioPlayer();
 
-  const [wsUrl, setWsUrl] = useState(DEFAULT_WS_URL);
+  const [wsUrl, setWsUrl] = useState(() => resolveDefaultWsUrl());
   const [connState, setConnState] = useState<ConnectionState>("disconnected");
   const [connDetail, setConnDetail] = useState<string>("");
   const [engineState, setEngineState] = useState<BridgeRemoteState | null>(null);
@@ -105,6 +105,14 @@ export default function App() {
     clientRef.current?.disconnect();
     setLastError(null);
 
+    const validatedUrl = validateWsUrl(wsUrl);
+    if (!validatedUrl) {
+      setConnState("error");
+      setConnDetail("invalid URL");
+      setLastError(`Invalid WebSocket URL "${wsUrl}". Use ws:// or wss://.`);
+      return;
+    }
+
     const client = new CqBridgeClient(
       {
         onConnectionState: (state, detail) => {
@@ -124,6 +132,7 @@ export default function App() {
             })();
           }
           if (state === "disconnected") {
+            setEngineState(null);
             setLastSfft(null);
             setLastSmtr(null);
             audio.reset();
@@ -169,7 +178,7 @@ export default function App() {
           setLastError(err.message);
         },
       },
-      { url: wsUrl },
+      { url: validatedUrl },
     );
 
     clientRef.current = client;
@@ -297,7 +306,15 @@ export default function App() {
 
       {lastError && (
         <div className="error-strip" role="alert">
-          {lastError}
+          <span>{lastError}</span>
+          <button
+            type="button"
+            className="btn btn-xs"
+            onClick={() => setLastError(null)}
+            aria-label="Dismiss error"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 

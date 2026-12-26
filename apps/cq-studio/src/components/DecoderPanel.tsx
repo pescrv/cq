@@ -63,6 +63,7 @@ export default function DecoderPanel({
             className="btn btn-xs"
             onClick={onClearEvents}
             disabled={events.length === 0}
+            aria-label="Clear decoder events"
           >
             Clear
           </button>
@@ -75,6 +76,7 @@ export default function DecoderPanel({
             key={proto}
             type="button"
             className={`filter-pill${filter === proto ? " filter-pill-active" : ""}`}
+            aria-pressed={filter === proto}
             onClick={() => setFilter(proto)}
           >
             {proto.toUpperCase()}
@@ -86,11 +88,11 @@ export default function DecoderPanel({
         <table>
           <thead>
             <tr>
-              <th>Time (UTC)</th>
-              <th>Decoder</th>
-              <th>Frequency</th>
-              <th>Message / Callsign</th>
-              <th>SNR</th>
+              <th scope="col">Time (UTC)</th>
+              <th scope="col">Decoder</th>
+              <th scope="col">Frequency</th>
+              <th scope="col">Message / Callsign</th>
+              <th scope="col">SNR</th>
             </tr>
           </thead>
           <tbody>
@@ -131,6 +133,7 @@ export default function DecoderPanel({
               type="button"
               className={`pill decoder-toggle ${dec.enabled ? "pill-on" : "pill-off"}`}
               disabled={!connected}
+              aria-pressed={dec.enabled}
               onClick={() => onToggleDecoder(dec)}
               title={`${dec.module} (${dec.instance}) — click to ${dec.enabled ? "disable" : "enable"}`}
             >

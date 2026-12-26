@@ -323,6 +323,12 @@ export default function SpectrumWaterfall({
         <canvas
           ref={canvasRef}
           className={`spectrum-canvas${sfft && isConnected ? " spectrum-canvas-interactive" : ""}`}
+          role="img"
+          aria-label={
+            sfft
+              ? `Live RF spectrum and waterfall centered at ${formatAxisFreqMhz(sfft.centerFreqHz)}, ${sfft.binCount} bins. Click to tune.`
+              : "RF spectrum and waterfall canvas awaiting live SFFT frames"
+          }
           onMouseMove={handleMouseMove}
           onMouseLeave={() => setCursor(null)}
           onClick={handleClick}
