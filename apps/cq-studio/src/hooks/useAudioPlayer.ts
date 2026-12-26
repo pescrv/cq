@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SAUD } from "../bridge/types";
+import {
+  AUDIO_MIN_BUFFER_SEC,
+  clampVolume,
+  computeAudioStartTime,
+  computeAvailableAudioFrames,
+  fillPcm16Channel,
+} from "../lib/audio";
 
 export interface UseAudioPlayerResult {
   enabled: boolean;
@@ -14,9 +21,6 @@ export interface UseAudioPlayerResult {
   pushFrame: (frame: SAUD) => void;
   reset: () => void;
 }
-
-const MAX_LEAD_SEC = 0.25;
-const MIN_BUFFER_SEC = 0.04;
 
 /**
  * Zero-dependency Web Audio API sink for live interleaved PCM16 `SAUD` frames.
@@ -48,12 +52,12 @@ export function useAudioPlayer(): UseAudioPlayerResult {
     gain.connect(ctx.destination);
     ctxRef.current = ctx;
     gainRef.current = gain;
-    nextTimeRef.current = ctx.currentTime + MIN_BUFFER_SEC;
+    nextTimeRef.current = ctx.currentTime + AUDIO_MIN_BUFFER_SEC;
     return ctx;
   }, []);
 
   const setVolume = useCallback((vol: number) => {
-    const clamped = Math.min(1, Math.max(0, vol));
+    const clamped = clampVolume(vol);
     volumeRef.current = clamped;
     setVolumeState(clamped);
     if (gainRef.current && !mutedRef.current) {
@@ -98,28 +102,26 @@ export function useAudioPlayer(): UseAudioPlayerResult {
         void ctx.resume();
       }
 
+      const frames = computeAvailableAudioFrames(frame);
+      if (frames <= 0) return;
       const channels = Math.max(1, Math.min(2, frame.channels));
-      const frames = frame.frames;
-      if (frames <= 0 || frame.sampleRateHz <= 0) return;
 
       const buffer = ctx.createBuffer(channels, frames, frame.sampleRateHz);
       for (let ch = 0; ch < channels; ch += 1) {
-        const out = buffer.getChannelData(ch);
-        for (let i = 0; i < frames; i += 1) {
-          out[i] = frame.pcm[i * frame.channels + ch] / 32768;
-        }
+        fillPcm16Channel(frame.pcm, frame.channels, ch, frames, buffer.getChannelData(ch));
       }
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
       source.connect(gain);
 
-      const now = ctx.currentTime;
-      if (nextTimeRef.current < now || nextTimeRef.current > now + MAX_LEAD_SEC) {
-        nextTimeRef.current = now + MIN_BUFFER_SEC;
-      }
-      source.start(nextTimeRef.current);
-      nextTimeRef.current += buffer.duration;
+      const { startTimeSec, nextTimeSec } = computeAudioStartTime(
+        ctx.currentTime,
+        nextTimeRef.current,
+        buffer.duration,
+      );
+      source.start(startTimeSec);
+      nextTimeRef.current = nextTimeSec;
 
       framesPlayedRef.current += 1;
       if (framesPlayedRef.current % 10 === 0 || framesPlayedRef.current === 1) {
@@ -131,7 +133,7 @@ export function useAudioPlayer(): UseAudioPlayerResult {
 
   const reset = useCallback(() => {
     framesPlayedRef.current = 0;
-    nextTimeRef.current = ctxRef.current ? ctxRef.current.currentTime + MIN_BUFFER_SEC : 0;
+    nextTimeRef.current = ctxRef.current ? ctxRef.current.currentTime + AUDIO_MIN_BUFFER_SEC : 0;
     setSampleRateHz(null);
     setLastSeq(null);
     setFramesPlayed(0);

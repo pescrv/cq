@@ -1,28 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import type { SMTR } from "../bridge/types";
+import {
+  S_METER_MAX_DBFS,
+  S_METER_MIN_DBFS,
+  dbToPercent,
+  dbToSUnit,
+  formatDbfs,
+  stepPeakHoldDb,
+} from "../lib/signal";
 
 export interface SMeterProps {
   smtr: SMTR | null;
   squelchEnabled?: boolean;
   squelchLevelDb?: number;
-}
-
-const MIN_DBFS = -120;
-const MAX_DBFS = 0;
-
-function dbToPercent(db: number): number {
-  if (!Number.isFinite(db)) return 0;
-  return Math.min(100, Math.max(0, ((db - MIN_DBFS) / (MAX_DBFS - MIN_DBFS)) * 100));
-}
-
-function dbToSUnit(db: number): string {
-  if (!Number.isFinite(db)) return "—";
-  if (db >= -73) {
-    const over = Math.round(db - -73);
-    return over > 0 ? `S9+${over}` : "S9";
-  }
-  const s = Math.max(1, Math.min(9, Math.round((db + 127) / 6)));
-  return `S${s}`;
 }
 
 /**
@@ -49,13 +39,10 @@ export default function SMeter({
     if (peakRef.current === null) return;
     const timer = setInterval(() => {
       if (peakRef.current === null) return;
-      const next = Math.max(MIN_DBFS, peakRef.current - 0.8);
-      if (smtr && next < smtr.rmsDbfs) {
-        peakRef.current = smtr.rmsDbfs;
-      } else {
-        peakRef.current = next;
-      }
-      setPeakHoldDb(peakRef.current);
+      const next = stepPeakHoldDb(peakRef.current, smtr?.rmsDbfs);
+      if (next === null) return;
+      peakRef.current = next;
+      setPeakHoldDb(next);
     }, 150);
     return () => clearInterval(timer);
   }, [smtr]);
@@ -63,8 +50,9 @@ export default function SMeter({
   const rmsPct = smtr ? dbToPercent(smtr.rmsDbfs) : 0;
   const peakPct = peakHoldDb !== null ? dbToPercent(peakHoldDb) : 0;
   const sqlPct = dbToPercent(squelchLevelDb);
-  const isOverSquelch = Boolean(smtr && smtr.rmsDbfs >= squelchLevelDb);
-  const isClipping = Boolean(smtr && smtr.clipRatio > 0.001);
+  const isOverSquelch = Boolean(smtr && Number.isFinite(smtr.rmsDbfs) && smtr.rmsDbfs >= squelchLevelDb);
+  const isClipping = Boolean(smtr && Number.isFinite(smtr.clipRatio) && smtr.clipRatio > 0.001);
+  const ariaValueNow = smtr && Number.isFinite(smtr.rmsDbfs) ? smtr.rmsDbfs : S_METER_MIN_DBFS;
 
   return (
     <div className="smeter" aria-label="RF Signal Meter">
@@ -73,7 +61,7 @@ export default function SMeter({
         <span className="mono smeter-value">
           {smtr ? (
             <>
-              <strong>{smtr.rmsDbfs.toFixed(1)} dBFS</strong>{" "}
+              <strong>{formatDbfs(smtr.rmsDbfs)}</strong>{" "}
               <span className="muted">({dbToSUnit(smtr.rmsDbfs)})</span>
             </>
           ) : (
@@ -82,18 +70,18 @@ export default function SMeter({
         </span>
       </div>
 
-      <div className="smeter-track" role="meter" aria-valuemin={MIN_DBFS} aria-valuemax={MAX_DBFS} aria-valuenow={smtr?.rmsDbfs ?? MIN_DBFS}>
+      <div className="smeter-track" role="meter" aria-valuemin={S_METER_MIN_DBFS} aria-valuemax={S_METER_MAX_DBFS} aria-valuenow={ariaValueNow}>
         <div
           className={`smeter-fill${isClipping ? " smeter-fill-clip" : isOverSquelch ? " smeter-fill-hot" : ""}`}
           style={{ width: `${rmsPct}%` }}
         />
         {peakHoldDb !== null && (
-          <div className="smeter-peak" style={{ left: `${peakPct}%` }} title={`Peak hold: ${peakHoldDb.toFixed(1)} dBFS`} />
+          <div className="smeter-peak" style={{ left: `${peakPct}%` }} title={`Peak hold: ${formatDbfs(peakHoldDb)}`} />
         )}
         <div
           className={`smeter-squelch${squelchEnabled ? " smeter-squelch-on" : ""}`}
           style={{ left: `${sqlPct}%` }}
-          title={`Squelch: ${squelchLevelDb.toFixed(1)} dBFS (${squelchEnabled ? "enabled" : "disabled"})`}
+          title={`Squelch: ${formatDbfs(squelchLevelDb)} (${squelchEnabled ? "enabled" : "disabled"})`}
         />
       </div>
 
@@ -123,7 +111,7 @@ export default function SMeter({
         </div>
         <div>
           <dt>Peak Hold</dt>
-          <dd className="mono">{peakHoldDb !== null ? `${peakHoldDb.toFixed(1)} dBFS` : "—"}</dd>
+          <dd className="mono">{peakHoldDb !== null ? formatDbfs(peakHoldDb) : "—"}</dd>
         </div>
       </dl>
     </div>

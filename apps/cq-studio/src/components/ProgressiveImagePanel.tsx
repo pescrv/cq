@@ -1,19 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SIMG } from "../bridge/types";
+import { SimgRowBuffer, type SimgBufferStats } from "../lib/simgBuffer";
 
 export interface ProgressiveImagePanelProps {
   tile: SIMG | null;
   connected: boolean;
-}
-
-interface ImageStats {
-  width: number;
-  height: number;
-  channels: number;
-  tiles: number;
-  seq: number;
-  timestampMs: number;
-  isFinal: boolean;
 }
 
 /**
@@ -23,96 +14,60 @@ interface ImageStats {
  */
 export default function ProgressiveImagePanel({ tile, connected }: ProgressiveImagePanelProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const lastSeqRef = useRef<number | null>(null);
-  const [stats, setStats] = useState<ImageStats | null>(null);
+  const bufferRef = useRef<SimgRowBuffer>(
+    new SimgRowBuffer({ allowOverwrite: true, resetOnFormatChange: true }),
+  );
+  const [stats, setStats] = useState<SimgBufferStats | null>(null);
 
   const clearCanvas = useCallback(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (canvas) {
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      canvas.width = 0;
+      canvas.height = 0;
     }
-    canvas.width = 0;
-    canvas.height = 0;
-    lastSeqRef.current = null;
+    bufferRef.current.reset();
     setStats(null);
   }, []);
 
   useEffect(() => {
     if (!connected) {
-      lastSeqRef.current = null;
+      bufferRef.current.resetSeenSeqs();
     }
   }, [connected]);
 
   useEffect(() => {
     if (!tile) return;
-    if (lastSeqRef.current === tile.seq) return;
-    lastSeqRef.current = tile.seq;
+    const buffer = bufferRef.current;
+    const result = buffer.push(tile);
+    if (!result.accepted) return;
 
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const targetW = Math.max(1, tile.width);
-    const neededH = Math.max(1, tile.rowIndex + tile.rowCount);
-
-    if (canvas.width !== targetW || canvas.height < neededH) {
-      let snapshot: HTMLCanvasElement | null = null;
-      if (canvas.width > 0 && canvas.height > 0) {
-        snapshot = document.createElement("canvas");
-        snapshot.width = canvas.width;
-        snapshot.height = canvas.height;
-        snapshot.getContext("2d")?.drawImage(canvas, 0, 0);
-      }
-      canvas.width = targetW;
-      canvas.height = Math.max(canvas.height, neededH);
-      if (snapshot) {
-        ctx.drawImage(snapshot, 0, 0);
-      }
+    const resized =
+      result.didReset || canvas.width !== result.width || canvas.height !== result.height;
+    if (resized) {
+      canvas.width = result.width;
+      canvas.height = result.height;
+      const fullImg = ctx.createImageData(result.width, result.height);
+      fullImg.data.set(buffer.rgba);
+      ctx.putImageData(fullImg, 0, 0);
+    } else {
+      const rowStride = result.width * 4;
+      const start = result.rowIndex * rowStride;
+      const end = (result.rowIndex + result.rowCount) * rowStride;
+      const sliceImg = ctx.createImageData(result.width, result.rowCount);
+      sliceImg.data.set(buffer.rgba.subarray(start, end));
+      ctx.putImageData(sliceImg, 0, result.rowIndex);
     }
 
-    const imgData = ctx.createImageData(tile.width, tile.rowCount);
-    const dst = imgData.data;
-    const src = tile.pixels;
-    const ch = tile.channels;
-    const pixelCount = tile.width * tile.rowCount;
-
-    for (let i = 0; i < pixelCount; i += 1) {
-      const d = i * 4;
-      if (ch === 1) {
-        const g = src[i] ?? 0;
-        dst[d] = g;
-        dst[d + 1] = g;
-        dst[d + 2] = g;
-        dst[d + 3] = 255;
-      } else if (ch === 3) {
-        const s = i * 3;
-        dst[d] = src[s] ?? 0;
-        dst[d + 1] = src[s + 1] ?? 0;
-        dst[d + 2] = src[s + 2] ?? 0;
-        dst[d + 3] = 255;
-      } else {
-        const s = i * ch;
-        dst[d] = src[s] ?? 0;
-        dst[d + 1] = src[s + 1] ?? 0;
-        dst[d + 2] = src[s + 2] ?? 0;
-        dst[d + 3] = ch >= 4 ? (src[s + 3] ?? 255) : 255;
-      }
-    }
-
-    ctx.putImageData(imgData, 0, tile.rowIndex);
-
-    setStats((prev) => ({
-      width: canvas.width,
-      height: canvas.height,
-      channels: tile.channels,
-      tiles: (prev?.tiles ?? 0) + 1,
-      seq: tile.seq,
-      timestampMs: tile.timestampMs,
-      isFinal: tile.isFinalTile,
-    }));
+    setStats(buffer.snapshot());
   }, [tile]);
 
   const handleExportPng = () => {
