@@ -2,9 +2,12 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Waves 12–25)
+## Current Verification Status (Waves 12–26)
 
-- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`234d3f2`): **`322` Rust workspace tests + `100` CQ Studio tests (`node:test`, 32 suites) = `422` passing, `0` failed** (`cq-decoders` 53 [31 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 59 [41 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 41, `cq-sentinel` 83 [48 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]).
+- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`6d39861`): **`326` Rust workspace tests + `115` CQ Studio tests (`node:test`, 36 suites) = `441` passing, `0` failed** (`cq-decoders` 53 [31 unit + 22 `rf_verification`], `cq-dsp` 44 [42 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 59 [41 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 41, `cq-sentinel` 83 [48 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]).
+- **Wave 26 Highlights**:
+  - **W26-1 (`6d39861`)**: `cq-dsp` numerical stability & `f64` accumulator hardening across 10 files (FFT/DNR pre-scaling, `BiquadLpf` low-`sr` stability, `HalfBandStage::fallback_f64`, `f32::MAX` & subnormal stress verified in `zero_alloc.rs`; `cq-dsp` 40 → 44).
+  - **W26-2 (`c5422f5`)**: Added bounded in-memory `SIMG` capture history & preview strip with max item/byte budgets to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 115 `node:test` tests, 36 suites).
 - **Wave 25 Highlights**:
   - **W25-1 (`234d3f2`)**: Hardened 11 `cq-decoders` modules against real-world RF edge cases (fixed `adsb` `cpr_nl`/`cpr_mod` clamps & 4,096-ICAO cap, `ais` `decode_six_bit_string` loop bound, `aprs` `f64` running sums & AX.25 address termination, `ft8_common` `igrid4 < MAX_GRID4` & 16 MS resampler cap, `acars`/`cw` overflow-safe averages; `cq-decoders` 48 → 53).
   - **W25-2 (`cbbc3b0`)**: Added `DecoderPanel` search, decoder filter chips, clear action, count badge, and narrow-viewport responsive polish to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 100 `node:test` tests, 32 suites).
