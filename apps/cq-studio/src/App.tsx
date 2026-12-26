@@ -30,6 +30,7 @@ import {
 } from "./lib/connectionHealth";
 import { formatByteRate } from "./lib/exportFormat";
 import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
+import { DEFAULT_TUNING_STEP_HZ, formatStepLabel } from "./lib/tuningSteps";
 import {
   buildDiagnosticsSnapshot,
   type SimgHistoryDiagnostics,
@@ -120,7 +121,7 @@ export default function App() {
   });
   const [frameCount, setFrameCount] = useState(0);
   const [thinStream, setThinStream] = useState(false);
-  const [stepHz, setStepHz] = useState(25_000);
+  const [stepHz, setStepHz] = useState(DEFAULT_TUNING_STEP_HZ);
   const [bookmarkFormOpen, setBookmarkFormOpen] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
 
@@ -737,7 +738,7 @@ export default function App() {
 
       <footer className="shortcut-bar mono muted" aria-label="Keyboard shortcuts">
         <span>
-          <kbd className="kbd">←</kbd> / <kbd className="kbd">→</kbd> Step ({stepHz >= 1000 ? `${stepHz / 1000} kHz` : `${stepHz} Hz`})
+          <kbd className="kbd">←</kbd> / <kbd className="kbd">→</kbd> Step ({formatStepLabel(stepHz)})
         </span>
         <span>
           <kbd className="kbd">Shift</kbd> + Arrows 10× Step
