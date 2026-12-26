@@ -12,6 +12,7 @@
 
 All multi-byte numeric fields are **little-endian** IEEE 754 floats or two's-complement integers.
 Every hex vector below was generated and round-trip verified in Python against the exact unit-test fixtures in `cq-protocol`.
+Cross-language parity tests live in [`crates/cq-sentinel/tests/bridge_vectors.rs`](../../crates/cq-sentinel/tests/bridge_vectors.rs) (Rust) and [`apps/cq-studio/tests/bridge-protocol.test.mjs`](../../apps/cq-studio/tests/bridge-protocol.test.mjs) (TypeScript via `npm test`, 15 tests, zero extra deps; enforces `decodeSimg` rejecting zero-pixel dimensions).
 
 ---
 
@@ -123,7 +124,7 @@ Every hex vector below was generated and round-trip verified in Python against t
 | `24` | 8 | `u64` | `timestamp_ms` | Unix epoch milliseconds |
 | `32` | `W*R*C` | `u8[W*R*C]` | `pixels` | Tightly packed row-major unsigned 8-bit pixels (exact length required) |
 
-> **Validation note:** Unlike `SFFT`/`SAUD`/`SCON` (which accept trailing bytes where `actual_payload >= declared`), `SIMG::decode` strictly requires `actual_payload == width * row_count * channels`.
+> **Validation note:** Unlike `SFFT`/`SAUD`/`SCON` (which accept trailing bytes where `actual_payload >= declared`), `SIMG::decode` strictly requires `actual_payload == width * row_count * channels`. Both Rust and TypeScript (`decodeSimg`) also reject zero-pixel dimensions (`width * row_count * channels == 0`).
 
 **Test vector** (matches `frames::tests::simg_round_trip`):
 - `width = 4`, `row_index = 12`, `row_count = 2`, `channels = 3`, `flags = 0x0001`, `seq = 55`, `timestamp_ms = 1735150000000`

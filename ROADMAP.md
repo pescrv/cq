@@ -4,10 +4,13 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Wave 12–13 Status (Current — `220` Workspace Tests Passing)
-- **Local CI (`B-06`)**: `220` workspace tests passing, `0` failed, without hardware (`dfff63e` / `8cd8ec0`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 31, `cq-protocol` 26, `cq-sentinel` 44 [23 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 14 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification).
-- **Wave 13 Build Lockfile & Operator Docs**:
+### Wave 12–14 Status (Current — `224` Workspace Tests + `15` Studio Tests Passing)
+- **Local CI (`B-06`)**: `224` workspace tests passing, `0` failed, without hardware (`b80a561` / `f69af4d`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 31, `cq-protocol` 26, `cq-sentinel` 48 [24 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification). CQ Studio Bridge WS verification: `15/15` `apps/cq-studio` `npm test` tests passing (zero new npm deps).
+- **Wave 14 Studio Bridge WS Verification**:
+  - **W14-1 (`8f66074` → `f69af4d`)**: Added `15/15` `apps/cq-studio` `npm test` Bridge WS binary frame parser & vector parity tests ([`apps/cq-studio/tests/bridge-protocol.test.mjs`](apps/cq-studio/tests/bridge-protocol.test.mjs), `node:test` + existing `esbuild`, zero new npm deps) and fixed the `decodeSimg` zero-pixel guard to match `cq-protocol`.
+- **Wave 13 Build Lockfile, Sentinel E2E & Operator Docs**:
   - **W13-1 (`699ef5d` → `8cd8ec0`)**: Committed `apps/cq-studio/package-lock.json` after clean `npx tsc --noEmit` and Vite build verification (`npm run build`). Native Tauri desktop bundling (`tauri:build`) and hardware-in-the-loop UI checks remain pending.
+  - **W13-2 (`0af035f` → `b80a561`)**: Added multi-client `serve` E2E, Thin-Stream `SIMG` parity, and live-client shutdown tests in `crates/cq-sentinel/` (`cq-sentinel` 44 → 48: 24 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`).
   - **W13-3 (`b51bb20` → `001e849`)**: Added the remote Raspberry Pi & Thin-Stream operator guide ([`docs/guides/remote-pi-thin-stream.md`](docs/guides/remote-pi-thin-stream.md)).
 - **Wave 12 CQ Studio Scaffold & Sentinel Shutdown**:
   - **W12-1 (`e56e23c` → `f414885`)**: Scaffolded [`apps/cq-studio/`](apps/cq-studio/README.md) Tauri v2 + React 19 + TypeScript thin desktop client for `cq-sentinel serve` (loopback-only, RX-only, zero simulated/placeholder RF data).
