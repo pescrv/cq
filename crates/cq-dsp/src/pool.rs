@@ -380,5 +380,12 @@ mod tests {
         assert_eq!(trunc.samples.len(), 8);
         assert_eq!(trunc.sequence, 1);
         rx.release(trunc);
+
+        // Zero-capacity blocks handle push_slice safely without panicking.
+        let (mut ztx, mut zrx) = iq_pool(1, 0);
+        assert!(ztx.push_slice(&oversized, 145_775_000, 2_048_000, 30));
+        let zblk = zrx.try_pop().expect("zero-cap block");
+        assert_eq!(zblk.samples.len(), 0);
+        zrx.release(zblk);
     }
 }

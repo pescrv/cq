@@ -9,6 +9,8 @@ use std::sync::Arc;
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
+use crate::clamp_f64_to_f32;
+
 /// Configuration parameters for [`WienerDnr`].
 #[derive(Debug, Clone, Copy)]
 pub struct WienerDnrConfig {
@@ -55,8 +57,8 @@ pub struct WienerDnr {
     out_read: usize,
     out_avail: usize,
     spectrum: Vec<Complex32>,
-    noise_psd: Vec<f32>,
-    prev_enh_psd: Vec<f32>,
+    noise_psd: Vec<f64>,
+    prev_enh_psd: Vec<f64>,
     gain: Vec<f32>,
     frames_seen: usize,
 }
@@ -124,8 +126,8 @@ impl WienerDnr {
             out_read: 0,
             out_avail: 0,
             spectrum: vec![Complex32::new(0.0, 0.0); n],
-            noise_psd: vec![1.0e-8_f32; bins],
-            prev_enh_psd: vec![0.0_f32; bins],
+            noise_psd: vec![1.0e-8_f64; bins],
+            prev_enh_psd: vec![0.0_f64; bins],
             gain: vec![1.0_f32; bins],
             frames_seen: 0,
         }
@@ -177,65 +179,111 @@ impl WienerDnr {
         n
     }
 
+    fn update_bin_gain(&mut self, k: usize, inst_psd: f64, is_init: bool) {
+        let alpha_dd = f64::from(self.cfg.alpha_dd.clamp(0.0, 0.99));
+        let over_sub = f64::from(self.cfg.over_subtraction.max(0.1));
+        let g_floor = f64::from(self.cfg.gain_floor.clamp(0.0, 1.0));
+        let g_smooth = f64::from(self.cfg.gain_smoothing.clamp(0.0, 0.95));
+
+        if !inst_psd.is_finite() {
+            self.gain[k] = 1.0;
+            self.prev_enh_psd[k] = self.noise_psd[k].max(1.0e-10);
+        } else if is_init {
+            if self.frames_seen == 0 {
+                self.noise_psd[k] = inst_psd.max(1.0e-10);
+            } else {
+                self.noise_psd[k] =
+                    (0.5 * self.noise_psd[k] + 0.5 * inst_psd.max(1.0e-10)).max(1.0e-10);
+            }
+            self.prev_enh_psd[k] = inst_psd;
+            self.gain[k] = 1.0;
+        } else {
+            // Unbiased activity-gated noise PSD tracker: updates gently on
+            // noise-like bins while refusing to follow strong tones/speech.
+            let noise = if self.noise_psd[k].is_finite() {
+                self.noise_psd[k].max(1.0e-10)
+            } else {
+                inst_psd.max(1.0e-10)
+            };
+            let next_noise = if inst_psd < noise {
+                0.94 * noise + 0.06 * inst_psd
+            } else if inst_psd < noise * 3.5 {
+                0.95 * noise + 0.05 * inst_psd
+            } else {
+                noise
+            };
+            self.noise_psd[k] = if next_noise.is_finite() {
+                next_noise.max(1.0e-10)
+            } else {
+                noise
+            };
+
+            let n_psd = self.noise_psd[k].max(1.0e-10);
+            let prev_enh = if self.prev_enh_psd[k].is_finite() && self.prev_enh_psd[k] >= 0.0 {
+                self.prev_enh_psd[k]
+            } else {
+                0.0
+            };
+            let gamma = inst_psd / n_psd;
+            let post_snr = (gamma - 1.0).max(0.0);
+            let xi = alpha_dd * (prev_enh / n_psd) + (1.0 - alpha_dd) * post_snr;
+            let target_gain = if xi.is_finite() {
+                (xi / (xi + over_sub)).clamp(g_floor, 1.0)
+            } else {
+                1.0
+            };
+            let g = g_smooth * f64::from(self.gain[k]) + (1.0 - g_smooth) * target_gain;
+            self.gain[k] = if g.is_finite() {
+                g.clamp(g_floor, 1.0) as f32
+            } else {
+                1.0
+            };
+            let gk = f64::from(self.gain[k]);
+            let enh = gk * gk * inst_psd;
+            self.prev_enh_psd[k] = if enh.is_finite() { enh } else { n_psd };
+        }
+    }
+
     fn process_frame(&mut self) {
         let n = self.cfg.fft_size;
         let hop = self.hop;
         let bins = hop + 1;
 
+        let mut max_abs = 0.0_f32;
         for i in 0..n {
-            self.spectrum[i] = Complex32::new(self.in_buf[i] * self.window[i], 0.0);
+            let v = self.in_buf[i] * self.window[i];
+            let a = v.abs();
+            if a.is_finite() && a > max_abs {
+                max_abs = a;
+            }
+            self.spectrum[i] = Complex32::new(if v.is_finite() { v } else { 0.0 }, 0.0);
         }
+
+        // Pre-scale extreme finite frames to prevent FFT overflow (inf - inf = NaN)
+        // and subnormal collapse while tracking true PSD in f64.
+        let (frame_scale, psd_scale) = if max_abs > 1.0e15 || (max_abs > 0.0 && max_abs < 1.0e-18) {
+            let s = f64::from(max_abs);
+            let inv = 1.0 / s;
+            for c in &mut self.spectrum {
+                c.re = (f64::from(c.re) * inv) as f32;
+            }
+            (s, s * s)
+        } else {
+            (1.0, 1.0)
+        };
+
         self.fft_fwd
             .process_with_scratch(&mut self.spectrum, &mut self.scratch);
 
         let is_init = self.frames_seen < self.cfg.init_noise_frames;
-        let alpha_dd = self.cfg.alpha_dd.clamp(0.0, 0.99);
-        let over_sub = self.cfg.over_subtraction.max(0.1);
-        let g_floor = self.cfg.gain_floor.clamp(0.0, 1.0);
-        let g_smooth = self.cfg.gain_smoothing.clamp(0.0, 0.95);
+        let inv_n = f64::from(self.inv_fft_size);
 
         for k in 0..bins {
-            let inst_psd = self.spectrum[k].norm_sqr() * self.inv_fft_size;
-
-            if !inst_psd.is_finite() {
-                self.gain[k] = 1.0;
-                self.prev_enh_psd[k] = self.noise_psd[k].max(1.0e-10);
-            } else if is_init {
-                if self.frames_seen == 0 {
-                    self.noise_psd[k] = inst_psd.max(1.0e-10);
-                } else {
-                    self.noise_psd[k] = 0.5 * self.noise_psd[k] + 0.5 * inst_psd.max(1.0e-10);
-                }
-                self.prev_enh_psd[k] = inst_psd;
-                self.gain[k] = 1.0;
-            } else {
-                // Unbiased activity-gated noise PSD tracker: updates gently on
-                // noise-like bins while refusing to follow strong tones/speech.
-                let noise = self.noise_psd[k].max(1.0e-10);
-                if inst_psd < noise {
-                    self.noise_psd[k] = (0.94 * noise + 0.06 * inst_psd).max(1.0e-10);
-                } else if inst_psd < noise * 3.5 {
-                    self.noise_psd[k] = (0.95 * noise + 0.05 * inst_psd).max(1.0e-10);
-                }
-
-                let n_psd = self.noise_psd[k].max(1.0e-10);
-                let gamma = inst_psd / n_psd;
-                let post_snr = (gamma - 1.0).max(0.0);
-                let xi = alpha_dd * (self.prev_enh_psd[k] / n_psd) + (1.0 - alpha_dd) * post_snr;
-                let target_gain = if xi.is_finite() {
-                    (xi / (xi + over_sub)).clamp(g_floor, 1.0)
-                } else {
-                    1.0
-                };
-                let g = g_smooth * self.gain[k] + (1.0 - g_smooth) * target_gain;
-                self.gain[k] = if g.is_finite() {
-                    g.clamp(g_floor, 1.0)
-                } else {
-                    1.0
-                };
-                let enh = self.gain[k] * self.gain[k] * inst_psd;
-                self.prev_enh_psd[k] = if enh.is_finite() { enh } else { n_psd };
-            }
+            let c = self.spectrum[k];
+            let re = f64::from(c.re);
+            let im = f64::from(c.im);
+            let inst_psd = (re * re + im * im) * inv_n * psd_scale;
+            self.update_bin_gain(k, inst_psd, is_init);
 
             self.spectrum[k] *= self.gain[k];
             if k > 0 && k < hop {
@@ -248,9 +296,10 @@ impl WienerDnr {
             .process_with_scratch(&mut self.spectrum, &mut self.scratch);
 
         for i in 0..n {
-            let val = self.spectrum[i].re * self.inv_fft_size * self.window[i];
+            let val =
+                f64::from(self.spectrum[i].re) * inv_n * frame_scale * f64::from(self.window[i]);
             if val.is_finite() {
-                self.out_accum[i] += val;
+                self.out_accum[i] = clamp_f64_to_f32(f64::from(self.out_accum[i]) + val);
             }
         }
         self.out_ready.copy_from_slice(&self.out_accum[..hop]);
@@ -383,5 +432,25 @@ mod tests {
         let mut mixed_out = vec![0.0_f32; 512];
         bad_cfg_dnr.process(&mixed, &mut mixed_out);
         assert!(mixed_out.iter().all(|x| x.is_finite()));
+
+        // f32::MAX burst during init must not poison noise_psd with infinity.
+        let mut max_dnr = WienerDnr::new(WienerDnrConfig {
+            fft_size: 128,
+            init_noise_frames: 2,
+            ..WienerDnrConfig::default()
+        });
+        let max_burst = vec![f32::MAX; 256];
+        let mut max_out = vec![0.0_f32; 256];
+        max_dnr.process(&max_burst, &mut max_out);
+        assert!(max_out.iter().all(|x| x.is_finite()));
+        assert!(max_dnr.noise_psd.iter().all(|p| p.is_finite()));
+        let subnormal = vec![f32::from_bits(1); 256];
+        max_dnr.process(&subnormal, &mut max_out);
+        assert!(max_out.iter().all(|x| x.is_finite()));
+        // Odd-length chunk processing matches expectations without NaN.
+        let odd_tone: Vec<f32> = (0..137).map(|i| 0.4 * (0.1 * i as f32).sin()).collect();
+        let mut odd_out = vec![0.0_f32; 137];
+        assert_eq!(max_dnr.process(&odd_tone, &mut odd_out), 137);
+        assert!(odd_out.iter().all(|x| x.is_finite()));
     }
 }

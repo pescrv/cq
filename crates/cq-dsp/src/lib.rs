@@ -75,17 +75,19 @@ pub fn peak_power_dbfs(samples: &[Complex32]) -> f32 {
     power_f64_to_dbfs(max_sq)
 }
 
+pub(crate) const F32_MAX_F64: f64 = f32::MAX as f64;
+
 #[inline]
-pub(crate) fn power_to_dbfs(power: f32) -> f32 {
-    if !power.is_finite() || power <= 1.0e-12 {
-        DBFS_FLOOR
+pub(crate) fn clamp_f64_to_f32(v: f64) -> f32 {
+    if v.is_finite() {
+        v.clamp(-F32_MAX_F64, F32_MAX_F64) as f32
     } else {
-        (10.0 * power.log10()).max(DBFS_FLOOR)
+        0.0
     }
 }
 
 #[inline]
-fn power_f64_to_dbfs(power: f64) -> f32 {
+pub(crate) fn power_f64_to_dbfs(power: f64) -> f32 {
     if !power.is_finite() || power <= 1.0e-12 {
         DBFS_FLOOR
     } else {
@@ -125,7 +127,9 @@ impl SimpleSquelch {
             return self.open;
         }
         if self.open {
-            if power_dbfs < self.threshold_dbfs - self.hysteresis_db {
+            if f64::from(power_dbfs)
+                < f64::from(self.threshold_dbfs) - f64::from(self.hysteresis_db)
+            {
                 self.open = false;
             }
         } else if power_dbfs >= self.threshold_dbfs {
@@ -155,7 +159,11 @@ impl Nco {
         let phase_inc =
             if sample_rate_hz.is_finite() && sample_rate_hz > 0.0 && shift_hz.is_finite() {
                 let cycles = (f64::from(shift_hz) / f64::from(sample_rate_hz)).rem_euclid(1.0);
-                (cycles * std::f64::consts::TAU) as f32
+                if cycles.is_finite() {
+                    (cycles * std::f64::consts::TAU) as f32
+                } else {
+                    0.0
+                }
             } else {
                 0.0
             };
@@ -169,7 +177,21 @@ impl Nco {
     pub fn mix_in_place(&mut self, samples: &mut [Complex32]) {
         for s in samples {
             let (sin_p, cos_p) = self.phase.sin_cos();
-            *s *= Complex32::new(cos_p, sin_p);
+            if !s.re.is_finite() || !s.im.is_finite() {
+                *s = Complex32::new(0.0, 0.0);
+            } else {
+                let re = s.re * cos_p - s.im * sin_p;
+                let im = s.re * sin_p + s.im * cos_p;
+                *s = if re.is_finite() && im.is_finite() {
+                    Complex32::new(re, im)
+                } else {
+                    let re64 =
+                        f64::from(s.re) * f64::from(cos_p) - f64::from(s.im) * f64::from(sin_p);
+                    let im64 =
+                        f64::from(s.re) * f64::from(sin_p) + f64::from(s.im) * f64::from(cos_p);
+                    Complex32::new(clamp_f64_to_f32(re64), clamp_f64_to_f32(im64))
+                };
+            }
             self.phase += self.phase_inc;
             if self.phase >= TAU {
                 self.phase -= TAU;
@@ -248,5 +270,35 @@ mod tests {
         let mut nco_extreme = Nco::new(f32::MAX, 1.0);
         nco_extreme.mix_in_place(&mut buf);
         assert!(buf.iter().all(|s| s.re.is_finite() && s.im.is_finite()));
+
+        // f32::MAX and subnormals in power estimators, squelch, and NCO.
+        let max_iq = [Complex32::new(f32::MAX, -f32::MAX); 8];
+        let mp = mean_power_dbfs(&max_iq);
+        let pp = peak_power_dbfs(&max_iq);
+        assert!(mp.is_finite() && mp > 700.0, "mean={mp}");
+        assert!(pp.is_finite() && pp > 700.0, "peak={pp}");
+
+        let subnormal_iq = [
+            Complex32::new(f32::from_bits(1), 0.0),
+            Complex32::new(f32::MIN_POSITIVE, -f32::MIN_POSITIVE),
+        ];
+        assert_eq!(mean_power_dbfs(&subnormal_iq), DBFS_FLOOR);
+        assert_eq!(peak_power_dbfs(&subnormal_iq), DBFS_FLOOR);
+
+        let mut sq_ext = SimpleSquelch::new(-f32::MAX, f32::MAX);
+        assert!(sq_ext.update(0.0));
+        assert!(sq_ext.update(-f32::MAX));
+
+        let mut nco_rot = Nco::new(125.0, 1000.0);
+        let mut max_buf = [Complex32::new(f32::MAX, f32::MAX); 8];
+        nco_rot.mix_in_place(&mut max_buf);
+        assert!(max_buf.iter().all(|s| s.re.is_finite() && s.im.is_finite()));
+
+        let mut nan_buf = [
+            Complex32::new(f32::NAN, 1.0),
+            Complex32::new(f32::INFINITY, 0.0),
+        ];
+        nco_rot.mix_in_place(&mut nan_buf);
+        assert!(nan_buf.iter().all(|s| s.re == 0.0 && s.im == 0.0));
     }
 }

@@ -5,6 +5,8 @@ use std::f64::consts::PI;
 use num_complex::Complex32;
 use pulp::{Arch, Simd, WithSimd};
 
+use crate::clamp_f64_to_f32;
+
 /// Maximum output samples processed per internal SIMD scratch chunk.
 const DEFAULT_CHUNK_OUT: usize = 512;
 
@@ -204,6 +206,18 @@ impl HalfBandStage {
         self.pending = None;
     }
 
+    #[inline]
+    fn fallback_f64(even: &[f32], odd: &[f32], taps: &[f32], idx: usize) -> f32 {
+        let k = taps.len();
+        let mut acc = 0.5_f64 * f64::from(even[idx]);
+        for (p, &tap) in taps.iter().enumerate() {
+            let l = odd[k - 1 - p + idx];
+            let r = odd[k + p + idx];
+            acc += f64::from(tap) * (f64::from(l) + f64::from(r));
+        }
+        clamp_f64_to_f32(acc)
+    }
+
     /// Decimate `input` by 2 into `output`, returning the number of output samples written.
     pub fn process(&mut self, input: &[Complex32], output: &mut [Complex32]) -> usize {
         let mut in_pos = 0_usize;
@@ -239,6 +253,16 @@ impl HalfBandStage {
                     break;
                 };
 
+                let s_even = if s_even.re.is_finite() && s_even.im.is_finite() {
+                    s_even
+                } else {
+                    Complex32::new(0.0, 0.0)
+                };
+                let s_odd = if s_odd.re.is_finite() && s_odd.im.is_finite() {
+                    s_odd
+                } else {
+                    Complex32::new(0.0, 0.0)
+                };
                 self.even_re[even_hist + n_out] = s_even.re;
                 self.even_im[even_hist + n_out] = s_even.im;
                 self.odd_re[odd_hist + n_out] = s_odd.re;
@@ -285,7 +309,17 @@ impl HalfBandStage {
             });
 
             for i in 0..n_out {
-                output[out_pos + i] = Complex32::new(self.out_re[i], self.out_im[i]);
+                let re = if self.out_re[i].is_finite() {
+                    self.out_re[i]
+                } else {
+                    Self::fallback_f64(&self.even_re, &self.odd_re, &self.taps, i)
+                };
+                let im = if self.out_im[i].is_finite() {
+                    self.out_im[i]
+                } else {
+                    Self::fallback_f64(&self.even_im, &self.odd_im, &self.taps, i)
+                };
+                output[out_pos + i] = Complex32::new(re, im);
             }
 
             // Slide history tails to the front of the delay lines.
@@ -325,7 +359,9 @@ impl HalfBandCascade {
     }
 
     pub fn decimation_factor(&self) -> usize {
-        1_usize << self.stages.len()
+        1_usize
+            .checked_shl(self.stages.len() as u32)
+            .unwrap_or(usize::MAX)
     }
 
     pub fn reset(&mut self) {
@@ -535,5 +571,39 @@ mod tests {
             let tol = (a.norm().max(1.0)) * 1.0e-5;
             assert!((a - b).norm() <= tol, "cascade mismatch: {a:?} vs {b:?}");
         }
+    }
+
+    #[test]
+    fn half_band_recovers_from_nan_inf_f32_max_and_subnormals() {
+        let mut stage = HalfBandStage::new(HalfBandOrder::Sharp31);
+        let mut mixed = vec![Complex32::new(0.5, -0.5); 128];
+        mixed[3] = Complex32::new(f32::NAN, 0.0);
+        mixed[4] = Complex32::new(f32::INFINITY, f32::NEG_INFINITY);
+        mixed[10] = Complex32::new(f32::MAX, -f32::MAX);
+        mixed[11] = Complex32::new(f32::MAX, f32::MAX);
+        mixed[12] = Complex32::new(-f32::MAX, f32::MAX);
+        mixed[20] = Complex32::new(f32::from_bits(1), -f32::MIN_POSITIVE);
+
+        let mut out = vec![Complex32::new(0.0, 0.0); 64];
+        let n = stage.process(&mixed, &mut out);
+        assert_eq!(n, 64);
+        assert!(out.iter().all(|s| s.re.is_finite() && s.im.is_finite()));
+
+        // After delay line flushes, normal steady DC converges back to (0.5, -0.5).
+        let clean = vec![Complex32::new(0.5, -0.5); 128];
+        let n2 = stage.process(&clean, &mut out);
+        assert_eq!(n2, 64);
+        assert!(out.iter().all(|s| s.re.is_finite() && s.im.is_finite()));
+        assert!((out[63].re - 0.5).abs() < 1.0e-4);
+        assert!((out[63].im + 0.5).abs() < 1.0e-4);
+
+        // Cascade with f32::MAX and odd-length chunks stays completely finite.
+        let mut cascade = HalfBandCascade::new(3, HalfBandOrder::Standard23, 64);
+        let max_in = vec![Complex32::new(f32::MAX, -f32::MAX); 67];
+        let mut casc_out = vec![Complex32::new(0.0, 0.0); 16];
+        let w = cascade.process(&max_in, &mut casc_out);
+        assert!(casc_out[..w]
+            .iter()
+            .all(|s| s.re.is_finite() && s.im.is_finite()));
     }
 }
