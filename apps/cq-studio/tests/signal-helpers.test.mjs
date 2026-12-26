@@ -255,6 +255,10 @@ describe("SIMG progressive row/channel reassembly buffer", () => {
       () => tileToRgba(makeSimg({ width: 2, rowIndex: 0, rowCount: 1, channels: 1 }), new Uint8Array(4)),
       RangeError,
     );
+    assert.throws(
+      () => tileToRgba(makeSimg({ width: 2, rowIndex: 0, rowCount: 1, channels: 3, pixels: new Uint8Array(5) })),
+      RangeError,
+    );
   });
 
   it("reassembles out-of-order rows without clobbering existing data or final flag", () => {
@@ -541,6 +545,11 @@ describe("Audio player helpers", () => {
     assert.deepEqual(computeAudioStartTime(Number.NaN, 1, 0.02), {
       startTimeSec: 0,
       nextTimeSec: 0,
+    });
+    // Negative / non-finite buffer and lead settings fall back to safe defaults.
+    assert.deepEqual(computeAudioStartTime(10, 9.9, 0.02, -1, Number.NaN), {
+      startTimeSec: 10 + AUDIO_MIN_BUFFER_SEC,
+      nextTimeSec: 10 + AUDIO_MIN_BUFFER_SEC + 0.02,
     });
   });
 });

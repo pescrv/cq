@@ -75,9 +75,15 @@ export function computeAudioStartTime(
     return { startTimeSec: 0, nextTimeSec: 0 };
   }
   const safeDuration = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
+  const safeMinBuffer =
+    Number.isFinite(minBufferSec) && minBufferSec >= 0 ? minBufferSec : AUDIO_MIN_BUFFER_SEC;
+  const safeMaxLead =
+    Number.isFinite(maxLeadSec) && maxLeadSec >= safeMinBuffer
+      ? maxLeadSec
+      : Math.max(AUDIO_MAX_LEAD_SEC, safeMinBuffer);
   const startTimeSec =
-    !Number.isFinite(nextTimeSec) || nextTimeSec < nowSec || nextTimeSec > nowSec + maxLeadSec
-      ? nowSec + minBufferSec
+    !Number.isFinite(nextTimeSec) || nextTimeSec < nowSec || nextTimeSec > nowSec + safeMaxLead
+      ? nowSec + safeMinBuffer
       : nextTimeSec;
   return {
     startTimeSec,

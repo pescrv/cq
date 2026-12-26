@@ -84,6 +84,12 @@ export function tileToRgba(
   }
 
   const pixelCount = width * rowCount;
+  const expectedInputBytes = pixelCount * channels;
+  if (!Number.isSafeInteger(expectedInputBytes) || pixels.byteLength < expectedInputBytes) {
+    throw new RangeError(
+      `SIMG pixel buffer too small: ${pixels.byteLength} < ${expectedInputBytes}`,
+    );
+  }
   const requiredLen = pixelCount * 4;
   if (out && out.length < requiredLen) {
     throw new RangeError(`Output RGBA buffer too small: ${out.length} < ${requiredLen}`);

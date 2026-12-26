@@ -91,6 +91,12 @@ export function decodeSfft(bytes: Uint8Array): SFFT {
   const sampleRateHz = view.getFloat64(16, true);
   const minDb = view.getFloat32(24, true);
   const maxDb = view.getFloat32(28, true);
+  if (!Number.isFinite(centerFreqHz) || !Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
+    throw new Error("SFFT frequency metadata must be finite with sampleRateHz > 0");
+  }
+  if (!Number.isFinite(minDb) || !Number.isFinite(maxDb)) {
+    throw new Error("SFFT dB range metadata must be finite");
+  }
   const bins = new Float32Array(binCount);
   for (let i = 0; i < binCount; i += 1) {
     bins[i] = view.getFloat32(32 + i * 4, true);
@@ -118,6 +124,9 @@ export function decodeSaud(bytes: Uint8Array): SAUD {
   const needed = 16 + sampleCount * 2;
   if (bytes.byteLength < needed) {
     throw new Error(`SAUD payload truncated: need ${needed} B, got ${bytes.byteLength} B`);
+  }
+  if (sampleRateHz === 0) {
+    throw new Error("SAUD sampleRateHz must be > 0");
   }
   const pcm = new Int16Array(sampleCount);
   for (let i = 0; i < sampleCount; i += 1) {
@@ -294,9 +303,19 @@ export class CqBridgeClient {
     this.callbacks = callbacks;
     this.url = options.url ?? DEFAULT_WS_URL;
     this.shouldReconnect = options.reconnect ?? true;
-    this.initialBackoffMs = options.initialBackoffMs ?? 250;
-    this.maxBackoffMs = options.maxBackoffMs ?? 8000;
-    this.rpcTimeoutMs = options.rpcTimeoutMs ?? 5000;
+    this.initialBackoffMs =
+      options.initialBackoffMs !== undefined && Number.isFinite(options.initialBackoffMs)
+        ? Math.max(0, options.initialBackoffMs)
+        : 250;
+    const rawMaxBackoff =
+      options.maxBackoffMs !== undefined && Number.isFinite(options.maxBackoffMs)
+        ? Math.max(0, options.maxBackoffMs)
+        : 8000;
+    this.maxBackoffMs = Math.max(this.initialBackoffMs, rawMaxBackoff);
+    this.rpcTimeoutMs =
+      options.rpcTimeoutMs !== undefined && Number.isFinite(options.rpcTimeoutMs) && options.rpcTimeoutMs > 0
+        ? options.rpcTimeoutMs
+        : 5000;
   }
 
   connect(): void {
@@ -316,12 +335,14 @@ export class CqBridgeClient {
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.reconnectAttempt = 0;
       this.callbacks.onConnectionState?.("connected", this.url);
     };
 
     ws.onmessage = (event: MessageEvent) => {
-      if (event.data instanceof ArrayBuffer) {
+      if (this.ws !== ws) return;
+      if (event.data instanceof ArrayBuffer || event.data instanceof Uint8Array) {
         try {
           const frame = decodeBridgeBinaryFrame(event.data);
           this.callbacks.onFrame?.(frame);
@@ -337,10 +358,12 @@ export class CqBridgeClient {
     };
 
     ws.onerror = () => {
+      if (this.ws !== ws) return;
       this.callbacks.onError?.(new Error(`WebSocket error on ${this.url}`));
     };
 
     ws.onclose = (event: CloseEvent) => {
+      if (this.ws !== ws) return;
       this.ws = null;
       this.rejectAllPending(new Error(`WebSocket closed (code ${event.code})`));
       if (this.manuallyClosed) {
@@ -357,11 +380,17 @@ export class CqBridgeClient {
 
   disconnect(): void {
     this.manuallyClosed = true;
+    this.reconnectAttempt = 0;
     this.clearReconnectTimer();
     this.rejectAllPending(new Error("Client disconnected"));
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      ws.close();
     }
     this.callbacks.onConnectionState?.("disconnected");
   }
@@ -397,7 +426,13 @@ export class CqBridgeClient {
         timer,
       });
 
-      this.ws?.send(JSON.stringify(payload));
+      try {
+        this.ws?.send(JSON.stringify(payload));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -491,7 +526,7 @@ export class CqBridgeClient {
       return;
     }
 
-    if (typeof parsed !== "object" || parsed === null) {
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       return;
     }
 
@@ -500,8 +535,12 @@ export class CqBridgeClient {
       return;
     }
 
+    if (!("id" in parsed) || !("ok" in parsed) || typeof (parsed as BridgeRpcResponse).ok !== "boolean") {
+      return;
+    }
+
     const response = parsed as BridgeRpcResponse;
-    if (response.id !== null && this.pending.has(response.id)) {
+    if (response.id !== null && typeof response.id === "number" && this.pending.has(response.id)) {
       const entry = this.pending.get(response.id);
       if (!entry) return;
       clearTimeout(entry.timer);
@@ -509,9 +548,9 @@ export class CqBridgeClient {
       if (response.ok) {
         entry.resolve(response.result);
       } else {
-        entry.reject(new Error(response.error ?? "Unknown bridge RPC error"));
+        entry.reject(new Error(typeof response.error === "string" ? response.error : "Unknown bridge RPC error"));
       }
-    } else if (!response.ok && response.error) {
+    } else if (!response.ok && typeof response.error === "string" && response.error.length > 0) {
       this.callbacks.onError?.(new Error(response.error));
     }
   }
