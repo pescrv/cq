@@ -176,25 +176,15 @@ fn mcp_initialize_tools_list_and_rx_only_safety_guard() {
     assert_eq!(status_json["realRfTxAllowed"], Value::Bool(false));
     assert_eq!(status_json["safetyMode"], "rx_only");
 
-    // 5. async satellite capture returns jobId -> poll -> cancel
+    // 5. a capture that would record nothing is an error, not a job
     let cap_resp = read_json();
     assert_eq!(cap_resp["id"], 5);
+    assert_eq!(cap_resp["result"]["isError"], Value::Bool(true));
     let cap_text = cap_resp["result"]["content"][0]["text"]
         .as_str()
         .expect("cap text");
-    let cap_json: Value = serde_json::from_str(cap_text).expect("cap json");
-    let job_id = cap_json["jobId"].as_str().expect("jobId").to_string();
-
-    writeln!(
-        stdin,
-        "{}",
-        json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "rf_job_cancel", "arguments": { "jobId": job_id } } })
-    )
-    .expect("write cancel");
-    stdin.flush().expect("flush cancel");
-    let cancel_resp = read_json();
-    assert_eq!(cancel_resp["id"], 6);
-    assert_eq!(cancel_resp["result"]["isError"], Value::Bool(false));
+    assert!(cap_text.contains("not implemented"), "{cap_text}");
+    assert!(!cap_text.contains("jobId"), "{cap_text}");
 
     drop(stdin);
     let status = child.wait().expect("wait mcp");
@@ -229,12 +219,13 @@ fn cli_subcommands_run_hardware_free() {
     assert_eq!(dec_json["decoders"].as_array().expect("decoders").len(), 13);
 
     let sat = Command::new(bin_path())
-        .args(["sat", "--hours", "12", "--json"])
+        .args(["sat", "--demo", "--hours", "12", "--json"])
         .output()
         .expect("sat");
     assert!(sat.status.success());
     let sat_json: Value = serde_json::from_slice(&sat.stdout).expect("sat json");
     assert_eq!(sat_json["satellite"], "NOAA 19");
+    assert_eq!(sat_json["demo"], true);
 
     let watch = Command::new(bin_path())
         .args(["watch", "--ticks", "2", "--json"])
@@ -585,9 +576,7 @@ fn synth_adsb_callsign_iq_2048k() -> Vec<(f32, f32)> {
         }
     };
 
-    let mut iq = Vec::with_capacity(out_samples);
-    for n in 0..out_samples {
-        let rel = n as f64 * sample_period_us - start_us;
+    let envelope = |rel: f64| -> f32 {
         let mut v = 0.0f32;
         if (-0.1..=8.1).contains(&rel) {
             v = v
@@ -605,9 +594,18 @@ fn synth_adsb_callsign_iq_2048k() -> Vec<(f32, f32)> {
                 v = v.max(trap(rel, p0, p0 + 0.5));
             }
         }
-        iq.push((0.75 * v, 0.0));
-    }
-    iq
+        v
+    };
+    // A receiver filters before it samples: average the pulses over each sample period.
+    (0..out_samples)
+        .map(|n| {
+            let sum: f32 = (0..16)
+                .map(|k| (n as f64 + f64::from(k) / 16.0) * sample_period_us - start_us)
+                .map(envelope)
+                .sum();
+            (0.75 * sum / 16.0, 0.0)
+        })
+        .collect()
 }
 
 #[test]
