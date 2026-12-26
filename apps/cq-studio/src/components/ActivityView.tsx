@@ -1,0 +1,264 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { DecoderStatus, SFFT } from "../bridge/types";
+import { moduleLabel } from "../lib/activity";
+import { CHANNEL_WIDTH_HZ, channelHasSignal } from "../lib/bandSignal";
+import { buildExportFilename, formatDecoderEventsCsv, formatDecoderEventsJsonl } from "../lib/exportFormat";
+import { distanceBearing, type Qth } from "../lib/qth";
+import { TRACK_AGE, formatAge, type Heard, type Track } from "../lib/tracks";
+import MiniSpectrum from "./MiniSpectrum";
+import TrackMap from "./TrackMap";
+
+const SIGNAL_HOLD_MS = 10_000;
+
+interface ActivityViewProps {
+  module: string;
+  decoder: DecoderStatus | undefined;
+  heard: Heard | undefined;
+  sfft: SFFT | null;
+  running: boolean;
+  qth: Qth | null;
+  nowMs: number;
+  backLabel: string;
+  busy: boolean;
+  onStop: () => void;
+  onClear: () => void;
+}
+
+interface Column {
+  head: string;
+  cell: (t: Track) => string;
+}
+
+const round = (v: number | undefined) => (v === undefined ? "—" : Math.round(v).toString());
+
+const COLUMNS: Record<string, { first: string; rest: Column[] }> = {
+  adsb: {
+    first: "Flight",
+    rest: [
+      { head: "Alt ft", cell: (t) => round(t.altitudeFt) },
+      { head: "kt", cell: (t) => round(t.speedKt) },
+      { head: "Hdg", cell: (t) => round(t.headingDeg) },
+    ],
+  },
+  ais: {
+    first: "Ship",
+    rest: [
+      { head: "Type", cell: (t) => t.info ?? "—" },
+      { head: "kn", cell: (t) => (t.speedKt === undefined ? "—" : t.speedKt.toFixed(1)) },
+      { head: "COG", cell: (t) => round(t.headingDeg) },
+    ],
+  },
+  aprs: { first: "Station", rest: [{ head: "Text", cell: (t) => t.info ?? "—" }] },
+};
+
+function download(content: string, type: string, ext: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = buildExportFilename("cq-studio-events", ext);
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function time(tsMs: number): string {
+  return Number.isFinite(tsMs) ? new Date(tsMs).toISOString().slice(11, 19) : "—";
+}
+
+/** One activity: what the radio hears, and whether there is anything to hear. */
+export default function ActivityView(props: ActivityViewProps) {
+  const { module, decoder, heard, sfft, running, qth, nowMs } = props;
+  const enabled = Boolean(decoder?.enabled);
+  const freqs = useMemo(() => {
+    const on = decoder?.frequencies?.length ? decoder.frequencies : [decoder?.defaultFrequency];
+    return on.filter((f): f is number => f !== undefined);
+  }, [decoder?.frequencies, decoder?.defaultFrequency]);
+  const width = CHANNEL_WIDTH_HZ[module] ?? 12_500;
+
+  const [lastSfftMs, setLastSfftMs] = useState(0);
+  const [lastSignalMs, setLastSignalMs] = useState(0);
+  useEffect(() => {
+    if (!sfft) return;
+    setLastSfftMs(Date.now());
+    if (channelHasSignal(sfft, freqs, width)) setLastSignalMs(Date.now());
+  }, [sfft, freqs, width]);
+
+  const lastMs = heard?.events[0]?.receivedMs;
+  const receiving = running && nowMs - lastSfftMs < 3000;
+  const signal =
+    nowMs - lastSignalMs < SIGNAL_HOLD_MS || (lastMs !== undefined && nowMs - lastMs < SIGNAL_HOLD_MS);
+  const count = decoder?.messageCount ?? 0;
+
+  const columns = COLUMNS[module];
+  const dropMs = TRACK_AGE[module]?.dropMs ?? Infinity;
+  const tracks = useMemo(
+    () =>
+      [...(heard?.tracks.values() ?? [])]
+        .filter((t) => nowMs - t.lastSeenMs <= dropMs)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [heard?.tracks, nowMs, dropMs],
+  );
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const tableRef = useRef<HTMLDivElement | null>(null);
+  // Scroll the table only, never the page.
+  useEffect(() => {
+    const box = tableRef.current;
+    const row = box?.querySelector<HTMLElement>("tr[aria-selected='true']");
+    if (!box || !row) return;
+    if (row.offsetTop < box.scrollTop || row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight) {
+      box.scrollTop = row.offsetTop - box.clientHeight / 2;
+    }
+  }, [selectedId]);
+
+  const events = heard?.events ?? [];
+  const showSnr = events.some((e) => e.snrDb !== undefined);
+
+  const exports = (
+    <div className="log-actions">
+      <button
+        type="button"
+        className="btn btn-xs"
+        disabled={events.length === 0}
+        onClick={() => download(formatDecoderEventsCsv(events), "text/csv", "csv")}
+      >
+        CSV
+      </button>
+      <button
+        type="button"
+        className="btn btn-xs"
+        disabled={events.length === 0}
+        onClick={() => download(formatDecoderEventsJsonl(events), "application/x-ndjson", "jsonl")}
+      >
+        JSONL
+      </button>
+      <button type="button" className="btn btn-xs" disabled={events.length === 0} onClick={props.onClear}>
+        Clear
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="activity" aria-label={moduleLabel(module)}>
+      <section className="panel">
+        <div className="status-line">
+          <span className="status-freq mono">
+            {freqs.length ? `${freqs.map((f) => (f / 1e6).toFixed(3)).join(" / ")} MHz` : "—"}
+          </span>
+          <span className={`listen${enabled && receiving ? " listen-on" : ""}`}>
+            {enabled && receiving ? "Listening" : "Not listening"}
+          </span>
+          <span className="mono">{count} msg</span>
+          <span className="mono muted">{lastMs === undefined ? "—" : `${formatAge(nowMs - lastMs)} ago`}</span>
+          <span className={receiving && signal ? "signal-yes" : "muted"}>
+            {receiving ? (signal ? "Signal" : "No signal") : "No spectrum"}
+          </span>
+          <button type="button" className="btn status-stop" disabled={props.busy} onClick={props.onStop}>
+            {props.backLabel}
+          </button>
+        </div>
+        <MiniSpectrum sfft={sfft} freqsHz={freqs} widthHz={width} />
+      </section>
+
+      {columns && (
+        <div className="track-layout">
+          <section className="panel panel-map">
+            <TrackMap
+              key={module}
+              tracks={tracks}
+              qth={qth}
+              selectedId={selectedId}
+              onSelect={setSelectedId}
+              nowMs={nowMs}
+              fadeMs={TRACK_AGE[module].fadeMs}
+              maxZoom={module === "ais" ? 12 : module === "aprs" ? 11 : 9}
+            />
+          </section>
+          <section className="panel panel-log">
+            <div className="panel-header">
+              <span>{tracks.length}</span>
+              {exports}
+            </div>
+            <div className="table-wrap" ref={tableRef}>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">{columns.first}</th>
+                    {columns.rest.map((c) => (
+                      <th scope="col" key={c.head}>
+                        {c.head}
+                      </th>
+                    ))}
+                    {qth && <th scope="col">km</th>}
+                    {qth && <th scope="col">Brg</th>}
+                    <th scope="col">Age</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tracks.map((t) => {
+                    const from =
+                      qth && t.lat !== undefined && t.lon !== undefined
+                        ? distanceBearing(qth, { lat: t.lat, lon: t.lon })
+                        : null;
+                    return (
+                      <tr
+                        key={t.id}
+                        aria-selected={t.id === selectedId}
+                        className={nowMs - t.lastSeenMs > TRACK_AGE[module].fadeMs ? "stale" : undefined}
+                        onClick={() => setSelectedId(t.id)}
+                      >
+                        <td className="mono">
+                          <button type="button" className="row-select">
+                            {t.name}
+                          </button>
+                        </td>
+                        {columns.rest.map((c) => (
+                          <td className="mono" key={c.head}>
+                            {c.cell(t)}
+                          </td>
+                        ))}
+                        {qth && <td className="mono">{from ? from.km.toFixed(from.km < 10 ? 1 : 0) : "—"}</td>}
+                        {qth && <td className="mono">{from ? `${Math.round(from.deg) % 360}°` : "—"}</td>}
+                        <td className="mono muted">{formatAge(nowMs - t.lastSeenMs)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {!columns && module !== "meteor-lrpt" && module !== "noaa-apt" && (
+        <section className="panel panel-log">
+          <div className="panel-header">
+            <span>{events.length}</span>
+            {exports}
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">UTC</th>
+                  <th scope="col">Message</th>
+                  {showSnr && <th scope="col">SNR</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {events.map((ev) => (
+                  <tr key={ev.id}>
+                    <td className="mono muted">{time(ev.timestampMs)}</td>
+                    <td className="mono message">{ev.message}</td>
+                    {showSnr && (
+                      <td className="mono">{ev.snrDb === undefined ? "—" : `${ev.snrDb.toFixed(1)} dB`}</td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

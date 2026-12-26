@@ -274,7 +274,7 @@ export interface BridgeRpcEvent<T = unknown> {
 /** Supported demodulation modes exposed by `VfoControls` and `rigctl`. */
 export type DemodMode = "NFM" | "WFM" | "AM" | "SAM" | "USB" | "LSB" | "CW";
 
-/** Normalized decoder / `SCON` event row rendered in `DecoderPanel`. */
+/** One decoded message as listed by an activity view. */
 export interface DecoderEventRow {
   id: string;
   timestampMs: number;
@@ -282,8 +282,10 @@ export interface DecoderEventRow {
   freqHz?: number;
   message: string;
   snrDb?: number;
-  source: "scon" | "event";
+  source: "event";
   simulated?: boolean;
+  /** Browser clock when it arrived, for ages: the server's clock may differ. */
+  receivedMs: number;
 }
 
 export type ConnectionState =

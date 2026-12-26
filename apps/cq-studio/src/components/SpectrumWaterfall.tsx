@@ -132,7 +132,8 @@ export default function SpectrumWaterfall({
     if (!el) return;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
-      if (!entry) return;
+      // Zero while the Radio tab is hidden: keep the size, and with it the waterfall.
+      if (!entry || entry.contentRect.width === 0) return;
       const w = Math.max(320, Math.floor(entry.contentRect.width));
       const h = Math.max(220, Math.floor(entry.contentRect.height));
       setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));

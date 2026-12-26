@@ -196,14 +196,14 @@ export default function ProgressiveImagePanel({
   return (
     <section className="panel panel-simg">
       <div className="panel-header">
-        <span>Progressive Imagery (SIMG)</span>
+        <span>Image</span>
         <div className="panel-header-actions">
           <span className="mono muted">
             {selectedCapture
               ? `HIST ${selectedCapture.width}×${selectedCapture.height} · ${selectedCapture.channels}ch · #${selectedCapture.seq}`
               : stats
                 ? `${stats.width}×${stats.height} · ${stats.channels}ch · #${stats.seq}${stats.isFinal ? " FINAL" : ""}`
-                : "Meteor-M2 LRPT"}
+                : ""}
           </span>
           {selectedCapture && (
             <button
@@ -266,12 +266,7 @@ export default function ProgressiveImagePanel({
           />
         )}
         {!stats && !selectedCapture && (
-          <div className="simg-empty muted">
-            <p>Awaiting live <code>SIMG</code> satellite tiles.</p>
-            <p className="mono">
-              Listening for <code>meteor-lrpt</code> strip lines…
-            </p>
-          </div>
+          <div className="simg-empty muted">No image</div>
         )}
       </div>
 
