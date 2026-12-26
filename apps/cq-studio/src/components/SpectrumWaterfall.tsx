@@ -25,6 +25,7 @@ import {
   type WaterfallPreferences,
   type WaterfallRangePresetId,
 } from "../lib/waterfallPresets";
+import { WaterfallFpsEstimator, formatFpsLabel } from "../lib/waterfallStats";
 
 export interface SpectrumWaterfallProps {
   sfft: SFFT | null;
@@ -53,14 +54,44 @@ export default function SpectrumWaterfall({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSfftRef = useRef<SFFT | null>(null);
+  const fpsEstimatorRef = useRef<WaterfallFpsEstimator>(new WaterfallFpsEstimator());
 
   const [size, setSize] = useState({ width: 960, height: 340 });
   const [cursor, setCursor] = useState<{ freqHz: number; db: number | null } | null>(null);
   const [prefs, setPrefs] = useState<WaterfallPreferences>(() => loadWaterfallPrefs());
+  const [isFrozen, setIsFrozen] = useState(false);
+  const [frozenSfft, setFrozenSfft] = useState<SFFT | null>(null);
+  const [fps, setFps] = useState<number | null>(null);
+  const [clearNonce, setClearNonce] = useState(0);
 
   const isConnected = connectionState === "connected";
+  const displaySfft = isFrozen && frozenSfft ? frozenSfft : sfft;
   const activePreset = getWaterfallRangePreset(prefs.rangePreset);
   const activeLut = getWaterfallLut(prefs.colormap);
+
+  const handleToggleFreeze = () => {
+    setIsFrozen((prev) => {
+      if (!prev) {
+        setFrozenSfft(sfft);
+        return true;
+      }
+      setFrozenSfft(null);
+      return false;
+    });
+  };
+
+  const handleClearWaterfall = () => {
+    if (wfCanvasRef.current) {
+      const wfCtx = wfCanvasRef.current.getContext("2d");
+      if (wfCtx) {
+        wfCtx.clearRect(0, 0, wfCanvasRef.current.width, wfCanvasRef.current.height);
+      }
+    }
+    lastSfftRef.current = null;
+    fpsEstimatorRef.current.reset();
+    setFps(null);
+    setClearNonce((n) => n + 1);
+  };
 
   const handleColormapChange = (colormap: WaterfallColormapId) => {
     setPrefs((prev) => {
@@ -93,16 +124,29 @@ export default function SpectrumWaterfall({
     return () => observer.disconnect();
   }, []);
 
-  // Clear waterfall buffer when disconnected
+  // Clear waterfall buffer and reset live FPS/freeze state when disconnected
   useEffect(() => {
-    if (!isConnected && wfCanvasRef.current) {
-      const wfCtx = wfCanvasRef.current.getContext("2d");
-      if (wfCtx) {
-        wfCtx.clearRect(0, 0, wfCanvasRef.current.width, wfCanvasRef.current.height);
+    if (!isConnected) {
+      if (wfCanvasRef.current) {
+        const wfCtx = wfCanvasRef.current.getContext("2d");
+        if (wfCtx) {
+          wfCtx.clearRect(0, 0, wfCanvasRef.current.width, wfCanvasRef.current.height);
+        }
       }
       lastSfftRef.current = null;
+      fpsEstimatorRef.current.reset();
+      setFps(null);
+      setIsFrozen(false);
+      setFrozenSfft(null);
     }
   }, [isConnected]);
+
+  // Track incoming SFFT frame rate using monotonic timestamps
+  useEffect(() => {
+    if (!isConnected || !sfft) return;
+    fpsEstimatorRef.current.recordFrame(performance.now());
+    setFps(fpsEstimatorRef.current.estimateFps());
+  }, [isConnected, sfft]);
 
   // Render live SFFT frame into offscreen rolling waterfall buffer + main HiDPI canvas
   useEffect(() => {
@@ -139,29 +183,29 @@ export default function SpectrumWaterfall({
     }
 
     if (
-      !sfft ||
-      !Number.isFinite(sfft.centerFreqHz) ||
-      !Number.isFinite(sfft.sampleRateHz) ||
-      sfft.sampleRateHz <= 0 ||
-      !Number.isFinite(sfft.minDb) ||
-      !Number.isFinite(sfft.maxDb)
+      !displaySfft ||
+      !Number.isFinite(displaySfft.centerFreqHz) ||
+      !Number.isFinite(displaySfft.sampleRateHz) ||
+      displaySfft.sampleRateHz <= 0 ||
+      !Number.isFinite(displaySfft.minDb) ||
+      !Number.isFinite(displaySfft.maxDb)
     ) {
       return;
     }
 
     const validatedRange =
       validateDbRange(activePreset.minDb, activePreset.maxDb) ??
-      validateDbRange(sfft.minDb, sfft.maxDb) ?? {
-        minDb: sfft.minDb,
-        maxDb: Math.max(sfft.minDb + 1, sfft.maxDb),
+      validateDbRange(displaySfft.minDb, displaySfft.maxDb) ?? {
+        minDb: displaySfft.minDb,
+        maxDb: Math.max(displaySfft.minDb + 1, displaySfft.maxDb),
       };
     const dbMin = validatedRange.minDb;
     const dbMax = validatedRange.maxDb;
     const dbSpan = dbMax - dbMin;
-    const startFreq = sfft.centerFreqHz - sfft.sampleRateHz / 2;
-    const endFreq = sfft.centerFreqHz + sfft.sampleRateHz / 2;
+    const startFreq = displaySfft.centerFreqHz - displaySfft.sampleRateHz / 2;
+    const endFreq = displaySfft.centerFreqHz + displaySfft.sampleRateHz / 2;
 
-    // Roll offscreen waterfall ImageData buffer when a new SFFT frame arrives
+    // Roll offscreen waterfall ImageData buffer when a new SFFT frame arrives (unless frozen)
     let wfCanvas = wfCanvasRef.current;
     if (!wfCanvas) {
       wfCanvas = document.createElement("canvas");
@@ -189,8 +233,8 @@ export default function SpectrumWaterfall({
     }
 
     const wfCtx = wfCanvas.getContext("2d");
-    if (wfCtx && lastSfftRef.current !== sfft) {
-      lastSfftRef.current = sfft;
+    if (wfCtx && !isFrozen && lastSfftRef.current !== displaySfft) {
+      lastSfftRef.current = displaySfft;
       // Scroll existing rows down by 1px
       if (wfIntH > 1) {
         wfCtx.drawImage(wfCanvas, 0, 0, wfIntW, wfIntH - 1, 0, 1, wfIntW, wfIntH - 1);
@@ -198,11 +242,11 @@ export default function SpectrumWaterfall({
 
       const row = wfCtx.createImageData(wfIntW, 1);
       const data = row.data;
-      const binCount = sfft.bins.length;
+      const binCount = displaySfft.bins.length;
       if (binCount > 0) {
         for (let x = 0; x < wfIntW; x += 1) {
           const binIdx = Math.min(binCount - 1, Math.floor((x / wfIntW) * binCount));
-          const val = sfft.bins[binIdx];
+          const val = displaySfft.bins[binIdx];
           const lutIdx = dbToLutIndex(val, dbMin, dbMax) * 3;
           const px = x * 4;
           data[px] = activeLut[lutIdx];
@@ -247,11 +291,11 @@ export default function SpectrumWaterfall({
     }
 
     // Active VFO passband overlay
-    const vfoFreq = sfft.centerFreqHz + vfoOffsetHz;
-    const vfoX = frequencyToX(vfoFreq, sfft.centerFreqHz, sfft.sampleRateHz, plotW);
+    const vfoFreq = displaySfft.centerFreqHz + vfoOffsetHz;
+    const vfoX = frequencyToX(vfoFreq, displaySfft.centerFreqHz, displaySfft.sampleRateHz, plotW);
     if (vfoX !== null) {
       if (vfoBandwidthHz > 0) {
-        const bwPx = Math.max(2, (vfoBandwidthHz / sfft.sampleRateHz) * plotW);
+        const bwPx = Math.max(2, (vfoBandwidthHz / displaySfft.sampleRateHz) * plotW);
         ctx.fillStyle = "rgba(94, 234, 212, 0.12)";
         ctx.fillRect(
           Math.max(SPECTRUM_LEFT_PAD, vfoX - bwPx / 2),
@@ -271,13 +315,13 @@ export default function SpectrumWaterfall({
     }
 
     // Spectrum fill + crisp stroke
-    const binCount = sfft.bins.length;
+    const binCount = displaySfft.bins.length;
     if (binCount > 0) {
       ctx.beginPath();
       ctx.moveTo(SPECTRUM_LEFT_PAD, SPECTRUM_TOP_PAD + specH);
       for (let i = 0; i < binCount; i += 1) {
         const x = SPECTRUM_LEFT_PAD + (i / Math.max(1, binCount - 1)) * plotW;
-        const norm = normalizeDb(sfft.bins[i], dbMin, dbMax);
+        const norm = normalizeDb(displaySfft.bins[i], dbMin, dbMax);
         const y = SPECTRUM_TOP_PAD + specH - norm * specH;
         ctx.lineTo(x, y);
       }
@@ -291,7 +335,7 @@ export default function SpectrumWaterfall({
       ctx.lineWidth = 1.4;
       for (let i = 0; i < binCount; i += 1) {
         const x = SPECTRUM_LEFT_PAD + (i / Math.max(1, binCount - 1)) * plotW;
-        const norm = normalizeDb(sfft.bins[i], dbMin, dbMax);
+        const norm = normalizeDb(displaySfft.bins[i], dbMin, dbMax);
         const y = SPECTRUM_TOP_PAD + specH - norm * specH;
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
@@ -317,15 +361,15 @@ export default function SpectrumWaterfall({
     ctx.fillText("dBFS", SPECTRUM_LEFT_PAD - 6, SPECTRUM_TOP_PAD + 2);
     ctx.fillText("WF", SPECTRUM_LEFT_PAD - 6, wfTop + 2);
     ctx.restore();
-  }, [sfft, size, vfoOffsetHz, vfoBandwidthHz, activePreset.minDb, activePreset.maxDb, activeLut]);
+  }, [displaySfft, size, vfoOffsetHz, vfoBandwidthHz, activePreset.minDb, activePreset.maxDb, activeLut, isFrozen, clearNonce]);
 
   const computeFreqFromEvent = (e: MouseEvent<HTMLCanvasElement>): { freqHz: number; db: number | null } | null => {
-    if (!sfft) return null;
+    if (!displaySfft) return null;
     const rect = e.currentTarget.getBoundingClientRect();
     const effectiveRange = validateDbRange(activePreset.minDb, activePreset.maxDb);
     const effectiveSfft = effectiveRange
-      ? { ...sfft, minDb: effectiveRange.minDb, maxDb: effectiveRange.maxDb }
-      : sfft;
+      ? { ...displaySfft, minDb: effectiveRange.minDb, maxDb: effectiveRange.maxDb }
+      : displaySfft;
     return canvasPointToFreqDb(
       e.clientX - rect.left,
       e.clientY - rect.top,
@@ -345,8 +389,8 @@ export default function SpectrumWaterfall({
     if (hit) onTune(hit.freqHz);
   };
 
-  const spectrumAriaLabel = sfft
-    ? `Live RF spectrum and waterfall centered at ${formatAxisFreqMhz(sfft.centerFreqHz)}, span ${(sfft.sampleRateHz / 1_000_000).toFixed(3)} MHz, ${sfft.binCount} FFT bins, ${frameCount} frames${vfoBandwidthHz > 0 ? `, VFO offset ${Math.round(vfoOffsetHz)} Hz with ${Math.round(vfoBandwidthHz)} Hz bandwidth` : ""}. Click to tune.`
+  const spectrumAriaLabel = displaySfft
+    ? `${isFrozen ? "Frozen" : "Live"} RF spectrum and waterfall centered at ${formatAxisFreqMhz(displaySfft.centerFreqHz)}, span ${(displaySfft.sampleRateHz / 1_000_000).toFixed(3)} MHz, ${displaySfft.binCount} FFT bins, ${frameCount} frames${vfoBandwidthHz > 0 ? `, VFO offset ${Math.round(vfoOffsetHz)} Hz with ${Math.round(vfoBandwidthHz)} Hz bandwidth` : ""}. Click to tune.`
     : isConnected
       ? "RF spectrum and waterfall connected, awaiting live SFFT frames"
       : "RF spectrum and waterfall offline, awaiting connection to cq-sentinel serve";
@@ -355,12 +399,44 @@ export default function SpectrumWaterfall({
     ? `${formatCursorFreqMhz(cursor.freqHz)}${cursor.db !== null ? ` · ${cursor.db.toFixed(1)} dBFS` : ""}`
     : "— MHz · — dBFS";
 
+  const fpsLabel = formatFpsLabel(fps);
+
   return (
     <section className="panel panel-spectrum">
       <div className="panel-header">
         <span>Spectrum / Waterfall</span>
         <div className="panel-header-actions">
           <div className="spectrum-controls">
+            <button
+              type="button"
+              className={`btn btn-xs${isFrozen ? " spectrum-btn-active" : ""}`}
+              aria-pressed={isFrozen}
+              disabled={!isConnected || !displaySfft}
+              onClick={handleToggleFreeze}
+              title={
+                isFrozen
+                  ? "Resume scrolling waterfall"
+                  : "Freeze waterfall to inspect a signal while keeping cursor readout live"
+              }
+            >
+              {isFrozen ? "Resume" : "Freeze"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-xs"
+              disabled={!isConnected}
+              onClick={handleClearWaterfall}
+              title="Clear waterfall history and reset FPS readout"
+            >
+              Clear
+            </button>
+            <span
+              className="badge badge-metric spectrum-fps-badge"
+              title="Rolling live SFFT frame rate"
+              aria-label={`Waterfall frame rate: ${fpsLabel}`}
+            >
+              {fpsLabel}
+            </span>
             <select
               className="select-mono spectrum-select"
               aria-label="Waterfall colormap"
@@ -397,8 +473,8 @@ export default function SpectrumWaterfall({
             </span>
             <span className="spectrum-meta-sep" aria-hidden="true">|</span>
             <span className="spectrum-stream-meta">
-              {sfft
-                ? `${sfft.binCount} bins · ${(sfft.sampleRateHz / 1_000_000).toFixed(3)} MSPS · frames: ${frameCount}`
+              {displaySfft
+                ? `${displaySfft.binCount} bins · ${(displaySfft.sampleRateHz / 1_000_000).toFixed(3)} MSPS · frames: ${frameCount}${isFrozen ? " · frozen" : ""}`
                 : isConnected
                   ? "connected · awaiting SFFT frames"
                   : "offline · no live SFFT stream"}
@@ -410,16 +486,16 @@ export default function SpectrumWaterfall({
       <div ref={containerRef} className="spectrum-stage">
         <canvas
           ref={canvasRef}
-          className={`spectrum-canvas${sfft && isConnected ? " spectrum-canvas-interactive" : ""}`}
+          className={`spectrum-canvas${displaySfft && isConnected ? " spectrum-canvas-interactive" : ""}`}
           role="img"
           aria-label={spectrumAriaLabel}
           onMouseMove={handleMouseMove}
           onMouseLeave={() => setCursor(null)}
           onClick={handleClick}
-          title={sfft ? "Click anywhere on the spectrum or waterfall to tune" : undefined}
+          title={displaySfft ? "Click anywhere on the spectrum or waterfall to tune" : undefined}
         />
 
-        {(!isConnected || !sfft) && (
+        {(!isConnected || !displaySfft) && (
           <div className="spectrum-empty">
             <p className="offline-title">
               {isConnected
