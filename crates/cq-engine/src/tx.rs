@@ -116,7 +116,10 @@ impl TxPipeline {
             return Err(TxPipelineError::NotTransmitting);
         }
         self.check_limits(now_ms)?;
-        self.last_heartbeat_ms = Some(now_ms);
+        self.last_heartbeat_ms = Some(
+            self.last_heartbeat_ms
+                .map_or(now_ms, |prev| prev.max(now_ms)),
+        );
         Ok(())
     }
 
@@ -126,7 +129,8 @@ impl TxPipeline {
         else {
             return Err(TxPipelineError::NotTransmitting);
         };
-        let elapsed_secs = (now_ms.saturating_sub(started_ms) / 1000) as u32;
+        let elapsed_secs =
+            u32::try_from(now_ms.saturating_sub(started_ms) / 1000).unwrap_or(u32::MAX);
         let idle_ms = now_ms.saturating_sub(last_hb_ms);
 
         if let Err(err) = self.interlock.check_runtime_limits(elapsed_secs, idle_ms) {
@@ -424,5 +428,58 @@ mod tests {
             tx.generate_cw_key_loopback(1_510, &mut cw, true, &mut out),
             Err(TxPipelineError::NotArmed)
         );
+    }
+
+    #[test]
+    fn tot_check_saturates_instead_of_wrapping_u32() {
+        let mut tx = TxPipeline::new(ItuRegion::ItuR1Es);
+        tx.arm(145_775_000).expect("arm");
+        tx.start_tx(0, None).expect("start");
+
+        // Exactly (u32::MAX + 1) seconds in ms would truncate to 0 under `as u32`,
+        // bypassing the Time-Out Timer.
+        let wrap_ms = (u64::from(u32::MAX) + 1) * 1_000;
+        assert!(matches!(
+            tx.check_limits(wrap_ms),
+            Err(TxPipelineError::Safety(HwError::TxTimeoutExceeded {
+                elapsed_secs: u32::MAX,
+                max_secs: 180,
+            }))
+        ));
+        assert_eq!(tx.state(), TxPipelineState::Aborted);
+
+        // u64::MAX must also saturate cleanly.
+        let mut tx2 = TxPipeline::new(ItuRegion::ItuR1Es);
+        tx2.arm(7_074_000).expect("arm");
+        tx2.start_tx(1_000, None).expect("start");
+        assert!(matches!(
+            tx2.check_limits(u64::MAX),
+            Err(TxPipelineError::Safety(HwError::TxTimeoutExceeded {
+                elapsed_secs: u32::MAX,
+                max_secs: 180,
+            }))
+        ));
+        assert_eq!(tx2.state(), TxPipelineState::Aborted);
+    }
+
+    #[test]
+    fn heartbeat_never_moves_backward_on_clock_regression() {
+        let mut tx = TxPipeline::new(ItuRegion::ItuR1Es);
+        tx.arm(145_775_000).expect("arm");
+        tx.start_tx(1_000, None).expect("start");
+
+        assert!(tx.heartbeat(1_200).is_ok());
+        // Stale/regressed timestamp must not push last_heartbeat_ms backward.
+        assert!(tx.heartbeat(900).is_ok());
+        // 499 ms after 1_200 ms is still within the 500 ms dead-man window.
+        assert!(tx.check_limits(1_699).is_ok());
+        // 501 ms after 1_200 ms expires on schedule.
+        assert!(matches!(
+            tx.check_limits(1_701),
+            Err(TxPipelineError::Safety(HwError::DeadmanExpired {
+                idle_ms: 501,
+                timeout_ms: 500,
+            }))
+        ));
     }
 }
