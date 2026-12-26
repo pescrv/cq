@@ -27,6 +27,8 @@ pub enum TxPipelineError {
     Safety(#[from] HwError),
     #[error("TX pipeline is not armed")]
     NotArmed,
+    #[error("TX pipeline is already transmitting")]
+    AlreadyTransmitting,
     #[error("TX pipeline is not transmitting")]
     NotTransmitting,
     #[error("arbiter error: {0}")]
@@ -74,8 +76,15 @@ impl TxPipeline {
     }
 
     /// Arm the pipeline for `freq_hz` only if it passes regional ITU allocation checks.
+    ///
+    /// Rejects re-arming while actively transmitting so timers and leases cannot leak.
     pub fn arm(&mut self, freq_hz: u64) -> Result<(), TxPipelineError> {
+        if matches!(self.state, TxPipelineState::Transmitting { .. }) {
+            return Err(TxPipelineError::AlreadyTransmitting);
+        }
         self.interlock.validate_tx_frequency(freq_hz)?;
+        self.tx_started_ms = None;
+        self.last_heartbeat_ms = None;
         self.abort_reason = None;
         self.state = TxPipelineState::Armed { freq_hz };
         Ok(())
@@ -94,6 +103,13 @@ impl TxPipeline {
         self.interlock.validate_tx_frequency(freq_hz)?;
 
         if let Some((arb, device_id, sample_rate_hz)) = arbiter {
+            if let Some(info) = arb.device_info(device_id) {
+                if !info.can_tx {
+                    return Err(TxPipelineError::Arbiter(ArbiterError::DeviceRxOnly(
+                        device_id.to_string(),
+                    )));
+                }
+            }
             let (lease, _) = arb.acquire_lease(
                 device_id,
                 "tx-pipeline",
@@ -479,6 +495,69 @@ mod tests {
             Err(TxPipelineError::Safety(HwError::DeadmanExpired {
                 idle_ms: 501,
                 timeout_ms: 500,
+            }))
+        ));
+    }
+
+    #[test]
+    fn arm_rejects_while_transmitting_and_start_tx_rejects_rx_only_device() {
+        let rx_only = DeviceInfo {
+            id: "rtlsdr:rx".to_string(),
+            label: "RTL-SDR RX Only".to_string(),
+            driver: "sim".to_string(),
+            min_freq_hz: 500_000,
+            max_freq_hz: 1_766_000_000,
+            max_sample_rate_hz: 2_400_000,
+            role: DeviceRole::Sentinel,
+            can_tx: false,
+        };
+        let mut arb = DeviceArbiter::new();
+        arb.register_device(rx_only);
+        arb.register_device(tx_device());
+
+        let mut tx = TxPipeline::new(ItuRegion::ItuR1Es);
+        tx.arm(145_775_000).expect("arm legal");
+
+        // Must refuse to acquire a TX lease on an RX-only device.
+        assert_eq!(
+            tx.start_tx(1_000, Some((&mut arb, "rtlsdr:rx", 2_000_000))),
+            Err(TxPipelineError::Arbiter(ArbiterError::DeviceRxOnly(
+                "rtlsdr:rx".to_string()
+            )))
+        );
+        assert!(arb.active_lease("rtlsdr:rx").is_none());
+        assert_eq!(
+            tx.state(),
+            TxPipelineState::Armed {
+                freq_hz: 145_775_000
+            }
+        );
+
+        // Start cleanly on a TX-capable device; re-arming while transmitting must fail
+        // without clobbering the active lease or timers.
+        tx.start_tx(1_000, Some((&mut arb, "hackrf:0", 2_000_000)))
+            .expect("start on tx device");
+        assert_eq!(tx.arm(7_074_000), Err(TxPipelineError::AlreadyTransmitting));
+        assert_eq!(
+            tx.state(),
+            TxPipelineState::Transmitting {
+                freq_hz: 145_775_000
+            }
+        );
+        assert_eq!(
+            arb.active_lease("hackrf:0").expect("tx lease").priority,
+            LeasePriority::Tx
+        );
+        assert!(tx.heartbeat(1_250).is_ok());
+
+        tx.stop(Some(&mut arb));
+        assert!(arb.active_lease("hackrf:0").is_none());
+        // After stop, ItuR1Es guard remains fully enforced.
+        assert!(matches!(
+            tx.arm(146_520_000),
+            Err(TxPipelineError::Safety(HwError::TxOutOfBand {
+                region: ItuRegion::ItuR1Es,
+                freq_hz: 146_520_000,
             }))
         ));
     }

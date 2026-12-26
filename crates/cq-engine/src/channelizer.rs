@@ -178,9 +178,11 @@ impl VfoChannelState {
         let channel_rate_hz = (sample_rate_hz / decimation).max(1);
 
         let decimator = HalfBandCascade::new(stages, HalfBandOrder::Standard23, max_block_samples);
-        let squelch = config
-            .squelch_threshold_dbfs
-            .map(|th| SimpleSquelch::new(th, config.squelch_hysteresis_db));
+        let squelch = config.squelch_threshold_dbfs.map(|th| {
+            // Non-finite thresholds must fail closed (never fall back to 0.0 dBFS).
+            let safe_th = if th.is_finite() { th } else { f32::MAX };
+            SimpleSquelch::new(safe_th, config.squelch_hysteresis_db)
+        });
         let demod =
             DemodEngine::from_kind(config.demod, channel_rate_hz, config.slice.bandwidth_hz);
 
@@ -210,6 +212,9 @@ impl VfoChannelState {
         if block.discontinuity {
             self.decimator.reset();
             self.demod.reset();
+            if let Some(sq) = self.squelch.as_mut() {
+                sq.reset();
+            }
         }
 
         // Copy into reusable scratch buffer and frequency-shift to DC.
@@ -221,7 +226,7 @@ impl VfoChannelState {
         let required_decim = self
             .shift_scratch
             .len()
-            .div_ceil(self.decimator.decimation_factor())
+            .div_ceil(self.decimator.decimation_factor().max(1))
             .max(1);
         if self.decim_scratch.len() < required_decim {
             self.decim_scratch
@@ -232,8 +237,16 @@ impl VfoChannelState {
             .process(&self.shift_scratch, &mut self.decim_scratch);
         let decimated = &self.decim_scratch[..n_out];
 
-        let power_dbfs = mean_power_dbfs(decimated);
-        let squelch_open = self.squelch.as_mut().is_none_or(|sq| sq.update(power_dbfs));
+        let raw_power_dbfs = mean_power_dbfs(decimated);
+        let power_dbfs = if raw_power_dbfs.is_finite() {
+            raw_power_dbfs
+        } else {
+            f32::NEG_INFINITY
+        };
+        let squelch_open = self
+            .squelch
+            .as_mut()
+            .is_none_or(|sq| raw_power_dbfs.is_finite() && sq.update(raw_power_dbfs));
 
         if self.audio_scratch.len() < n_out {
             self.audio_scratch.resize(n_out, 0.0);
@@ -458,6 +471,7 @@ impl MultiVfoChannelizer {
             });
         }
         let slice = arbiter.attach_vfo_slice(device_id, owner, freq_hz, bandwidth_hz)?;
+        let slice_id = slice.slice_id;
         let config = VfoChannelConfig {
             slice: slice.clone(),
             demod,
@@ -465,7 +479,10 @@ impl MultiVfoChannelizer {
             squelch_hysteresis_db: 3.0,
             target_rate_hz,
         };
-        self.add_channel(config)?;
+        if let Err(err) = self.add_channel(config) {
+            arbiter.detach_vfo_slice(device_id, slice_id);
+            return Err(err);
+        }
         Ok(slice)
     }
 
@@ -741,5 +758,113 @@ mod tests {
         chan.channels[0].blocks_processed = u64::MAX;
         let _ = chan.process_block(&empty);
         assert_eq!(chan.blocks_processed(1), Some(u64::MAX));
+    }
+
+    #[test]
+    fn non_finite_squelch_threshold_fails_closed_even_on_full_scale_carrier() {
+        let center = 145_700_000;
+        let sr = 256_000;
+        let mut chan = MultiVfoChannelizer::new(center, sr, 512).expect("chan");
+
+        for (i, th) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
+            .iter()
+            .enumerate()
+        {
+            chan.add_channel(VfoChannelConfig {
+                slice: VfoSlice {
+                    slice_id: (i + 1) as u64,
+                    device_id: "rtlsdr:0".to_string(),
+                    owner: format!("sq-{i}"),
+                    freq_hz: center,
+                    bandwidth_hz: 12_500,
+                },
+                demod: VfoDemodKind::Nfm,
+                squelch_threshold_dbfs: Some(*th),
+                squelch_hysteresis_db: 3.0,
+                target_rate_hz: 48_000,
+            })
+            .expect("add channel");
+        }
+
+        // Full-scale DC carrier (~0.0 dBFS): NaN/±Inf threshold must stay fail-closed.
+        let full_scale = IqBlock::new(vec![Complex32::new(1.0, 0.0); 512], center, sr, 0, 0, false);
+        let outputs = chan.process_block(&full_scale);
+        assert_eq!(outputs.len(), 3);
+        assert!(outputs.iter().all(|o| o.power_dbfs.is_finite()));
+        assert!(outputs.iter().all(|o| !o.squelch_open));
+        assert!(outputs.iter().all(|o| o.audio.iter().all(|&a| a == 0.0)));
+    }
+
+    #[test]
+    fn attach_via_arbiter_rolls_back_slice_on_duplicate_id_and_discontinuity_resets_squelch() {
+        let center = 145_700_000;
+        let sr = 256_000;
+        let mut arb = DeviceArbiter::new();
+        arb.register_device(test_device());
+        arb.acquire_lease("rtlsdr:0", "watch", LeasePriority::IdleScan, center, sr)
+            .expect("lease");
+
+        let mut chan = MultiVfoChannelizer::new(center, sr, 512).expect("chan");
+        // Seed channel with slice_id = 1, then force arbiter to also return slice_id = 1 (via saturation).
+        let s1 = chan
+            .attach_via_arbiter(
+                &mut arb,
+                "rtlsdr:0",
+                "first",
+                center,
+                12_500,
+                VfoDemodKind::Nfm,
+                48_000,
+            )
+            .expect("first attach");
+        assert_eq!(arb.slices("rtlsdr:0").len(), 1);
+
+        // Pre-populate a channel with slice_id = u64::MAX and saturate arbiter next_id.
+        chan.add_channel(VfoChannelConfig {
+            slice: VfoSlice {
+                slice_id: u64::MAX,
+                device_id: "rtlsdr:0".to_string(),
+                owner: "sentinel".to_string(),
+                freq_hz: center,
+                bandwidth_hz: 12_500,
+            },
+            demod: VfoDemodKind::Nfm,
+            squelch_threshold_dbfs: Some(-20.0),
+            squelch_hysteresis_db: 10.0,
+            target_rate_hz: 48_000,
+        })
+        .expect("seed sentinel");
+        arb.next_id = u64::MAX - 1;
+        assert_eq!(
+            chan.attach_via_arbiter(
+                &mut arb,
+                "rtlsdr:0",
+                "dup",
+                center,
+                12_500,
+                VfoDemodKind::RawIq,
+                48_000,
+            ),
+            Err(ChannelizerError::DuplicateSlice(u64::MAX))
+        );
+        // Arbiter must have rolled back the dangling duplicate slice, leaving only s1.
+        assert_eq!(arb.slices("rtlsdr:0"), std::slice::from_ref(&s1));
+
+        // Open squelch on sentinel with strong carrier, then send empty discontinuity block.
+        let loud = IqBlock::new(vec![Complex32::new(0.8, 0.0); 512], center, sr, 0, 0, false);
+        let out_loud = chan.process_block(&loud);
+        let sent_loud = out_loud
+            .iter()
+            .find(|o| o.slice_id == u64::MAX)
+            .expect("sentinel loud");
+        assert!(sent_loud.squelch_open);
+
+        let gap = IqBlock::new(Vec::new(), center, sr, 0, 1, true);
+        let out_gap = chan.process_block(&gap);
+        let sent_gap = out_gap
+            .iter()
+            .find(|o| o.slice_id == u64::MAX)
+            .expect("sentinel gap");
+        assert!(!sent_gap.squelch_open);
     }
 }
