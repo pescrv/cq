@@ -504,5 +504,36 @@ mod tests {
             .all(|s| s.re.is_finite() && s.im.is_finite()));
         single.reset();
         assert_eq!(single.process(&[], &mut out), 0);
+
+        // 1-sample streaming matches bulk processing on both stage and cascade.
+        let mut bulk_stage = HalfBandStage::new(HalfBandOrder::Standard23);
+        let mut step_stage = HalfBandStage::new(HalfBandOrder::Standard23);
+        let mut bulk_out = vec![Complex32::new(0.0, 0.0); 64];
+        let mut step_out = vec![Complex32::new(0.0, 0.0); 64];
+        assert_eq!(bulk_stage.process(&high[..128], &mut bulk_out), 64);
+        let mut w = 0_usize;
+        for s in &high[..128] {
+            w += step_stage.process(std::slice::from_ref(s), &mut step_out[w..]);
+        }
+        assert_eq!(w, 64);
+        for (a, b) in bulk_out.iter().zip(&step_out) {
+            let tol = (a.norm().max(1.0)) * 1.0e-5;
+            assert!((a - b).norm() <= tol, "stage mismatch: {a:?} vs {b:?}");
+        }
+
+        let mut bulk_casc = HalfBandCascade::new(2, HalfBandOrder::Fast15, 128);
+        let mut step_casc = HalfBandCascade::new(2, HalfBandOrder::Fast15, 128);
+        let mut bc_out = vec![Complex32::new(0.0, 0.0); 32];
+        let mut sc_out = vec![Complex32::new(0.0, 0.0); 32];
+        assert_eq!(bulk_casc.process(&high[..128], &mut bc_out), 32);
+        let mut wc = 0_usize;
+        for s in &high[..128] {
+            wc += step_casc.process(std::slice::from_ref(s), &mut sc_out[wc..]);
+        }
+        assert_eq!(wc, 32);
+        for (a, b) in bc_out.iter().zip(&sc_out) {
+            let tol = (a.norm().max(1.0)) * 1.0e-5;
+            assert!((a - b).norm() <= tol, "cascade mismatch: {a:?} vs {b:?}");
+        }
     }
 }

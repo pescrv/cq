@@ -113,8 +113,16 @@ impl SpectrumEngine {
         Self {
             fft,
             fft_size: config.fft_size,
-            avg_alpha: config.avg_alpha.clamp(0.0, 0.999),
-            offset_db: config.offset_db,
+            avg_alpha: if config.avg_alpha.is_finite() {
+                config.avg_alpha.clamp(0.0, 0.999)
+            } else {
+                0.0
+            },
+            offset_db: if config.offset_db.is_finite() {
+                config.offset_db
+            } else {
+                0.0
+            },
             norm_sq,
             window,
             work: vec![Complex32::new(0.0, 0.0); config.fft_size],
@@ -131,7 +139,11 @@ impl SpectrumEngine {
     }
 
     pub fn set_avg_alpha(&mut self, alpha: f32) {
-        self.avg_alpha = alpha.clamp(0.0, 0.999);
+        self.avg_alpha = if alpha.is_finite() {
+            alpha.clamp(0.0, 0.999)
+        } else {
+            0.0
+        };
     }
 
     /// Clear accumulated averaging state.
@@ -149,8 +161,13 @@ impl SpectrumEngine {
         let n = self.fft_size;
         let copy_len = samples.len().min(n);
         for i in 0..copy_len {
-            let w = self.window[i];
-            self.work[i] = Complex32::new(samples[i].re * w, samples[i].im * w);
+            let s = samples[i];
+            if s.re.is_finite() && s.im.is_finite() {
+                let w = self.window[i];
+                self.work[i] = Complex32::new(s.re * w, s.im * w);
+            } else {
+                self.work[i] = Complex32::new(0.0, 0.0);
+            }
         }
         self.work[copy_len..n].fill(Complex32::new(0.0, 0.0));
 
@@ -169,7 +186,12 @@ impl SpectrumEngine {
         for out_bin in 0..n {
             let src_bin = (out_bin + half) % n;
             let p = self.work[src_bin].norm_sqr() * self.norm_sq;
-            let avg = alpha * self.avg_power[out_bin] + one_minus * p;
+            let avg = if p.is_finite() {
+                alpha * self.avg_power[out_bin] + one_minus * p
+            } else {
+                self.avg_power[out_bin]
+            };
+            let avg = if avg.is_finite() { avg } else { 0.0 };
             self.avg_power[out_bin] = avg;
             self.dbfs[out_bin] = (power_to_dbfs(avg) + self.offset_db).max(DBFS_FLOOR);
         }
@@ -223,7 +245,7 @@ pub fn bin_to_freq_hz(
     center_freq_hz: f64,
     sample_rate_hz: f64,
 ) -> f64 {
-    if fft_size == 0 {
+    if fft_size == 0 || !sample_rate_hz.is_finite() || !center_freq_hz.is_finite() {
         return center_freq_hz;
     }
     let half = (fft_size / 2) as f64;
@@ -343,5 +365,37 @@ mod tests {
         );
         engine.reset();
         assert!(engine.last_dbfs().iter().all(|&b| b == DBFS_FLOOR));
+
+        // Non-finite config and injected NaN/Inf samples must not poison averaging.
+        let mut avg_eng = SpectrumEngine::new(SpectrumConfig {
+            fft_size: 64,
+            window: WindowType::Hann,
+            avg_alpha: f32::NAN,
+            offset_db: f32::INFINITY,
+        });
+        avg_eng.set_avg_alpha(0.7);
+        let good = complex_tone(64, 4.0, 64.0, 0.5);
+        assert!(avg_eng.process_block(&good).iter().all(|b| b.is_finite()));
+        let bad = [
+            Complex32::new(f32::NAN, 0.0),
+            Complex32::new(f32::INFINITY, f32::NEG_INFINITY),
+        ];
+        assert!(avg_eng.process_block(&bad).iter().all(|b| b.is_finite()));
+        assert!(avg_eng.process_block(&good).iter().all(|b| b.is_finite()));
+        assert!(avg_eng.noise_floor_dbfs().is_finite());
+
+        // Single-bin FFT and single-sample input block.
+        let mut one_bin = SpectrumEngine::new(SpectrumConfig {
+            fft_size: 1,
+            window: WindowType::Rectangular,
+            avg_alpha: 0.5,
+            offset_db: 0.0,
+        });
+        let b = one_bin.process_block(&[Complex32::new(1.0, 0.0)]);
+        assert_eq!(b.len(), 1);
+        let b0 = b[0];
+        assert!(b0.abs() < 1.0e-4);
+        assert_eq!(one_bin.noise_floor_dbfs(), b0);
+        assert_eq!(bin_to_freq_hz(0, 64, 100.0, f64::NAN), 100.0);
     }
 }

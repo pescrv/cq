@@ -47,7 +47,9 @@ pub struct DeEmphasisFilter {
 impl DeEmphasisFilter {
     pub fn new(mode: DeEmphasis, sample_rate_hz: f32) -> Self {
         let alpha = match mode.tau_secs() {
-            Some(tau) if sample_rate_hz > 0.0 => (-1.0 / (tau * sample_rate_hz)).exp(),
+            Some(tau) if sample_rate_hz.is_finite() && sample_rate_hz > 0.0 => {
+                (-1.0 / (tau * sample_rate_hz)).exp().clamp(0.0, 0.999_999)
+            }
             _ => 0.0,
         };
         Self { alpha, state: 0.0 }
@@ -59,12 +61,20 @@ impl DeEmphasisFilter {
 
     #[inline]
     pub fn process_sample(&mut self, x: f32) -> f32 {
+        if !x.is_finite() {
+            return 0.0;
+        }
         if self.alpha <= 0.0 {
             return x;
         }
         let y = (1.0 - self.alpha) * x + self.alpha * self.state;
-        self.state = y;
-        y
+        if y.is_finite() {
+            self.state = y;
+            y
+        } else {
+            self.state = 0.0;
+            0.0
+        }
     }
 }
 
@@ -79,7 +89,11 @@ pub struct DcBlocker {
 impl DcBlocker {
     pub fn new(r: f32) -> Self {
         Self {
-            r: r.clamp(0.5, 0.9999),
+            r: if r.is_finite() {
+                r.clamp(0.5, 0.9999)
+            } else {
+                0.995
+            },
             prev_in: 0.0,
             prev_out: 0.0,
         }
@@ -92,10 +106,19 @@ impl DcBlocker {
 
     #[inline]
     pub fn process_sample(&mut self, x: f32) -> f32 {
+        if !x.is_finite() {
+            return 0.0;
+        }
         let y = x - self.prev_in + self.r * self.prev_out;
-        self.prev_in = x;
-        self.prev_out = y;
-        y
+        if y.is_finite() {
+            self.prev_in = x;
+            self.prev_out = y;
+            y
+        } else {
+            self.prev_in = 0.0;
+            self.prev_out = 0.0;
+            0.0
+        }
     }
 }
 
@@ -113,10 +136,25 @@ pub struct BiquadLpf {
 
 impl BiquadLpf {
     pub fn new(cutoff_hz: f32, sample_rate_hz: f32, q: f32) -> Self {
-        let fc = cutoff_hz.clamp(1.0, (sample_rate_hz * 0.45).max(1.0));
-        let omega = TAU * fc / sample_rate_hz.max(1.0);
+        let sr = if sample_rate_hz.is_finite() {
+            sample_rate_hz.max(1.0)
+        } else {
+            1.0
+        };
+        let fc_max = (sr * 0.45).max(1.0);
+        let fc = if cutoff_hz.is_finite() {
+            cutoff_hz.clamp(1.0, fc_max)
+        } else {
+            1.0
+        };
+        let q = if q.is_finite() {
+            q.max(0.1)
+        } else {
+            FRAC_1_SQRT_2
+        };
+        let omega = TAU * fc / sr;
         let (sin_w, cos_w) = omega.sin_cos();
-        let alpha = sin_w / (2.0 * q.max(0.1));
+        let alpha = sin_w / (2.0 * q);
         let a0 = 1.0 + alpha;
         Self {
             b0: ((1.0 - cos_w) * 0.5) / a0,
@@ -140,10 +178,21 @@ impl BiquadLpf {
 
     #[inline]
     pub fn process_sample(&mut self, x: f32) -> f32 {
+        if !x.is_finite() {
+            return 0.0;
+        }
         let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
-        y
+        let z1 = self.b1 * x - self.a1 * y + self.z2;
+        let z2 = self.b2 * x - self.a2 * y;
+        if y.is_finite() && z1.is_finite() && z2.is_finite() {
+            self.z1 = z1;
+            self.z2 = z2;
+            y
+        } else {
+            self.z1 = 0.0;
+            self.z2 = 0.0;
+            0.0
+        }
     }
 }
 
@@ -201,11 +250,16 @@ impl CtcssDetector {
     /// Uses a 400 ms analysis window (2.5 Hz bin resolution) so closely spaced
     /// tones such as `67.0 Hz` and `69.3 Hz` are resolved cleanly.
     pub fn new(sample_rate_hz: f32) -> Self {
+        let sr = if sample_rate_hz.is_finite() {
+            sample_rate_hz.clamp(1.0, 1.0e7)
+        } else {
+            1.0
+        };
         let mut coeffs = [0.0_f32; CTCSS_TONES_HZ.len()];
         for (i, &tone) in CTCSS_TONES_HZ.iter().enumerate() {
-            coeffs[i] = 2.0 * (TAU * tone / sample_rate_hz.max(1.0)).cos();
+            coeffs[i] = 2.0 * (TAU * tone / sr).cos();
         }
-        let window_samples = ((sample_rate_hz * 0.40) as usize).max(64);
+        let window_samples = ((sr * 0.40) as usize).max(64);
         Self {
             coeffs,
             s1: [0.0; CTCSS_TONES_HZ.len()],
@@ -221,8 +275,12 @@ impl CtcssDetector {
     }
 
     pub fn set_thresholds(&mut self, min_snr_db: f32, min_amplitude: f32) {
-        self.min_snr_db = min_snr_db;
-        self.min_amplitude = min_amplitude.max(0.0);
+        if min_snr_db.is_finite() {
+            self.min_snr_db = min_snr_db;
+        }
+        if min_amplitude.is_finite() {
+            self.min_amplitude = min_amplitude.max(0.0);
+        }
     }
 
     pub fn reset(&mut self) {
@@ -245,6 +303,9 @@ impl CtcssDetector {
     /// Feed a single discriminator sample into all 50 Goertzel bins (zero allocations).
     #[inline]
     pub fn process_sample(&mut self, x: f32) {
+        if !x.is_finite() {
+            return;
+        }
         self.energy_sum += x * x;
         for i in 0..CTCSS_TONES_HZ.len() {
             let s0 = x + self.coeffs[i] * self.s1[i] - self.s2[i];
@@ -275,14 +336,20 @@ impl CtcssDetector {
             }
         }
 
-        let avg_other = ((sum_pow - best_pow) / ((CTCSS_TONES_HZ.len() - 1) as f32)).max(1.0e-12);
-        let snr_db = 10.0 * (best_pow.max(1.0e-12) / avg_other).log10();
-        let est_amp = best_pow.sqrt();
+        if best_pow.is_finite() && sum_pow.is_finite() {
+            let avg_other =
+                ((sum_pow - best_pow) / ((CTCSS_TONES_HZ.len() - 1) as f32)).max(1.0e-12);
+            let snr_db = 10.0 * (best_pow.max(1.0e-12) / avg_other).log10();
+            let est_amp = best_pow.sqrt();
 
-        self.last_snr_db = snr_db;
-        if snr_db >= self.min_snr_db && est_amp >= self.min_amplitude {
-            self.last_tone_hz = Some(CTCSS_TONES_HZ[best_idx]);
+            self.last_snr_db = if snr_db.is_finite() { snr_db } else { 0.0 };
+            if snr_db >= self.min_snr_db && est_amp >= self.min_amplitude {
+                self.last_tone_hz = Some(CTCSS_TONES_HZ[best_idx]);
+            } else {
+                self.last_tone_hz = None;
+            }
         } else {
+            self.last_snr_db = 0.0;
             self.last_tone_hz = None;
         }
 
@@ -310,6 +377,11 @@ pub struct NfmConfig {
 
 impl NfmConfig {
     pub fn standard(sample_rate_hz: f32) -> Self {
+        let sr = if sample_rate_hz.is_finite() && sample_rate_hz > 0.0 {
+            sample_rate_hz.min(1.0e7)
+        } else {
+            1.0
+        };
         Self {
             sample_rate_hz,
             max_deviation_hz: 5_000.0,
@@ -318,7 +390,7 @@ impl NfmConfig {
             squelch_threshold_dbfs: -50.0,
             squelch_hysteresis_db: 3.0,
             burst_reject_ratio: 1.8,
-            burst_hold_samples: ((sample_rate_hz * 0.002) as usize).max(16),
+            burst_hold_samples: ((sr * 0.002) as usize).max(16),
         }
     }
 }
@@ -351,19 +423,39 @@ pub struct NfmDemod {
 
 impl NfmDemod {
     pub fn new(config: NfmConfig) -> Self {
-        let max_dphi = TAU * config.max_deviation_hz.max(100.0) / config.sample_rate_hz.max(1.0);
+        let sr = if config.sample_rate_hz.is_finite() {
+            config.sample_rate_hz.max(1.0)
+        } else {
+            1.0
+        };
+        let dev = if config.max_deviation_hz.is_finite() {
+            config.max_deviation_hz.max(100.0)
+        } else {
+            100.0
+        };
+        let max_dphi = (std::f64::consts::TAU * f64::from(dev) / f64::from(sr)) as f32;
+        let inv_max_dphi = if max_dphi.is_finite() && max_dphi > 1.0e-12 {
+            1.0 / max_dphi
+        } else {
+            0.0
+        };
+        let ratio = if config.burst_reject_ratio.is_finite() {
+            config.burst_reject_ratio.max(1.1)
+        } else {
+            1.8
+        };
         Self {
             disc: FmDiscriminator::new(),
-            inv_max_dphi: 1.0 / max_dphi,
-            de_emph: DeEmphasisFilter::new(config.de_emphasis, config.sample_rate_hz),
-            lpf: BiquadLpf::butterworth(config.audio_cutoff_hz, config.sample_rate_hz),
+            inv_max_dphi,
+            de_emph: DeEmphasisFilter::new(config.de_emphasis, sr),
+            lpf: BiquadLpf::butterworth(config.audio_cutoff_hz, sr),
             dc_block: DcBlocker::new(0.995),
             squelch: SimpleSquelch::new(
                 config.squelch_threshold_dbfs,
                 config.squelch_hysteresis_db,
             ),
-            ctcss: CtcssDetector::new(config.sample_rate_hz),
-            burst_threshold_rad: (max_dphi * config.burst_reject_ratio.max(1.1)).min(PI * 0.95),
+            ctcss: CtcssDetector::new(sr),
+            burst_threshold_rad: (max_dphi * ratio).min(PI * 0.95),
             burst_hold_samples: config.burst_hold_samples,
             burst_hold_remaining: 0,
             burst_rejected_total: 0,
@@ -464,12 +556,27 @@ pub struct WfmDemod {
 
 impl WfmDemod {
     pub fn new(sample_rate_hz: f32, max_deviation_hz: f32, de_emphasis: DeEmphasis) -> Self {
-        let max_dphi = TAU * max_deviation_hz.max(1_000.0) / sample_rate_hz.max(1.0);
+        let sr = if sample_rate_hz.is_finite() {
+            sample_rate_hz.max(1.0)
+        } else {
+            1.0
+        };
+        let dev = if max_deviation_hz.is_finite() {
+            max_deviation_hz.max(1_000.0)
+        } else {
+            1_000.0
+        };
+        let max_dphi = (std::f64::consts::TAU * f64::from(dev) / f64::from(sr)) as f32;
+        let inv_max_dphi = if max_dphi.is_finite() && max_dphi > 1.0e-12 {
+            1.0 / max_dphi
+        } else {
+            0.0
+        };
         Self {
             disc: FmDiscriminator::new(),
-            inv_max_dphi: 1.0 / max_dphi,
-            de_emph: DeEmphasisFilter::new(de_emphasis, sample_rate_hz),
-            lpf: BiquadLpf::butterworth(15_000.0, sample_rate_hz),
+            inv_max_dphi,
+            de_emph: DeEmphasisFilter::new(de_emphasis, sr),
+            lpf: BiquadLpf::butterworth(15_000.0, sr),
             dc_block: DcBlocker::new(0.995),
         }
     }
@@ -529,18 +636,23 @@ pub struct AmDemod {
 
 impl AmDemod {
     pub fn new(sample_rate_hz: f32, audio_cutoff_hz: f32, mode: AmMode) -> Self {
+        let sr = if sample_rate_hz.is_finite() {
+            sample_rate_hz.max(1.0)
+        } else {
+            1.0
+        };
         // Critically damped 2nd-order PLL loop (~35 Hz loop bandwidth).
-        let bw = (TAU * 35.0 / sample_rate_hz.max(1.0)).clamp(1.0e-4, 0.25);
+        let bw = (TAU * 35.0 / sr).clamp(1.0e-4, 0.25);
         let zeta = FRAC_1_SQRT_2;
         let denom = 1.0 + 2.0 * zeta * bw + bw * bw;
         let pll_prop = (4.0 * zeta * bw) / denom;
         let pll_integ = (4.0 * bw * bw) / denom;
-        let max_pll_freq = (TAU * 2_500.0 / sample_rate_hz.max(1.0)).min(PI);
+        let max_pll_freq = (TAU * 2_500.0 / sr).min(PI);
 
         Self {
             mode,
-            sample_rate_hz,
-            lpf: BiquadLpf::butterworth(audio_cutoff_hz, sample_rate_hz),
+            sample_rate_hz: sr,
+            lpf: BiquadLpf::butterworth(audio_cutoff_hz, sr),
             dc_block: DcBlocker::new(0.995),
             pll_phase: 0.0,
             pll_freq: 0.0,
@@ -689,8 +801,18 @@ impl SsbDemod {
             Sideband::Lsb => 1.0_f32,
         };
         for i in 0..n {
-            self.i_hist[self.idx] = input[i].re;
-            self.q_hist[self.idx] = input[i].im;
+            let re = if input[i].re.is_finite() {
+                input[i].re
+            } else {
+                0.0
+            };
+            let im = if input[i].im.is_finite() {
+                input[i].im
+            } else {
+                0.0
+            };
+            self.i_hist[self.idx] = re;
+            self.q_hist[self.idx] = im;
 
             let center = (self.idx + HILBERT_LEN - HILBERT_CENTER) % HILBERT_LEN;
             let i_del = self.i_hist[center];
@@ -730,13 +852,27 @@ impl CwDemod {
     /// `bandwidth_hz` sets the total double-sided passband width (each I/Q LPF
     /// runs at `bandwidth_hz / 2`).
     pub fn new(sample_rate_hz: f32, pitch_hz: f32, bandwidth_hz: f32) -> Self {
-        let half_bw = (bandwidth_hz * 0.5).max(50.0);
-        let bfo_inc = TAU * pitch_hz / sample_rate_hz.max(1.0);
+        let sr = if sample_rate_hz.is_finite() {
+            sample_rate_hz.max(1.0)
+        } else {
+            1.0
+        };
+        let half_bw = if bandwidth_hz.is_finite() {
+            (bandwidth_hz * 0.5).max(50.0)
+        } else {
+            50.0
+        };
+        let bfo_inc = if pitch_hz.is_finite() {
+            let cycles = (f64::from(pitch_hz) / f64::from(sr)).rem_euclid(1.0);
+            (cycles * std::f64::consts::TAU) as f32
+        } else {
+            0.0
+        };
         Self {
-            i_lpf_1: BiquadLpf::butterworth(half_bw, sample_rate_hz),
-            i_lpf_2: BiquadLpf::butterworth(half_bw, sample_rate_hz),
-            q_lpf_1: BiquadLpf::butterworth(half_bw, sample_rate_hz),
-            q_lpf_2: BiquadLpf::butterworth(half_bw, sample_rate_hz),
+            i_lpf_1: BiquadLpf::butterworth(half_bw, sr),
+            i_lpf_2: BiquadLpf::butterworth(half_bw, sr),
+            q_lpf_1: BiquadLpf::butterworth(half_bw, sr),
+            q_lpf_2: BiquadLpf::butterworth(half_bw, sr),
             bfo_phase: 0.0,
             bfo_inc,
         }
@@ -764,6 +900,8 @@ impl CwDemod {
             self.bfo_phase += self.bfo_inc;
             if self.bfo_phase >= TAU {
                 self.bfo_phase -= TAU;
+            } else if self.bfo_phase < 0.0 {
+                self.bfo_phase += TAU;
             }
         }
         n
@@ -1013,5 +1151,71 @@ mod tests {
         am_sam.process(&recovery, &mut rec_out);
         assert!(am_sam.is_carrier_locked());
         assert!(rec_out.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn all_demods_recover_from_non_finite_samples_and_zero_or_extreme_params() {
+        let bad_iq = [
+            Complex32::new(f32::NAN, 0.0),
+            Complex32::new(f32::INFINITY, f32::NEG_INFINITY),
+            Complex32::new(0.0, f32::NAN),
+            Complex32::new(f32::NEG_INFINITY, 1.0),
+        ];
+        let good_iq = vec![Complex32::new(0.5, 0.25); 64];
+
+        let mut nfm = NfmDemod::new(NfmConfig {
+            sample_rate_hz: f32::MAX,
+            max_deviation_hz: 100.0,
+            burst_reject_ratio: f32::NAN,
+            ..NfmConfig::standard(f32::INFINITY)
+        });
+        let mut wfm = WfmDemod::new(f32::MAX, 1_000.0, DeEmphasis::Eu50us);
+        let mut am_env = AmDemod::new(0.0, f32::NAN, AmMode::Envelope);
+        let mut am_sam = AmDemod::new(f32::NAN, f32::INFINITY, AmMode::Synchronous);
+        let mut ssb = SsbDemod::new(0.0, Sideband::Usb, f32::NAN);
+        let mut cw = CwDemod::new(0.0, f32::NAN, f32::INFINITY);
+        let mut cw_ext = CwDemod::new(12_000.0, f32::MAX, 400.0);
+        let mut de = DeEmphasisFilter::new(DeEmphasis::Off, 0.0);
+        assert_eq!(de.process_sample(f32::NAN), 0.0);
+        let mut dc = DcBlocker::new(f32::NAN);
+        assert_eq!(dc.process_sample(f32::INFINITY), 0.0);
+        let mut bq = BiquadLpf::new(f32::NAN, f32::NAN, f32::NAN);
+        assert_eq!(bq.process_sample(f32::NAN), 0.0);
+        assert_eq!(bq.process_sample(1.0), 0.0);
+
+        for chunk in [&bad_iq[..], &good_iq[..]] {
+            let mut o = vec![0.0_f32; chunk.len()];
+            let stats = nfm.process(chunk, &mut o);
+            assert!(stats.rf_power_dbfs.is_finite());
+            assert!(o.iter().all(|x| x.is_finite()));
+            wfm.process(chunk, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()));
+            am_env.process(chunk, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()));
+            am_sam.process(chunk, &mut o);
+            assert!(am_sam.carrier_offset_hz().is_finite());
+            assert!(o.iter().all(|x| x.is_finite()));
+            ssb.process(chunk, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()));
+            cw.process(chunk, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()));
+            cw_ext.process(chunk, &mut o);
+            assert!(o.iter().all(|x| x.is_finite()));
+        }
+
+        // 1-sample streaming across bad + good samples must stay finite in every demod.
+        let mut s = [0.0_f32; 1];
+        for &sample in bad_iq.iter().chain(good_iq.iter()) {
+            let _ = nfm.process(std::slice::from_ref(&sample), &mut s);
+            assert!(s[0].is_finite());
+            let _ = wfm.process(std::slice::from_ref(&sample), &mut s);
+            assert!(s[0].is_finite());
+            let _ = am_sam.process(std::slice::from_ref(&sample), &mut s);
+            assert!(s[0].is_finite());
+            let _ = ssb.process(std::slice::from_ref(&sample), &mut s);
+            assert!(s[0].is_finite());
+            let _ = cw_ext.process(std::slice::from_ref(&sample), &mut s);
+            assert!(s[0].is_finite());
+        }
     }
 }
