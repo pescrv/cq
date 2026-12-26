@@ -1,33 +1,27 @@
-//! Native stdio JSON-RPC 2.0 MCP server exposing CQ's curated tool surface,
-//! async `JobId` manager, ~4 KB response budgeting, `$XDG_RUNTIME_DIR/cq-sentinel/session.json`
+//! Native stdio JSON-RPC 2.0 MCP server exposing CQ's curated tool surface, ~4 KB response budgeting, `$XDG_RUNTIME_DIR/cq-sentinel/session.json`
 //! auto-attach discovery, and strict RX-only safety enforcement.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::Duration;
 
-use cq_decoders::{DecoderRegistry, DecoderStatus};
+use cq_decoders::DecoderRegistry;
 use cq_dsp::{identify_with_spectrum, SpectrumConfig, SpectrumEngine, WindowType};
-use cq_engine::{predict_passes, DeviceArbiter, ObserverLocation, Tle};
+use cq_engine::{predict_passes, DeviceArbiter, ObserverLocation};
 use cq_hw::{run_host_diagnostics, SdrBackend, SimDevice, TxSafetyInterlock};
 use cq_protocol::{
-    curated_mcp_resources, curated_mcp_tools, enforce_response_budget, ItuRegion, JobId, JobState,
-    JobStatus, LeasePriority, McpSafetyMode, MCP_RESPONSE_BUDGET_BYTES, UI_PANEL_MIME,
-    UI_PANEL_URI,
+    curated_mcp_resources, curated_mcp_tools, enforce_response_budget, ItuRegion, LeasePriority,
+    McpSafetyMode, MCP_RESPONSE_BUDGET_BYTES, UI_PANEL_MIME, UI_PANEL_URI,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::cli_ops::{
-    auto_id_to_json, bandplan_annotation_for_freq, find_top_peaks, parse_itu_region_value,
-    SAMPLE_NOAA19_TLE,
+    auto_id_to_json, bandplan_annotation_for_freq, check_tle_age, find_top_peaks, now_unix_s,
+    parse_itu_region_value, passes_to_json, select_tle,
 };
+use crate::frontend::format_utc;
 
 /// Discovery record written by `cq-sentinel serve` and auto-attached by `cq-sentinel mcp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +54,90 @@ fn validate_freq_hz(raw: f64, field: &str) -> Result<f64, String> {
         ));
     }
     Ok(raw)
+}
+
+/// Attached to every result computed from the built-in simulator.
+const SIMULATED_WARNING: &str =
+    "SIMULATED: synthetic signals from the built-in simulator, not a real receiver";
+
+/// Error result for a tool that is listed but does nothing yet.
+fn not_implemented(tool: &str, detail: &str, context: &Value) -> (Value, bool) {
+    let mut payload = json!({
+        "error": format!("not implemented: {tool}: {detail}"),
+        "implemented": false,
+    });
+    if let (Some(out), Some(extra)) = (payload.as_object_mut(), context.as_object()) {
+        out.extend(extra.clone());
+    }
+    (payload, true)
+}
+
+/// Reads the optional `freqHz` argument.
+fn freq_arg(args: &Value, default: f64) -> Result<f64, String> {
+    match args.get("freqHz") {
+        None => Ok(default),
+        Some(v) => validate_freq_hz(
+            v.as_f64().ok_or("invalid freqHz: expected number")?,
+            "freqHz",
+        ),
+    }
+}
+
+/// Pass prediction for the satellite asked for, from element text supplied by the caller.
+fn predict_for(args: &Value, min_el_deg: f64) -> Result<Value, String> {
+    const HOURS: f64 = 24.0;
+    let satellite = match args.get("satellite") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+                .ok_or("invalid satellite: expected a name or NORAD ID")?,
+        ),
+    };
+    let text = args.get("tle").and_then(Value::as_str).ok_or_else(|| {
+        format!(
+            "no current orbital elements for '{}': this server does not download or store TLEs; \
+             pass them in the 'tle' argument (two or three lines)",
+            satellite.as_deref().unwrap_or("any satellite")
+        )
+    })?;
+    let tle = select_tle(text, satellite.as_deref())?;
+    let start = now_unix_s();
+    let warning = check_tle_age(&tle, start)?;
+    let coord = |name: &str, default: f64, limit: f64| match args.get(name) {
+        None => Ok(default),
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite() && x.abs() <= limit)
+            .ok_or_else(|| format!("invalid {name}: expected a number within +/-{limit}")),
+    };
+    let observer = ObserverLocation {
+        lat_deg: coord("latDeg", 40.4168, 90.0)?,
+        lon_deg: coord("lonDeg", -3.7038, 180.0)?,
+        alt_m: coord("altM", 667.0, 9_000.0)?,
+    };
+    let passes = predict_passes(
+        &tle,
+        observer,
+        start,
+        start + HOURS * 3600.0,
+        30.0,
+        min_el_deg,
+        137_100_000.0,
+    )
+    .map_err(|e| format!("prediction failed: {e}"))?;
+    Ok(json!({
+        "action": "predict",
+        "satellite": tle.name.trim(),
+        "noradId": tle.norad_id,
+        "tleEpochUtc": format_utc(tle.epoch_unix_s),
+        "startUtc": format_utc(start),
+        "hours": HOURS,
+        "observer": observer,
+        "warning": warning,
+        "passes": passes_to_json(&passes),
+    }))
 }
 
 /// Resolve `$XDG_RUNTIME_DIR/cq-sentinel/session.json` with a safe fallback.
@@ -147,74 +225,6 @@ pub fn load_session_info(path: &Path) -> Option<SessionInfo> {
     Some(info)
 }
 
-pub struct JobEntry {
-    status: JobStatus,
-    cancel: Arc<AtomicBool>,
-}
-
-/// Thread-safe manager for async MCP operations (>5 s) so stdio never blocks or times out.
-#[derive(Clone, Default)]
-pub struct JobManager {
-    inner: Arc<Mutex<HashMap<JobId, JobEntry>>>,
-    next_id: Arc<AtomicU64>,
-}
-
-impl JobManager {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Spawn a cooperative background job and immediately return its [`JobId`].
-    pub fn spawn<F>(&self, kind: &str, initial_summary: String, work: F) -> JobId
-    where
-        F: FnOnce(Arc<AtomicBool>, Arc<Mutex<HashMap<JobId, JobEntry>>>, JobId) + Send + 'static,
-    {
-        let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let id = JobId(format!("job-{seq}"));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let status = JobStatus {
-            job_id: id.clone(),
-            state: JobState::Running,
-            kind: kind.to_string(),
-            progress: Some(0.0),
-            summary: Some(initial_summary),
-            artifact_path: None,
-            error: None,
-        };
-        if let Ok(mut map) = self.inner.lock() {
-            map.insert(
-                id.clone(),
-                JobEntry {
-                    status,
-                    cancel: Arc::clone(&cancel),
-                },
-            );
-        }
-        let inner_clone = Arc::clone(&self.inner);
-        let id_clone = id.clone();
-        thread::spawn(move || work(cancel, inner_clone, id_clone));
-        id
-    }
-
-    pub fn get_status(&self, job_id: &JobId) -> Option<JobStatus> {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|map| map.get(job_id).map(|e| e.status.clone()))
-    }
-
-    pub fn cancel(&self, job_id: &JobId) -> Option<JobStatus> {
-        let mut map = self.inner.lock().ok()?;
-        let entry = map.get_mut(job_id)?;
-        entry.cancel.store(true, Ordering::SeqCst);
-        if matches!(entry.status.state, JobState::Queued | JobState::Running) {
-            entry.status.state = JobState::Cancelled;
-            entry.status.summary = Some("Cancelled by MCP client".to_string());
-        }
-        Some(entry.status.clone())
-    }
-}
-
 fn jsonrpc_error(id: &Value, code: i64, message: &str) -> String {
     json!({
         "jsonrpc": "2.0",
@@ -224,12 +234,11 @@ fn jsonrpc_error(id: &Value, code: i64, message: &str) -> String {
     .to_string()
 }
 
-/// Stateful in-process MCP handler backed by `SimDevice`, `DeviceArbiter`, and `JobManager`.
+/// Stateful in-process MCP handler backed by `SimDevice` and `DeviceArbiter`.
 pub struct McpServer {
     safety_mode: McpSafetyMode,
     session_path: PathBuf,
     attached_session: Option<SessionInfo>,
-    jobs: JobManager,
     arbiter: DeviceArbiter,
     center_freq_hz: u64,
     sample_rate_hz: u32,
@@ -251,7 +260,6 @@ impl McpServer {
             safety_mode,
             session_path: path,
             attached_session,
-            jobs: JobManager::new(),
             arbiter,
             center_freq_hz: 145_775_000,
             sample_rate_hz: 2_048_000,
@@ -455,6 +463,19 @@ impl McpServer {
                         true,
                     );
                 }
+                if end - start > f64::from(self.sample_rate_hz) {
+                    return Self::wrap_tool_result(
+                        id,
+                        &json!({
+                            "error": format!(
+                                "range is wider than one {} Hz window and rf_survey_band does not \
+                                 sweep yet; ask for a narrower range or use `cq-sentinel scan`",
+                                self.sample_rate_hz
+                            ),
+                        }),
+                        true,
+                    );
+                }
                 let top_k = args.get("topK").and_then(Value::as_u64).unwrap_or(8) as usize;
                 let region = parse_itu_region_value(
                     args.get("region").or_else(|| args.get("ituRegion")),
@@ -492,6 +513,8 @@ impl McpServer {
                     "peaks": peaks,
                     "autoId": auto_id,
                     "source": "sim:0",
+                    "simulated": true,
+                    "warning": SIMULATED_WARNING,
                 });
                 if let Some(bp) = bandplan_annotation_for_freq(center, region) {
                     if let Some(map) = obj.as_object_mut() {
@@ -561,6 +584,8 @@ impl McpServer {
                     "decoderHints": top.decoders,
                     "candidates": auto_id["candidates"],
                     "source": "sim:0",
+                    "simulated": true,
+                    "warning": SIMULATED_WARNING,
                 });
                 if let Some(bp) = bandplan_annotation_for_freq(center, region) {
                     if let Some(map) = obj.as_object_mut() {
@@ -571,169 +596,42 @@ impl McpServer {
             }
             "rf_decode" => {
                 let protocol = args.get("protocol").and_then(Value::as_str).unwrap_or("");
-                let reg = DecoderRegistry;
-                if let Some(spec) = reg.get(protocol) {
-                    let freq = match args.get("freqHz").and_then(Value::as_f64) {
-                        Some(v) => match validate_freq_hz(v, "freqHz") {
-                            Ok(f) => f.round() as u64,
-                            Err(err) => {
-                                return Self::wrap_tool_result(id, &json!({ "error": err }), true);
-                            }
-                        },
-                        None if args.get("freqHz").is_some() => {
-                            return Self::wrap_tool_result(
-                                id,
-                                &json!({ "error": "invalid freqHz: expected number" }),
-                                true,
-                            );
-                        }
-                        None => spec.default_freq_hz(self.region),
-                    };
-                    let duration_ms = args
-                        .get("durationMs")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(1_000);
-                    if duration_ms > 5_000 && spec.status != DecoderStatus::Planned {
-                        let proto = spec.id.to_string();
-                        let job_id = self.jobs.spawn(
-                            "decode",
-                            format!("Decoding {proto} at {freq} Hz for {duration_ms} ms"),
-                            move |cancel, map, jid| {
-                                let steps = 10u64;
-                                let step_ms = (duration_ms / steps).max(50);
-                                for i in 1..=steps {
-                                    if cancel.load(Ordering::SeqCst) {
-                                        return;
-                                    }
-                                    thread::sleep(Duration::from_millis(step_ms.min(200)));
-                                    if let Ok(mut guard) = map.lock() {
-                                        if let Some(entry) = guard.get_mut(&jid) {
-                                            if cancel.load(Ordering::SeqCst)
-                                                || entry.status.state == JobState::Cancelled
-                                            {
-                                                return;
-                                            }
-                                            entry.status.progress = Some(i as f32 / steps as f32);
-                                        }
-                                    }
-                                }
-                                if let Ok(mut guard) = map.lock() {
-                                    if let Some(entry) = guard.get_mut(&jid) {
-                                        if cancel.load(Ordering::SeqCst)
-                                            || entry.status.state == JobState::Cancelled
-                                        {
-                                            return;
-                                        }
-                                        entry.status.state = JobState::Completed;
-                                        entry.status.progress = Some(1.0);
-                                        entry.status.summary =
-                                            Some(format!("Completed {proto} decode window"));
-                                    }
-                                }
-                            },
-                        );
-                        (
-                            json!({ "async": true, "jobId": job_id, "protocol": spec.id, "freqHz": freq }),
-                            false,
-                        )
-                    } else {
-                        (
-                            json!({
-                                "protocol": spec.id,
-                                "status": spec.status,
-                                "freqHz": freq,
-                                "events": [],
-                                "note": if spec.status == DecoderStatus::Planned { "decoder is planned" } else { "no frames decoded in synthetic window" }
-                            }),
-                            false,
-                        )
-                    }
-                } else {
-                    (
-                        json!({ "error": format!("unknown protocol: {protocol}") }),
+                let Some(spec) = DecoderRegistry.get(protocol) else {
+                    return Self::wrap_tool_result(
+                        id,
+                        &json!({ "error": format!("unknown protocol: {protocol}") }),
                         true,
-                    )
+                    );
+                };
+                match freq_arg(&args, spec.default_freq_hz(self.region) as f64) {
+                    Ok(freq) => not_implemented(
+                        "rf_decode",
+                        "it cannot receive or decode anything over MCP yet; use \
+                         `cq-sentinel decode --decoder <id> --input <file>` or `--device <uri>`",
+                        &json!({ "protocol": spec.id, "freqHz": freq }),
+                    ),
+                    Err(err) => (json!({ "error": err }), true),
                 }
             }
-            "rf_listen" => {
-                let freq = match args.get("freqHz").and_then(Value::as_f64) {
-                    Some(v) => match validate_freq_hz(v, "freqHz") {
-                        Ok(f) => f,
-                        Err(err) => {
-                            return Self::wrap_tool_result(id, &json!({ "error": err }), true);
-                        }
-                    },
-                    None if args.get("freqHz").is_some() => {
-                        return Self::wrap_tool_result(
-                            id,
-                            &json!({ "error": "invalid freqHz: expected number" }),
-                            true,
-                        );
-                    }
-                    None => self.center_freq_hz as f64,
-                };
-                let mode = args.get("mode").and_then(Value::as_str).unwrap_or("nfm");
-                (
-                    json!({
-                        "freqHz": freq,
-                        "mode": mode,
-                        "snrDb": 12.4,
-                        "ctcssHz": Value::Null,
-                        "source": "sim:0",
-                    }),
-                    false,
-                )
-            }
+            "rf_listen" => match freq_arg(&args, self.center_freq_hz as f64) {
+                Ok(freq) => not_implemented(
+                    "rf_listen",
+                    "no receiver is attached to MCP, so there is no audio or SNR to report; use \
+                     `cq-sentinel tune`",
+                    &json!({ "freqHz": freq }),
+                ),
+                Err(err) => (json!({ "error": err }), true),
+            },
             "rf_satellite" => {
                 let action = args
                     .get("action")
                     .and_then(Value::as_str)
                     .unwrap_or("predict");
                 if action == "capture" {
-                    let sat = args
-                        .get("satellite")
-                        .and_then(Value::as_str)
-                        .unwrap_or("METEOR-M2 3")
-                        .to_string();
-                    let sat_job = sat.clone();
-                    let job_id = self.jobs.spawn(
-                        "satellite_capture",
-                        format!("Capturing {sat} pass"),
-                        move |cancel, map, jid| {
-                            for i in 1..=5 {
-                                if cancel.load(Ordering::SeqCst) {
-                                    return;
-                                }
-                                thread::sleep(Duration::from_millis(50));
-                                if let Ok(mut guard) = map.lock() {
-                                    if let Some(entry) = guard.get_mut(&jid) {
-                                        if cancel.load(Ordering::SeqCst)
-                                            || entry.status.state == JobState::Cancelled
-                                        {
-                                            return;
-                                        }
-                                        entry.status.progress = Some(i as f32 / 5.0);
-                                    }
-                                }
-                            }
-                            if let Ok(mut guard) = map.lock() {
-                                if let Some(entry) = guard.get_mut(&jid) {
-                                    if cancel.load(Ordering::SeqCst)
-                                        || entry.status.state == JobState::Cancelled
-                                    {
-                                        return;
-                                    }
-                                    entry.status.state = JobState::Completed;
-                                    entry.status.progress = Some(1.0);
-                                    entry.status.summary =
-                                        Some(format!("Completed simulated capture of {sat_job}"));
-                                }
-                            }
-                        },
-                    );
-                    (
-                        json!({ "action": "capture", "async": true, "jobId": job_id, "satellite": sat }),
-                        false,
+                    not_implemented(
+                        "rf_satellite capture",
+                        "nothing is received or recorded",
+                        &json!({ "action": "capture", "satellite": args.get("satellite") }),
                     )
                 } else {
                     let min_el = args
@@ -747,57 +645,21 @@ impl McpServer {
                             true,
                         );
                     }
-                    let tle = Tle::parse(SAMPLE_NOAA19_TLE).expect("built-in TLE");
-                    let obs = ObserverLocation {
-                        lat_deg: 40.4168,
-                        lon_deg: -3.7038,
-                        alt_m: 667.0,
-                    };
-                    let passes = predict_passes(
-                        &tle,
-                        obs,
-                        tle.epoch_unix_s,
-                        tle.epoch_unix_s + 24.0 * 3600.0,
-                        30.0,
-                        min_el,
-                        137_100_000.0,
-                    )
-                    .unwrap_or_default();
-                    (
-                        json!({ "action": "predict", "satellite": tle.name, "passes": passes }),
-                        false,
-                    )
+                    match predict_for(&args, min_el) {
+                        Ok(payload) => (payload, false),
+                        Err(err) => (json!({ "action": "predict", "error": err }), true),
+                    }
                 }
             }
-            "rf_job_status" => {
-                let job_id = JobId(
-                    args.get("jobId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                );
-                match self.jobs.get_status(&job_id) {
-                    Some(status) => (serde_json::to_value(status).unwrap_or_default(), false),
-                    None => (
-                        json!({ "error": format!("unknown jobId: {}", job_id.as_str()) }),
-                        true,
-                    ),
-                }
-            }
-            "rf_job_cancel" => {
-                let job_id = JobId(
-                    args.get("jobId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                );
-                match self.jobs.cancel(&job_id) {
-                    Some(status) => (serde_json::to_value(status).unwrap_or_default(), false),
-                    None => (
-                        json!({ "error": format!("unknown jobId: {}", job_id.as_str()) }),
-                        true,
-                    ),
-                }
+            "rf_job_status" | "rf_job_cancel" => {
+                let job_id = args.get("jobId").and_then(Value::as_str).unwrap_or("");
+                (
+                    json!({
+                        "error": format!("unknown jobId: {job_id}"),
+                        "note": "no MCP tool starts background jobs in this version",
+                    }),
+                    true,
+                )
             }
             "rf_tune" => {
                 let freq = match args.get("freqHz").and_then(Value::as_f64) {
@@ -842,40 +704,33 @@ impl McpServer {
                         "freqHz": self.center_freq_hz,
                         "mode": self.mode,
                         "bandwidthHz": self.bandwidth_hz,
+                        "hardwareTuned": false,
+                        "warning": "only the MCP session defaults changed; no receiver was tuned",
                     }),
                     false,
                 )
             }
-            "rf_vfo" => {
-                let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
-                (
-                    json!({
-                        "action": action,
-                        "slices": self.arbiter.slices("sim:0"),
-                    }),
+            "rf_vfo" => match args.get("action").and_then(Value::as_str) {
+                None | Some("list") => (
+                    json!({ "action": "list", "slices": self.arbiter.slices("sim:0"), "simulated": true }),
                     false,
-                )
-            }
-            "rf_record_replay" => {
-                let action = args
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .unwrap_or("replay_dump");
-                (
-                    json!({ "action": action, "status": "ok", "source": "sim:0" }),
-                    false,
-                )
-            }
-            "rf_sentinel" => {
-                let action = args
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .unwrap_or("status");
-                (
-                    json!({ "action": action, "running": self.attached_session.is_some(), "events": [] }),
-                    false,
-                )
-            }
+                ),
+                Some(action) => not_implemented(
+                    "rf_vfo",
+                    "only action 'list' exists; no slice was changed",
+                    &json!({ "action": action }),
+                ),
+            },
+            "rf_record_replay" => not_implemented(
+                "rf_record_replay",
+                "nothing was recorded or replayed; use `cq-sentinel record`",
+                &json!({ "action": args.get("action") }),
+            ),
+            "rf_sentinel" => not_implemented(
+                "rf_sentinel",
+                "no watch was started and no events exist; use `cq-sentinel watch`",
+                &json!({ "action": args.get("action") }),
+            ),
             "rf_panel" => {
                 let ws_url = args
                     .get("wsUrl")
@@ -900,6 +755,7 @@ impl McpServer {
                             "safetyMode": self.safety_mode,
                             "realRfTxAllowed": false,
                             "loopbackTxAllowed": self.safety_mode == McpSafetyMode::LoopbackTx,
+                            "loopbackTxImplemented": false,
                             "ituRegion": guard.region(),
                             "deadmanTimeoutMs": guard.deadman_timeout_ms(),
                         }),
@@ -913,14 +769,14 @@ impl McpServer {
                         }),
                         true,
                     ),
-                    (McpSafetyMode::LoopbackTx, "arm" | "disarm" | "send_cw") => (
-                        json!({
+                    (McpSafetyMode::LoopbackTx, "arm" | "disarm" | "send_cw") => not_implemented(
+                        "rf_tx_loopback",
+                        "nothing was armed or sent, not even in loopback",
+                        &json!({
                             "action": action,
                             "backend": "loopback",
                             "realRfTxAllowed": false,
-                            "status": "ok",
                         }),
-                        false,
                     ),
                     _ => (
                         json!({ "error": format!("unknown rf_tx_loopback action: {action}") }),
@@ -1028,6 +884,7 @@ pub fn run_mcp_stdio(allow_loopback_tx: bool, session_path: Option<PathBuf>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli_ops::sample_tle_at;
 
     fn call_line(server: &mut McpServer, raw: &str) -> Value {
         let reply = server.handle_line(raw).expect("expected JSON-RPC reply");
@@ -1217,81 +1074,127 @@ mod tests {
             &mut server,
             3,
             "rf_satellite",
-            &json!({ "action": "predict", "minElevationDeg": 10.0 }),
+            &json!({
+                "action": "predict",
+                "minElevationDeg": 0.0,
+                "tle": sample_tle_at(now_unix_s()),
+            }),
         );
         assert!(!is_err);
         assert_eq!(sat_payload["action"], "predict");
+        assert_ne!(sat_payload["passes"], json!([]));
     }
 
     #[test]
-    fn async_job_lifecycle_spawn_status_cancel_stays_cancelled() {
+    fn tools_that_do_nothing_say_so_instead_of_faking_a_result() {
+        let mut server = McpServer::new(McpSafetyMode::LoopbackTx, None);
+        for (tool, args) in [
+            (
+                "rf_listen",
+                json!({ "freqHz": 145_775_000.0, "mode": "nfm" }),
+            ),
+            ("rf_decode", json!({ "protocol": "aprs" })),
+            (
+                "rf_decode",
+                json!({ "protocol": "aprs", "durationMs": 6_000 }),
+            ),
+            (
+                "rf_satellite",
+                json!({ "action": "capture", "satellite": "NOAA 19" }),
+            ),
+            ("rf_record_replay", json!({ "action": "record" })),
+            ("rf_record_replay", json!({})),
+            ("rf_sentinel", json!({ "action": "start" })),
+            ("rf_sentinel", json!({})),
+            ("rf_vfo", json!({ "action": "create" })),
+            ("rf_tx_loopback", json!({ "action": "arm" })),
+            (
+                "rf_tx_loopback",
+                json!({ "action": "send_cw", "text": "CQ" }),
+            ),
+            ("rf_tx_loopback", json!({ "action": "disarm" })),
+        ] {
+            let (_, payload, is_err) = call_tool(&mut server, 1, tool, &args);
+            assert!(is_err, "{tool} {args} must be an error: {payload}");
+            assert_eq!(payload["implemented"], false, "{tool} {args}");
+            let error = payload["error"].as_str().unwrap_or("");
+            assert!(
+                error.starts_with("not implemented"),
+                "{tool} {args}: {error}"
+            );
+            for fabricated in ["snrDb", "jobId", "events", "status", "running", "async"] {
+                assert!(payload.get(fabricated).is_none(), "{tool}: {fabricated}");
+            }
+        }
+    }
+
+    #[test]
+    fn satellite_prediction_honours_the_requested_satellite() {
         let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        let mut predict = |args: &Value| call_tool(&mut server, 1, "rf_satellite", args);
+        let fresh = sample_tle_at(now_unix_s());
 
-        // Spawn satellite capture job.
-        let (_, cap, is_err) = call_tool(
-            &mut server,
-            1,
-            "rf_satellite",
-            &json!({ "action": "capture", "satellite": "NOAA 19" }),
-        );
-        assert!(!is_err);
-        assert_eq!(cap["async"], true);
-        let sat_job_id = cap["jobId"].as_str().expect("jobId").to_string();
+        // Without elements there is nothing to predict from, whatever the satellite.
+        for sat in ["METEOR-M2 3", "NOAA 19"] {
+            let (_, payload, is_err) = predict(&json!({ "action": "predict", "satellite": sat }));
+            assert!(is_err);
+            assert!(payload["error"].as_str().unwrap_or("").contains(sat));
+            assert!(payload.get("passes").is_none());
+        }
 
-        // Status immediately shows active/running job.
-        let (_, status_before, is_err) = call_tool(
-            &mut server,
-            2,
-            "rf_job_status",
-            &json!({ "jobId": sat_job_id }),
-        );
-        assert!(!is_err);
-        assert_eq!(status_before["jobId"], sat_job_id);
-        assert!(matches!(
-            status_before["state"].as_str(),
-            Some("running" | "queued")
-        ));
+        // Elements of another satellite are refused, not relabelled.
+        let (_, payload, is_err) =
+            predict(&json!({ "action": "predict", "satellite": "METEOR-M2 3", "tle": fresh }));
+        assert!(is_err, "{payload}");
 
-        // Cancel job and wait longer than the worker's 5*50ms duration to ensure
-        // the worker never overwrites Cancelled back to Completed.
-        let (_, cancelled, is_err) = call_tool(
-            &mut server,
-            3,
-            "rf_job_cancel",
-            &json!({ "jobId": sat_job_id }),
-        );
-        assert!(!is_err);
-        assert_eq!(cancelled["state"], "cancelled");
+        // Old elements are refused.
+        let stale = sample_tle_at(now_unix_s() - 60.0 * 86_400.0);
+        let (_, payload, is_err) =
+            predict(&json!({ "action": "predict", "satellite": "NOAA 19", "tle": stale }));
+        assert!(is_err);
+        assert!(payload["error"].as_str().unwrap_or("").contains("epoch"));
 
-        thread::sleep(Duration::from_millis(320));
-        let (_, status_after, is_err) = call_tool(
-            &mut server,
-            4,
-            "rf_job_status",
-            &json!({ "jobId": sat_job_id }),
-        );
-        assert!(!is_err);
-        assert_eq!(status_after["state"], "cancelled");
+        let before = now_unix_s();
+        let (_, payload, is_err) =
+            predict(&json!({ "action": "predict", "satellite": "noaa 19", "tle": fresh }));
+        assert!(!is_err, "{payload}");
+        assert_eq!(payload["noradId"], 33_591);
+        let passes = payload["passes"].as_array().expect("passes");
+        assert_ne!(passes, &[] as &[Value]);
+        for pass in passes {
+            let los = pass["los_unix_s"].as_f64().expect("los_unix_s");
+            assert!(
+                los >= before - 1.0 && los <= before + 25.0 * 3_600.0,
+                "{pass}"
+            );
+        }
+    }
 
-        // Async rf_decode (> 5 s) also spawns a cancellable job.
-        let (_, dec_job, is_err) = call_tool(
-            &mut server,
-            5,
-            "rf_decode",
-            &json!({ "protocol": "aprs", "durationMs": 6_000 }),
-        );
-        assert!(!is_err);
-        assert_eq!(dec_job["async"], true);
-        let dec_job_id = dec_job["jobId"].as_str().expect("dec jobId").to_string();
+    #[test]
+    fn simulator_results_are_labelled_and_never_cover_less_than_asked() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        for (tool, args) in [
+            ("rf_identify_signal", json!({ "freqHz": 145_775_000.0 })),
+            (
+                "rf_survey_band",
+                json!({ "startHz": 144e6, "endHz": 146e6 }),
+            ),
+        ] {
+            let (_, payload, is_err) = call_tool(&mut server, 1, tool, &args);
+            assert!(!is_err);
+            assert_eq!(payload["simulated"], true, "{tool}");
+            let warning = payload["warning"].as_str().unwrap_or("");
+            assert!(warning.contains("SIMULATED"), "{tool}: {payload}");
+        }
 
-        let (_, dec_cancelled, is_err) = call_tool(
-            &mut server,
-            6,
-            "rf_job_cancel",
-            &json!({ "jobId": dec_job_id }),
-        );
+        let wide = json!({ "startHz": 88e6, "endHz": 108e6 });
+        let (_, payload, is_err) = call_tool(&mut server, 2, "rf_survey_band", &wide);
+        assert!(is_err, "{payload}");
+
+        let (_, tuned, is_err) =
+            call_tool(&mut server, 3, "rf_tune", &json!({ "freqHz": 7_074_000.0 }));
         assert!(!is_err);
-        assert_eq!(dec_cancelled["state"], "cancelled");
+        assert_eq!(tuned["hardwareTuned"], false);
     }
 
     #[test]
@@ -1321,7 +1224,7 @@ mod tests {
             assert_eq!(payload["safetyMode"], "rx_only");
         }
 
-        // LoopbackTx mode allows only loopback actions and never permits real RF TX.
+        // LoopbackTx mode knows only loopback actions and never permits real RF TX.
         let mut loopback = McpServer::new(McpSafetyMode::LoopbackTx, None);
         let (_, lb_status, is_err) = call_tool(
             &mut loopback,
@@ -1340,7 +1243,8 @@ mod tests {
                 "rf_tx_loopback",
                 &json!({ "action": action, "backend": "hackrf", "realRf": true }),
             );
-            assert!(!is_err, "loopback action {action} should succeed");
+            assert!(is_err, "loopback action {action} does nothing yet");
+            assert_eq!(payload["implemented"], false);
             assert_eq!(payload["backend"], "loopback");
             assert_eq!(payload["realRfTxAllowed"], false);
         }
@@ -1666,9 +1570,6 @@ mod tests {
             call_tool(&mut corrupt_server, 2, "rf_status_and_hardware", &json!({}));
         assert!(!is_err);
         assert!(status["attachedSession"].is_null());
-        let (_, sentinel, is_err) = call_tool(&mut corrupt_server, 3, "rf_sentinel", &json!({}));
-        assert!(!is_err);
-        assert_eq!(sentinel["running"], false);
         let (_, panel, is_err) = call_tool(&mut corrupt_server, 4, "rf_panel", &json!({}));
         assert!(!is_err);
         assert_eq!(panel["wsUrl"], "ws://127.0.0.1:5259");

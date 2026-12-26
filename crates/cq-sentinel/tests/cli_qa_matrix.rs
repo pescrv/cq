@@ -339,7 +339,11 @@ fn qa_decode_help_list_synthetic_and_errors() {
 
 #[test]
 fn qa_sat_json_and_errors() {
-    let out = run_cmd(&["sat", "--hours", "12", "--min-el", "10", "--json"]);
+    // Predictions need elements: without a file there is an error, not 2025's NOAA 19.
+    let err = assert_json_error(&["sat", "--hours", "12", "--json"], "sat");
+    assert!(err["error"].as_str().unwrap_or("").contains("--tle"));
+
+    let out = run_cmd(&["sat", "--demo", "--hours", "12", "--min-el", "10", "--json"]);
     assert!(
         out.status.success(),
         "stderr={}",
@@ -347,9 +351,14 @@ fn qa_sat_json_and_errors() {
     );
     let val: Value = serde_json::from_slice(&out.stdout).expect("sat JSON");
     assert_eq!(val["command"], "sat");
-    assert!(val["passes"].is_array());
+    assert_eq!(val["demo"], true);
+    let passes = val["passes"].as_array().expect("passes");
+    assert_ne!(passes, &[] as &[Value]);
+    assert!(passes[0]["aosUtc"]
+        .as_str()
+        .is_some_and(|t| t.ends_with('Z')));
 
-    assert_json_error(&["sat", "--lat", "999", "--json"], "sat");
+    assert_json_error(&["sat", "--demo", "--lat", "999", "--json"], "sat");
 }
 
 #[test]
