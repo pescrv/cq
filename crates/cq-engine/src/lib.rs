@@ -51,6 +51,8 @@ pub const USABLE_PASSBAND_RATIO: f64 = 0.42;
 pub enum ArbiterError {
     #[error("unknown device: {0}")]
     UnknownDevice(String),
+    #[error("invalid sample rate: {0} Hz")]
+    InvalidSampleRate(u32),
     #[error("device {device_id} is busy under higher/equal priority lease ({held_by} @ {held_priority:?})")]
     LeaseDenied {
         device_id: String,
@@ -133,6 +135,9 @@ impl DeviceArbiter {
         if !self.devices.contains_key(device_id) {
             return Err(ArbiterError::UnknownDevice(device_id.to_string()));
         }
+        if sample_rate_hz == 0 {
+            return Err(ArbiterError::InvalidSampleRate(sample_rate_hz));
+        }
 
         let preempted = if let Some(current) = self.leases.get(device_id) {
             if priority <= current.priority {
@@ -174,11 +179,12 @@ impl DeviceArbiter {
             .get(device_id)
             .ok_or_else(|| ArbiterError::NoActiveLease(device_id.to_string()))?;
 
-        let offset = freq_hz.abs_diff(lease.center_freq_hz) as f64;
-        let half_bw = f64::from(bandwidth_hz) / 2.0;
-        let usable_half = f64::from(lease.sample_rate_hz) * USABLE_PASSBAND_RATIO;
-
-        if offset + half_bw > usable_half {
+        if !within_usable_passband(
+            lease.center_freq_hz,
+            lease.sample_rate_hz,
+            freq_hz,
+            bandwidth_hz,
+        ) {
             return Err(ArbiterError::OutsideUsablePassband {
                 freq_hz,
                 bandwidth_hz,
@@ -217,7 +223,7 @@ impl DeviceArbiter {
     }
 
     fn alloc_id(&mut self) -> u64 {
-        self.next_id += 1;
+        self.next_id = self.next_id.saturating_add(1);
         self.next_id
     }
 }
@@ -315,6 +321,216 @@ mod tests {
         let outside = arb.attach_vfo_slice("rtlsdr:0", "adsb", 1_090_000_000, 2_000_000);
         assert!(matches!(
             outside,
+            Err(ArbiterError::OutsideUsablePassband { .. })
+        ));
+    }
+
+    fn second_device() -> DeviceInfo {
+        DeviceInfo {
+            id: "hackrf:0".to_string(),
+            label: "HackRF One".to_string(),
+            driver: "sim".to_string(),
+            min_freq_hz: 1_000_000,
+            max_freq_hz: 6_000_000_000,
+            max_sample_rate_hz: 20_000_000,
+            role: DeviceRole::Shared,
+            can_tx: true,
+        }
+    }
+
+    #[test]
+    fn rejects_zero_sample_rate_without_disrupting_active_lease() {
+        let mut arb = DeviceArbiter::new();
+        arb.register_device(test_device());
+
+        assert_eq!(
+            arb.acquire_lease("missing:0", "ui", LeasePriority::Ui, 145_700_000, 2_048_000),
+            Err(ArbiterError::UnknownDevice("missing:0".to_string()))
+        );
+        assert_eq!(
+            arb.acquire_lease("rtlsdr:0", "ui", LeasePriority::Ui, 145_700_000, 0),
+            Err(ArbiterError::InvalidSampleRate(0))
+        );
+        assert!(arb.active_lease("rtlsdr:0").is_none());
+
+        let (active, _) = arb
+            .acquire_lease("rtlsdr:0", "ui", LeasePriority::Ui, 145_700_000, 2_000_000)
+            .expect("valid lease");
+        let slice = arb
+            .attach_vfo_slice("rtlsdr:0", "r7", 145_775_000, 12_500)
+            .expect("slice");
+
+        // Higher-priority zero-rate acquisition must fail before preempting or dropping slices.
+        assert_eq!(
+            arb.acquire_lease("rtlsdr:0", "sat", LeasePriority::SatPass, 137_900_000, 0),
+            Err(ArbiterError::InvalidSampleRate(0))
+        );
+        assert_eq!(arb.active_lease("rtlsdr:0"), Some(&active));
+        assert_eq!(arb.slices("rtlsdr:0"), std::slice::from_ref(&slice));
+    }
+
+    #[test]
+    fn alloc_id_saturates_without_overflow_or_wraparound() {
+        let mut arb = DeviceArbiter::new();
+        assert_eq!(arb.alloc_id(), 1);
+        assert_eq!(arb.alloc_id(), 2);
+
+        arb.next_id = u64::MAX - 1;
+        assert_eq!(arb.alloc_id(), u64::MAX);
+        assert_eq!(arb.alloc_id(), u64::MAX);
+    }
+
+    #[test]
+    fn handles_stale_double_and_cross_device_release() {
+        let mut arb = DeviceArbiter::new();
+        arb.register_device(test_device());
+        arb.register_device(second_device());
+
+        assert!(!arb.release_lease("missing:0", 1));
+        assert!(!arb.release_lease("rtlsdr:0", 0));
+
+        let (rtl_idle, _) = arb
+            .acquire_lease(
+                "rtlsdr:0",
+                "idle",
+                LeasePriority::IdleScan,
+                145_700_000,
+                2_000_000,
+            )
+            .expect("rtl idle");
+        let (hackrf_ui, _) = arb
+            .acquire_lease("hackrf:0", "ui", LeasePriority::Ui, 435_000_000, 2_000_000)
+            .expect("hackrf ui");
+        assert_ne!(rtl_idle.lease_id, hackrf_ui.lease_id);
+
+        // Cross-device release must fail and leave the other device untouched.
+        assert!(!arb.release_lease("hackrf:0", rtl_idle.lease_id));
+        assert_eq!(arb.active_lease("hackrf:0"), Some(&hackrf_ui));
+
+        // Preempt rtlsdr:0 and verify stale release cannot drop the new lease or its slices.
+        let (rtl_sat, prev) = arb
+            .acquire_lease(
+                "rtlsdr:0",
+                "sat",
+                LeasePriority::SatPass,
+                137_900_000,
+                2_000_000,
+            )
+            .expect("rtl sat");
+        assert_eq!(prev, Some(rtl_idle.clone()));
+        let sat_slice = arb
+            .attach_vfo_slice("rtlsdr:0", "apt", 137_912_500, 40_000)
+            .expect("sat slice");
+
+        assert!(!arb.release_lease("rtlsdr:0", rtl_idle.lease_id));
+        assert_eq!(arb.active_lease("rtlsdr:0"), Some(&rtl_sat));
+        assert_eq!(arb.slices("rtlsdr:0"), std::slice::from_ref(&sat_slice));
+
+        // First valid release succeeds and clears slices; second release is a no-op.
+        assert!(arb.release_lease("rtlsdr:0", rtl_sat.lease_id));
+        assert!(arb.active_lease("rtlsdr:0").is_none());
+        assert_eq!(arb.slices("rtlsdr:0"), []);
+        assert!(!arb.release_lease("rtlsdr:0", rtl_sat.lease_id));
+    }
+
+    #[test]
+    fn enforces_full_priority_preemption_chain_and_slice_eviction() {
+        let mut arb = DeviceArbiter::new();
+        arb.register_device(second_device());
+
+        let chain = [
+            ("idle", LeasePriority::IdleScan),
+            ("mcp", LeasePriority::Mcp),
+            ("ui", LeasePriority::Ui),
+            ("sat", LeasePriority::SatPass),
+            ("tx", LeasePriority::Tx),
+        ];
+
+        let mut prev_lease: Option<HardwareLease> = None;
+        for (idx, &(owner, prio)) in chain.iter().enumerate() {
+            let (lease, preempted) = arb
+                .acquire_lease("hackrf:0", owner, prio, 145_700_000, 2_000_000)
+                .expect("preempt strictly higher priority");
+            assert_eq!(preempted, prev_lease);
+            // Preemption must have evicted any slices from the prior holder.
+            assert_eq!(arb.slices("hackrf:0"), []);
+
+            // Equal and all strictly lower priorities must be denied without evicting slices.
+            let slice = arb
+                .attach_vfo_slice("hackrf:0", owner, 145_700_000, 12_500)
+                .expect("attach slice");
+            for &(_, lower_or_eq) in &chain[..=idx] {
+                assert_eq!(
+                    arb.acquire_lease("hackrf:0", "intruder", lower_or_eq, 435_000_000, 2_000_000),
+                    Err(ArbiterError::LeaseDenied {
+                        device_id: "hackrf:0".to_string(),
+                        held_by: owner.to_string(),
+                        held_priority: prio,
+                    })
+                );
+            }
+            assert_eq!(arb.active_lease("hackrf:0"), Some(&lease));
+            assert_eq!(arb.slices("hackrf:0"), std::slice::from_ref(&slice));
+
+            prev_lease = Some(lease);
+        }
+
+        let tx_lease = prev_lease.expect("tx lease");
+        assert!(arb.release_lease("hackrf:0", tx_lease.lease_id));
+        assert!(arb.active_lease("hackrf:0").is_none());
+        assert_eq!(arb.slices("hackrf:0"), []);
+    }
+
+    #[test]
+    fn vfo_slice_passband_boundary_and_extreme_values() {
+        let mut arb = DeviceArbiter::new();
+        arb.register_device(test_device());
+
+        assert_eq!(
+            arb.attach_vfo_slice("rtlsdr:0", "r7", 145_700_000, 12_500),
+            Err(ArbiterError::NoActiveLease("rtlsdr:0".to_string()))
+        );
+        assert!(!within_usable_passband(145_700_000, 0, 145_700_000, 0));
+
+        // At Fs = 2_000_000 Hz, usable half-passband is exactly ±840_000 Hz.
+        let center = 145_700_000;
+        let sr = 2_000_000;
+        arb.acquire_lease("rtlsdr:0", "watch", LeasePriority::IdleScan, center, sr)
+            .expect("lease");
+
+        // Exact lower and upper edges with 20 kHz bandwidth (offset 830 kHz + half_bw 10 kHz == 840 kHz).
+        assert!(arb
+            .attach_vfo_slice("rtlsdr:0", "edge-hi", center + 830_000, 20_000)
+            .is_ok());
+        assert!(arb
+            .attach_vfo_slice("rtlsdr:0", "edge-lo", center - 830_000, 20_000)
+            .is_ok());
+        // Zero-bandwidth center marker fits cleanly (bandwidth_hz is u32, so negative/NaN is unrepresentable).
+        assert!(arb
+            .attach_vfo_slice("rtlsdr:0", "dc-marker", center, 0)
+            .is_ok());
+
+        // 1 Hz past either edge must fail.
+        assert!(matches!(
+            arb.attach_vfo_slice("rtlsdr:0", "over-hi", center + 830_001, 20_000),
+            Err(ArbiterError::OutsideUsablePassband { .. })
+        ));
+        assert!(matches!(
+            arb.attach_vfo_slice("rtlsdr:0", "over-lo", center - 830_001, 20_000),
+            Err(ArbiterError::OutsideUsablePassband { .. })
+        ));
+
+        // Extreme bandwidth and frequency values fail cleanly without overflow/panic.
+        assert!(matches!(
+            arb.attach_vfo_slice("rtlsdr:0", "huge-bw", center, u32::MAX),
+            Err(ArbiterError::OutsideUsablePassband { .. })
+        ));
+        assert!(matches!(
+            arb.attach_vfo_slice("rtlsdr:0", "max-freq", u64::MAX, 0),
+            Err(ArbiterError::OutsideUsablePassband { .. })
+        ));
+        assert!(matches!(
+            arb.attach_vfo_slice("rtlsdr:0", "zero-freq", 0, 0),
             Err(ArbiterError::OutsideUsablePassband { .. })
         ));
     }
