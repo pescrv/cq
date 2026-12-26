@@ -83,37 +83,59 @@ pub fn run_engine_self_test() -> DoctorCheck {
 /// Build a safe, non-destructive remediation plan from diagnostic findings (dry-run only).
 pub fn build_fix_plan(checks: &[DoctorCheck]) -> Vec<DoctorCheck> {
     let mut actions = Vec::new();
+    let mut manual_only = 0usize;
     for check in checks {
-        let Some(remediation) = &check.remediation else {
+        if !matches!(check.status, CheckStatus::Warn | CheckStatus::Fail) {
+            continue;
+        }
+        let Some(remediation) = check
+            .remediation
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            manual_only += 1;
             continue;
         };
-        if matches!(check.status, CheckStatus::Warn | CheckStatus::Fail) {
-            actions.push(DoctorCheck {
-                id: format!("fix_plan_{}", check.id),
-                status: CheckStatus::Info,
-                summary: format!(
-                    "[dry-run] Would remediate `{}` (no system files modified)",
-                    check.id
-                ),
-                remediation: Some(remediation.clone()),
-            });
-        }
+        actions.push(DoctorCheck {
+            id: format!("fix_plan_{}", check.id),
+            status: CheckStatus::Info,
+            summary: format!(
+                "[dry-run] Would remediate `{}` (no system files modified)",
+                check.id
+            ),
+            remediation: Some(remediation.to_string()),
+        });
     }
 
-    if actions.is_empty() {
+    if actions.is_empty() && manual_only == 0 {
         actions.push(DoctorCheck {
             id: "doctor_fix_plan".to_string(),
             status: CheckStatus::Pass,
             summary: "[dry-run] No host remediations required; system state is clean".to_string(),
             remediation: None,
         });
-    } else {
+    } else if actions.is_empty() {
         actions.push(DoctorCheck {
             id: "doctor_fix_plan".to_string(),
             status: CheckStatus::Info,
             summary: format!(
-                "[dry-run] {} remediation step(s) planned; run the listed commands manually with appropriate privileges",
-                actions.len()
+                "[dry-run] No automated remediations available; {manual_only} warning/failure check(s) require manual inspection"
+            ),
+            remediation: None,
+        });
+    } else {
+        let planned = actions.len();
+        let suffix = if manual_only > 0 {
+            format!(" ({manual_only} additional check(s) require manual inspection)")
+        } else {
+            String::new()
+        };
+        actions.push(DoctorCheck {
+            id: "doctor_fix_plan".to_string(),
+            status: CheckStatus::Info,
+            summary: format!(
+                "[dry-run] {planned} remediation step(s) planned{suffix}; run the listed commands manually with appropriate privileges"
             ),
             remediation: None,
         });
@@ -223,5 +245,75 @@ mod tests {
         assert_eq!(plan[0].id, "doctor_fix_plan");
         assert_eq!(plan[0].status, CheckStatus::Pass);
         assert!(plan[0].summary.contains("[dry-run]"));
+    }
+
+    #[test]
+    fn build_fix_plan_handles_blank_and_missing_remediations_and_non_ascii_paths() {
+        let checks = vec![
+            DoctorCheck {
+                id: "engine_selftest".to_string(),
+                status: CheckStatus::Fail,
+                summary: "Permission denied reading /tmp/señal_📡/capture".to_string(),
+                remediation: Some("   ".to_string()),
+            },
+            DoctorCheck {
+                id: "missing_dir".to_string(),
+                status: CheckStatus::Warn,
+                summary: "Directory missing".to_string(),
+                remediation: None,
+            },
+        ];
+
+        let plan = build_fix_plan(&checks);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].id, "doctor_fix_plan");
+        assert_eq!(plan[0].status, CheckStatus::Info);
+        assert!(plan[0].summary.contains("[dry-run]"));
+        assert!(plan[0].summary.contains("2 warning/failure"));
+        assert!(!plan[0].summary.contains("clean"));
+
+        let with_non_ascii = vec![
+            DoctorCheck {
+                id: "udev_rules".to_string(),
+                status: CheckStatus::Warn,
+                summary: "Missing rule".to_string(),
+                remediation: Some(
+                    "  sudo cp '/opt/señal/60-cq-sdr.rules' /etc/udev/rules.d/  ".to_string(),
+                ),
+            },
+            DoctorCheck {
+                id: "unwritable_cache".to_string(),
+                status: CheckStatus::Fail,
+                summary: "Read-only filesystem".to_string(),
+                remediation: None,
+            },
+        ];
+        let mixed = build_fix_plan(&with_non_ascii);
+        assert_eq!(mixed.len(), 2);
+        assert_eq!(
+            mixed[0].remediation.as_deref(),
+            Some("sudo cp '/opt/señal/60-cq-sdr.rules' /etc/udev/rules.d/")
+        );
+        assert!(mixed[0].summary.contains("[dry-run]"));
+        assert!(mixed[1].summary.contains("1 remediation step(s) planned"));
+        assert!(mixed[1]
+            .summary
+            .contains("1 additional check(s) require manual inspection"));
+        assert!(mixed.iter().all(|c| c.status != CheckStatus::Fail));
+    }
+
+    #[test]
+    fn build_fix_plan_is_idempotent_on_its_own_output() {
+        let initial = vec![DoctorCheck {
+            id: "udev_rules".to_string(),
+            status: CheckStatus::Warn,
+            summary: "Missing".to_string(),
+            remediation: Some("echo install".to_string()),
+        }];
+        let mut combined = initial.clone();
+        combined.extend(build_fix_plan(&initial));
+        let second = build_fix_plan(&combined);
+        assert_eq!(second.len(), 2);
+        assert_eq!(second[0].id, "fix_plan_udev_rules");
     }
 }
