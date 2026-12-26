@@ -592,7 +592,7 @@ fn qa_broken_pipe_exits_zero_without_panic() {
     for args in [
         &["decode", "--list", "--json"][..],
         &["spectrum", "--json"][..],
-        &["watch", "--ticks", "3", "--json"][..],
+        &["watch", "--device", "sim", "--ticks", "3", "--json"][..],
     ] {
         let mut child = Command::new(bin_path())
             .args(args)

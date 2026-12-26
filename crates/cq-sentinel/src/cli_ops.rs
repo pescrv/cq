@@ -1,10 +1,11 @@
-//! One-shot and streaming CLI subcommands (`spectrum`, `tune`, `scan`, `decode`, `record`, `sat`, `watch`).
+//! One-shot and streaming CLI subcommands (`spectrum`, `tune`, `scan`, `decode`, `record`, `sat`).
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::mpsc::sync_channel;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cq_decoders::{DecodedEvent, DecoderKind, DecoderRegistry, DecoderSpec, DecoderStatus};
 use cq_dsp::{
@@ -12,12 +13,11 @@ use cq_dsp::{
     SpectrumConfig, SpectrumEngine, WindowType,
 };
 use cq_engine::{
-    generate_doppler_schedule, predict_passes, AudioFormat, Bandplan, DeviceArbiter,
-    InstantReplayBuffer, InstantReplayConfig, JsonlEventLog, MemoryEventLog, ObserverLocation,
-    PassWindow, Tle, WatchConfig, WatchMachine, WavWriter,
+    generate_doppler_schedule, predict_passes, AudioFormat, Bandplan, InstantReplayBuffer,
+    InstantReplayConfig, ObserverLocation, PassWindow, Tle, WavWriter,
 };
 use cq_hw::{HwError, SdrBackend, SigMfDataType, SigMfSink, TxSafetyInterlock};
-use cq_protocol::ItuRegion;
+use cq_protocol::{DeviceInfo, DeviceRole, ItuRegion};
 use num_complex::Complex32;
 use serde_json::{json, Map, Value};
 
@@ -40,6 +40,8 @@ const SETTLE_SECONDS: f64 = 0.1;
 
 /// IQ blocks buffered between the capture thread and the decoder (20 ms each).
 const CAPTURE_QUEUE_BLOCKS: usize = 250;
+/// How often a waiting stream checks whether it was asked to stop.
+const STOP_POLL: Duration = Duration::from_millis(100);
 
 /// TLE age in days above which predictions are flagged, and refused.
 const TLE_WARN_DAYS: f64 = 3.0;
@@ -285,24 +287,51 @@ fn warn_simulated(command: &str) {
 }
 
 /// IQ source for commands that receive one channel: a live device or a recording.
-enum ChannelSource {
+pub(crate) enum ChannelSource {
     Device(Box<dyn SdrBackend>),
     File(Box<IqFileReader>),
 }
 
 /// A [`ChannelSource`] with its true tuning.
-struct OpenedChannel {
-    source: ChannelSource,
-    id: String,
-    sample_rate_hz: u32,
-    center_freq_hz: u64,
+pub(crate) struct OpenedChannel {
+    pub(crate) source: ChannelSource,
+    pub(crate) id: String,
+    pub(crate) sample_rate_hz: u32,
+    pub(crate) center_freq_hz: u64,
+}
+
+impl OpenedChannel {
+    /// UTC time of a recording's first sample, when its metadata says.
+    pub(crate) fn recorded_start_unix_s(&self) -> Option<f64> {
+        match &self.source {
+            ChannelSource::File(reader) => reader.start_utc().and_then(parse_utc),
+            ChannelSource::Device(_) => None,
+        }
+    }
+
+    /// Description of the source for the device arbiter.
+    pub(crate) fn device_info(&self) -> DeviceInfo {
+        match &self.source {
+            ChannelSource::Device(device) => device.info().clone(),
+            ChannelSource::File(_) => DeviceInfo {
+                id: self.id.clone(),
+                label: "IQ recording".to_string(),
+                driver: "file".to_string(),
+                min_freq_hz: 0,
+                max_freq_hz: u64::MAX,
+                max_sample_rate_hz: self.sample_rate_hz,
+                role: DeviceRole::Sentinel,
+                can_tx: false,
+            },
+        }
+    }
 }
 
 /// Opens the source for receiving `bandwidth_hz` around `freq_hz`.
 ///
 /// Real receivers are tuned beside the channel to keep the DC spike out of it and have their
 /// first samples discarded. Recordings keep the centre frequency and rate of their metadata.
-fn open_channel(
+pub(crate) fn open_channel(
     uri: &DeviceUri,
     freq_hz: Option<u64>,
     default_freq_hz: u64,
@@ -568,7 +597,7 @@ fn tune_to_audio(
     let mut audio = Vec::new();
     let mut audio_frames = 0u64;
     let mut write_error = None;
-    let result = stream_iq(opened.source, fs, Some(duration_s), |iq, _| {
+    let result = stream_iq(opened.source, fs, Some(duration_s), None, |iq, _| {
         audio.clear();
         receiver.process(iq, &mut audio);
         audio_frames += audio.len() as u64;
@@ -598,7 +627,7 @@ fn tune_to_audio(
 }
 
 /// How a finished stream compared with what was asked for.
-struct Streamed {
+pub(crate) struct Streamed {
     samples: u64,
     seconds: f64,
     /// Wall-clock time the capture took beyond its sample count, for live devices.
@@ -627,20 +656,22 @@ impl Streamed {
 ///
 /// `consume` gets each block with the Unix time of its first sample (`None` for recordings) and
 /// returns `false` to stop. Live devices are read on their own thread, so slow decoding does not
-/// stall the receiver.
-fn stream_iq(
+/// stall the receiver. Setting `stop` ends the stream, even while waiting for samples.
+pub(crate) fn stream_iq(
     source: ChannelSource,
     sample_rate_hz: u32,
     duration_s: Option<f64>,
+    stop: Option<&AtomicBool>,
     mut consume: impl FnMut(&[Complex32], Option<f64>) -> bool,
 ) -> Result<Streamed, String> {
     let fs = f64::from(sample_rate_hz);
+    let stopped = || stop.is_some_and(|s| s.load(Ordering::SeqCst));
     let mut remaining = duration_s.map_or(u64::MAX, |d| (d * fs).round() as u64);
     let mut samples = 0u64;
     let mut late_seconds = 0.0;
     match source {
         ChannelSource::File(mut reader) => {
-            while remaining > 0 {
+            while remaining > 0 && !stopped() {
                 let block = reader.read_iq(remaining.min(STREAM_CHUNK_SAMPLES as u64) as usize)?;
                 if block.is_empty() {
                     break;
@@ -670,7 +701,12 @@ fn stream_iq(
                 }
             });
             let mut start = None;
-            for (block, arrived) in &rx {
+            while !stopped() {
+                let (block, arrived) = match rx.recv_timeout(STOP_POLL) {
+                    Ok(received) => received,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
                 let block = match block {
                     Ok(b) => b,
                     Err(HwError::EndOfStream) => break,
@@ -687,10 +723,13 @@ fn stream_iq(
                 }
             }
             drop(rx);
-            let _ = reader.join();
+            // A stalled receiver must not delay a shutdown; process exit reclaims the thread.
+            if !stopped() {
+                let _ = reader.join();
+            }
         }
     }
-    if samples == 0 {
+    if samples == 0 && !stopped() {
         return Err("the source delivered no samples".to_string());
     }
     Ok(Streamed {
@@ -1012,18 +1051,24 @@ fn run_decode_iq(
     let mut started = false;
     let mut events = Vec::new();
     let mut open = true;
-    let streamed = stream_iq(opened.source, fs, duration_s, |iq, first_sample_at| {
-        if let (false, Some(t0)) = (started, first_sample_at) {
-            if let Ok(live) = open_session(TimeBase::Utc(t0)) {
-                session = live;
+    let streamed = stream_iq(
+        opened.source,
+        fs,
+        duration_s,
+        None,
+        |iq, first_sample_at| {
+            if let (false, Some(t0)) = (started, first_sample_at) {
+                if let Ok(live) = open_session(TimeBase::Utc(t0)) {
+                    session = live;
+                }
             }
-        }
-        started = true;
-        let found = session.push_iq(iq);
-        open = emit(&found);
-        events.extend(found);
-        open
-    })?;
+            started = true;
+            let found = session.push_iq(iq);
+            open = emit(&found);
+            events.extend(found);
+            open
+        },
+    )?;
     if open {
         let found = session.finish();
         emit(&found);
@@ -1851,91 +1896,6 @@ pub fn cmd_sat(args: &SatArgs<'_>) -> ExitCode {
     }
 }
 
-pub fn cmd_watch(
-    freq_hz: u64,
-    sample_rate_hz: u32,
-    ticks: u32,
-    device: Option<&str>,
-    log_path: Option<&str>,
-    json_out: bool,
-) -> ExitCode {
-    if sample_rate_hz == 0 {
-        return emit_err("watch", "--sample-rate must be greater than 0", json_out);
-    }
-    let source = match open_source(device, None, freq_hz, sample_rate_hz) {
-        Ok(s) => s,
-        Err(err) => return emit_err("watch", &err, json_out),
-    };
-    let dev_info = source.info().clone();
-    let dev_id = dev_info.id.clone();
-    let mut arb = DeviceArbiter::new();
-    arb.register_device(dev_info);
-
-    let mut cfg = WatchConfig::new(dev_id.clone(), ItuRegion::ItuR1Es, freq_hz);
-    cfg.idle_sample_rate_hz = sample_rate_hz;
-
-    let mut machine = match WatchMachine::new(cfg) {
-        Ok(m) => m,
-        Err(err) => return emit_err("watch", &err.to_string(), json_out),
-    };
-
-    if let Some(path) = log_path {
-        match JsonlEventLog::open(path) {
-            Ok(log) => machine = machine.with_event_log(Box::new(log)),
-            Err(err) => return emit_err("watch", &err.to_string(), json_out),
-        }
-    } else {
-        machine = machine.with_event_log(Box::new(MemoryEventLog::new()));
-    }
-
-    let now = now_unix_s();
-    let start_ev = match machine.start(&mut arb, now) {
-        Ok(e) => e,
-        Err(err) => return emit_err("watch", &err.to_string(), json_out),
-    };
-    let start_status = if json_out {
-        stdout_writeln(&serde_json::to_string(&start_ev).unwrap_or_default())
-    } else {
-        stdout_writeln(&format!("watch: started on {dev_id} @ {freq_hz} Hz"))
-    };
-    match start_status {
-        StdoutStatus::Ok => {}
-        other => return stdout_exit_code(other),
-    }
-
-    let total_ticks = ticks.max(1);
-    for i in 1..=total_ticks {
-        match machine.tick(&mut arb, now + f64::from(i)) {
-            Ok(events) => {
-                for ev in events {
-                    let ev_status = if json_out {
-                        stdout_writeln(&serde_json::to_string(&ev).unwrap_or_default())
-                    } else {
-                        stdout_writeln(&format!("watch: event {:?}", ev.event))
-                    };
-                    match ev_status {
-                        StdoutStatus::Ok => {}
-                        other => return stdout_exit_code(other),
-                    }
-                }
-            }
-            Err(err) => return emit_err("watch", &err.to_string(), json_out),
-        }
-    }
-
-    if let Ok(stop_ev) = machine.stop(&mut arb, now + f64::from(total_ticks) + 1.0) {
-        let stop_status = if json_out {
-            stdout_writeln(&serde_json::to_string(&stop_ev).unwrap_or_default())
-        } else {
-            stdout_writeln(&format!(
-                "watch: stopped cleanly after {total_ticks} tick(s)"
-            ))
-        };
-        return stdout_exit_code(stop_status);
-    }
-    ExitCode::SUCCESS
-}
-
 fn emit_err(command: &str, message: &str, json_out: bool) -> ExitCode {
     if json_out {
         let _ = stdout_writeln(&json!({ "error": message, "command": command }).to_string());
@@ -2107,10 +2067,6 @@ mod tests {
                 None,
                 true
             ),
-            ExitCode::FAILURE
-        );
-        assert_eq!(
-            cmd_watch(145_775_000, 0, 1, None, None, true),
             ExitCode::FAILURE
         );
         assert_eq!(
