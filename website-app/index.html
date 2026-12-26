@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#09090b">
   <title>CQ — Native Rust SDR workstation &amp; daemon (cqradio.app)</title>
-  <meta name="description" content="Home of CQ Studio and CQ Sentinel. A single-binary Rust SDR engine with a thin desktop client. Offline-first, account-free, zero telemetry. Private Alpha.">
+  <meta name="description" content="Home of CQ Studio and CQ Sentinel. A single-binary Rust SDR engine with a thin client. Offline-first, account-free, zero telemetry. Private Alpha; many features unfinished.">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -46,7 +46,7 @@
         <p class="lead">
           <strong>CQ Studio</strong> is a thin desktop workstation powered by
           <strong>CQ Sentinel</strong> &mdash; a single native Rust binary that runs the DSP,
-          arbitrates real SDR hardware, and serves Thin-Stream frames over localhost or your LAN.
+          talks to an RTL-SDR through <code>rtl_tcp</code>, and serves Thin-Stream frames over localhost or your LAN. Audio and live decoding are not connected yet.
           No ffmpeg, no Python glue, no accounts, no telemetry.
         </p>
 
@@ -71,7 +71,7 @@
             <div class="window-dots" aria-hidden="true">
               <span></span><span></span><span></span>
             </div>
-            <div class="window-title">cq-sentinel &mdash; Phase 0 bootstrap</div>
+            <div class="window-title">cq-sentinel &mdash; self-test</div>
             <button type="button" class="copy-btn" data-copy="cq-sentinel doctor --json" aria-label="Copy command">
               Copy
             </button>
@@ -122,7 +122,7 @@
         <div class="section-head">
           <h2>Two parts, one engine</h2>
           <p>
-            Closing the desktop window never drops a recording, a satellite pass, or an active receiver.
+            The engine and the UI are separate processes. Several features below are not finished.
           </p>
         </div>
 
@@ -130,9 +130,8 @@
           <article class="surface">
             <img class="lockup" src="/assets/cq-sentinel.svg" alt="CQ Sentinel" width="360" height="64">
             <p>
-              Headless CLI, autonomous <code>watch</code> daemon, Thin-Stream server
-              (<code>serve</code>), and deterministic RX-only MCP server (<code>mcp</code>).
-              Runs next to the antenna on a Raspberry Pi, shack PC, or server.
+              Headless CLI and Thin-Stream server (<code>serve</code>). The <code>watch</code> and RX-only MCP
+              (<code>mcp</code>) commands do not use real RF yet.
             </p>
             <div class="meta-row">
               <span>AGPL-3.0-or-later</span>
@@ -144,8 +143,8 @@
             <img class="lockup" src="/assets/cq-studio.svg" alt="CQ Studio" width="360" height="64">
             <p>
               Cross-platform Tauri v2 desktop client built as a thin consumer of
-              <code>cq-sentinel serve</code>. Designed for crisp waterfall inspection,
-              multi-VFO tuning, and progressive satellite imagery.
+              <code>cq-sentinel serve</code>. Waterfall inspection today; audio,
+              decoders and satellite imagery are not connected yet.
             </p>
             <div class="meta-row">
               <span>AGPL-3.0-or-later</span>
@@ -269,66 +268,25 @@
         <div class="section-head">
           <h2>Honest capability matrix</h2>
           <p>
-            No roadmaps dressed up as shipped features. Status reflects what is actually verified in CI or on physical hardware right now.
+            Status reflects what was verified locally or on physical hardware.
           </p>
         </div>
 
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Area</th>
-                <th>Scope</th>
-                <th>Current Status</th>
-                <th>Target</th>
-              </tr>
-            </thead>
+            <thead><tr><th>Area</th><th>State</th><th>Evidence</th></tr></thead>
             <tbody>
-              <tr>
-                <td>Engine core</td>
-                <td><code>SimDevice</code>, lock-free <code>IqRing</code>, <code>DeviceArbiter</code>, <code>doctor --json</code></td>
-                <td><span class="badge badge-ok">CI Verified</span></td>
-                <td>Phase 0</td>
-              </tr>
-              <tr>
-                <td>Blog V4 (R828D + HF)</td>
-                <td>Static <code>rtl-sdr-blog</code> + <code>libusb-1.0</code>, 60-min @ 2.4 MSPS soak</td>
-                <td><span class="badge badge-warn">Scaffolding</span></td>
-                <td>v0.1</td>
-              </tr>
-              <tr>
-                <td><code>rtl_tcp</code> / SigMF v1.0.0</td>
-                <td>Pure-Rust network &amp; recording IQ sources/sinks</td>
-                <td><span class="badge badge-warn">In Progress</span></td>
-                <td>v0.1</td>
-              </tr>
-              <tr>
-                <td>Decoders (clean-room)</td>
-                <td>APRS, ADS-B, FT8/FT4, CW, POCSAG, NOAA APT vs reference tools</td>
-                <td><span class="badge badge-muted">Planned</span></td>
-                <td>v0.2</td>
-              </tr>
-              <tr>
-                <td>CQ Studio desktop</td>
-                <td>Tauri v2 + React 19 thin client over <code>cq-protocol</code></td>
-                <td><span class="badge badge-muted">Planned</span></td>
-                <td>v0.3</td>
-              </tr>
-              <tr>
-                <td>Meteor-M2 LRPT</td>
-                <td>Native Rust demodulator (&ge; 95% CADU parity vs SatDump)</td>
-                <td><span class="badge badge-muted">Planned</span></td>
-                <td>v0.4</td>
-              </tr>
-              <tr>
-                <td>TX &amp; MCP safety</td>
-                <td>ITU-region <code>TxSafetyInterlock</code>, 500 ms dead-man switch, RX-only MCP</td>
-                <td><span class="badge badge-ok">Design Locked</span></td>
-                <td>v0.1</td>
-              </tr>
+            <tr><td>Spectrum, scan, IQ record</td><td><span class="badge badge-ok">Works</span></td><td>Real samples from the selected device</td></tr>
+            <tr><td>ADS-B decoding</td><td><span class="badge badge-ok">Works</span></td><td>Real 1090 MHz capture</td></tr>
+            <tr><td>APRS, FT8 decoding</td><td><span class="badge badge-warn">Partial</span></td><td>Audio input. APRS 55/100 (gen_packets rising noise); FT8 10/10 at &minus;15 dB, 2/10 at &minus;18 dB</td></tr>
+            <tr><td>Waterfall in <code>serve</code> / CQ Studio</td><td><span class="badge badge-warn">Partial</span></td><td>Falls behind real time on <code>rtl_tcp</code></td></tr>
+            <tr><td>Audio, decoders, images in <code>serve</code></td><td><span class="badge badge-muted">Not yet</span></td><td>Audio is zeros; no decoder runs; image is a placeholder</td></tr>
+            <tr><td>MCP and <code>watch</code></td><td><span class="badge badge-muted">Not yet</span></td><td>MCP is simulator-only; <code>watch</code> reads no samples</td></tr>
+            <tr><td>Native USB, HackRF, Airspy, soak test</td><td><span class="badge badge-muted">Not yet</span></td><td>RTL-SDR works only via <code>rtl_tcp</code></td></tr>
             </tbody>
           </table>
         </div>
+        <p>Without <code>--device</code>, every command (including <code>serve</code>) uses the built-in simulator. Our decoder test vectors come from our own encoders: they are self-consistency tests. The APRS and FT8 numbers come from independent generators (Dire Wolf <code>gen_packets</code>, WSJT-X <code>ft8sim</code>). State at <code>89fced2</code>.</p>
       </div>
     </section>
 
