@@ -3595,6 +3595,35 @@ mod tests {
     }
 
     #[test]
+    fn tx_stays_on_loopback_whatever_backend_is_requested() {
+        let dir = TempDir::new();
+        let mut st = sim_state(&dir);
+        rpc(&mut st, "tx.getStatus", Value::Null).expect("status");
+        rpc(
+            &mut st,
+            "tx.configure",
+            json!({"backend": "hackrf", "mode": "CW", "freqHz": 145_500_000.0, "txGainDb": -10.0}),
+        )
+        .expect("configure");
+        assert_eq!(st.tx.backend, TxBackend::Loopback);
+        assert_eq!(st.tx.tx_gain_db, -10.0);
+        // RX-only is the default: even an armed state cannot transmit.
+        rpc(&mut st, "tx.setArmed", json!({"armed": true})).expect("arm");
+        assert!(rpc(&mut st, "tx.setPtt", json!({"ptt": true})).is_err());
+        assert!(rpc(&mut st, "tx.sendCw", json!({"text": "CQ"})).is_err());
+        assert_eq!(st.tx.samples_emitted, 0);
+
+        st.safety_mode = McpSafetyMode::LoopbackTx;
+        rpc(&mut st, "tx.setPtt", json!({"ptt": true})).expect("ptt on");
+        assert!(st.tx.transmitting);
+        rpc(&mut st, "tx.sendCw", json!({"text": "CQ", "wpm": 25})).expect("cw");
+        assert!(st.tx.samples_emitted > 0);
+        assert_eq!(st.tx.backend, TxBackend::Loopback);
+        rpc(&mut st, "tx.setPtt", json!({"ptt": false})).expect("ptt off");
+        assert!(!st.tx.transmitting);
+    }
+
+    #[test]
     fn vfo_and_radio_settings_stay_consistent() {
         let dir = TempDir::new();
         let mut st = sim_state(&dir);
