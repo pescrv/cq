@@ -510,4 +510,178 @@ mod tests {
         let _ = pocsag::correct_codeword(0);
         let _ = pocsag::correct_codeword(u32::MAX);
     }
+
+    #[test]
+    fn wave2_non_finite_and_zero_boundary_safety() {
+        let reg = DecoderRegistry;
+        let poison = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            f32::MAX,
+            f32::MIN,
+            1.0,
+            -1.0,
+        ];
+        let one = [0.5f32];
+        let empty: [f32; 0] = [];
+
+        for id in ["dmr", "lora", "vor", "meteor-lrpt"] {
+            let mut dec = reg.create_streaming(id).expect("wave 2 streaming decoder");
+            for sr in [
+                0u32,
+                1,
+                8_000,
+                12_000,
+                24_000,
+                48_000,
+                125_000,
+                288_000,
+                2_000_000,
+                u32::MAX,
+            ] {
+                assert_eq!(dec.push_audio_or_iq(&empty, sr), []);
+                assert_eq!(dec.push_audio_or_iq(&one, sr), []);
+                let _ = dec.push_audio_or_iq(&poison, sr);
+            }
+            dec.reset();
+        }
+    }
+
+    #[test]
+    fn wave2_dmr_and_lora_malformed_helpers() {
+        let reg = DecoderRegistry;
+
+        // DMR: sample-rate switch from u32::MAX must not leave symbol_acc wedged;
+        // NaN in left payload region must yield 0.0 dB SNR (not NaN or bogus 45 dB).
+        let mut dmr_dec = dmr::DmrDecoder::new(reg.get("dmr").unwrap().clone());
+        let _ = dmr_dec.process_discriminator(&[0.75; 16], u32::MAX);
+        let mut csbk = [0x87, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0];
+        let crc = dmr::crc16_ccitt(&csbk[..10]) ^ 0xA5A5;
+        csbk[10..12].copy_from_slice(&crc.to_be_bytes());
+        let dibits = dmr::build_data_burst_dibits(
+            dmr::DmrSyncKind::MsData,
+            1,
+            dmr::DmrDataType::Csbk,
+            &csbk,
+            None,
+        );
+        let disc: Vec<f32> = dibits
+            .iter()
+            .flat_map(|&d| std::iter::repeat_n(dmr::dibit_to_symbol(d), 5))
+            .collect();
+        let bursts = dmr_dec.process_discriminator(&disc, 24_000);
+        assert_eq!(bursts.len(), 1);
+        assert_eq!(bursts[0].crc_valid, Some(true));
+        let mut left_nan = disc.clone();
+        left_nan[5] = f32::NAN;
+        dmr_dec.reset();
+        let bursts_nan = dmr_dec.process_discriminator(&left_nan, 24_000);
+        assert_eq!(bursts_nan.len(), 1);
+        assert_eq!(bursts_nan[0].snr_db.to_bits(), 0.0f32.to_bits());
+
+        // LoRa: shift overflow on invalid SF, interleave/deinterleave bounds, sub-Nyquist SR,
+        // zero bandwidth, and usize::MAX min_preamble_symbols.
+        let bad_cfg = lora::LoraConfig {
+            spreading_factor: 64,
+            bandwidth_hz: 0,
+            min_preamble_symbols: usize::MAX,
+            ..lora::LoraConfig::default()
+        };
+        assert_eq!(bad_cfg.symbol_bins(), 1 << 12);
+        assert_eq!(lora::diagonal_interleave(&[], 0, 0), [] as [u16; 0]);
+        assert_eq!(lora::diagonal_interleave(&[1], 5, 8), [] as [u16; 0]);
+        assert_eq!(lora::diagonal_deinterleave(&[1], 0, 0), [] as [u8; 0]);
+        assert_eq!(lora::diagonal_deinterleave(&[1], 17, 8), [] as [u8; 0]);
+        let mut lora_bad =
+            lora::LoraDecoder::with_config(reg.get("lora").unwrap().clone(), bad_cfg);
+        assert_eq!(lora_bad.process_iq(&[0.5; 16], 125_000), []);
+        let mut lora_std = lora::LoraDecoder::new(reg.get("lora").unwrap().clone());
+        assert_eq!(lora_std.process_iq(&[0.5; 64], 1), []);
+    }
+
+    #[test]
+    fn wave2_vor_and_meteor_malformed_helpers() {
+        let reg = DecoderRegistry;
+
+        // VOR: single Inf in estimate_bearing_deg, single NaN in Morse ID, ±f32::MAX DC overflow,
+        // invalid synthesize_vor_composite args, and non-finite window_sec.
+        let tone: Vec<f32> = (0..128)
+            .map(|i| (std::f64::consts::TAU * 30.0 * f64::from(i) / 3_600.0).cos() as f32)
+            .collect();
+        let mut one_inf = tone.clone();
+        one_inf[7] = f32::INFINITY;
+        assert!(vor::estimate_bearing_deg(&tone, &one_inf, 3_600).is_none());
+        let mut morse_nan = vec![0.0f32; 24_000];
+        morse_nan[100] = f32::NAN;
+        assert!(vor::decode_morse_id_1020hz(&morse_nan, 48_000).is_none());
+        let extreme_dc: Vec<f32> = (0..24_000)
+            .map(|i| if i == 0 { f32::MAX } else { -f32::MAX })
+            .collect();
+        assert!(vor::analyze_vor_composite(&extreme_dc, 48_000).is_none());
+        assert_eq!(
+            vor::synthesize_vor_composite(90.0, None, f64::NAN, 48_000),
+            [] as [f32; 0]
+        );
+        assert_eq!(
+            vor::synthesize_vor_composite(90.0, None, f64::INFINITY, 48_000),
+            [] as [f32; 0]
+        );
+        assert_eq!(
+            vor::synthesize_vor_composite(90.0, None, -1.0, 48_000),
+            [] as [f32; 0]
+        );
+        assert_eq!(
+            vor::synthesize_vor_composite(f64::NAN, None, 1.0, 48_000),
+            [] as [f32; 0]
+        );
+        assert_eq!(
+            vor::synthesize_vor_composite(90.0, None, 1.0, 0),
+            [] as [f32; 0]
+        );
+        let mut vor_inf =
+            vor::VorDecoder::with_window_sec(reg.get("vor").unwrap().clone(), f64::INFINITY);
+        assert_eq!(vor_inf.process_baseband(&vec![0.0f32; 128], 48_000), []);
+
+        // Meteor-M2 LRPT: correlate_asm_soft offset overflow, rrc_taps edge params,
+        // rectify_swath_row dst_width==1 / invalid angles, OqpskDemodulator non-finite config
+        // and sub-symbol sample rate.
+        assert_eq!(meteor_lrpt::correlate_asm_soft(&[1i8; 32], usize::MAX), 0);
+        assert_eq!(meteor_lrpt::rrc_taps(0.0, 0.6, 8), vec![1.0]);
+        assert_eq!(meteor_lrpt::rrc_taps(4.0, f64::NAN, 8), vec![1.0]);
+        assert_eq!(meteor_lrpt::rrc_taps(4.0, 0.6, 0), vec![1.0]);
+        assert_eq!(meteor_lrpt::rrc_taps(1e9, 0.6, 8), vec![1.0]);
+        assert_eq!(
+            meteor_lrpt::rectify_swath_row(&[10, 20, 30], 1, 1, 0.95).len(),
+            1
+        );
+        assert_eq!(
+            meteor_lrpt::rectify_swath_row(&[10, 20, 30], 1, 3, 0.0),
+            [] as [u8; 0]
+        );
+        assert_eq!(
+            meteor_lrpt::rectify_swath_row(&[10, 20, 30], 1, 3, f64::NAN),
+            [] as [u8; 0]
+        );
+        assert_eq!(
+            meteor_lrpt::rectify_swath_row(&[10, 20, 30], 1, 3, std::f64::consts::FRAC_PI_2),
+            [] as [u8; 0]
+        );
+        let mut demod_bad = meteor_lrpt::OqpskDemodulator::new(meteor_lrpt::OqpskDemodConfig {
+            sample_rate_hz: 288_000,
+            rrc_alpha: f32::NAN,
+            costas_bw: f32::INFINITY,
+            gardner_gain: f32::NAN,
+            ..meteor_lrpt::OqpskDemodConfig::default()
+        });
+        let syms = demod_bad.push_iq(&[f32::MAX, -f32::MAX, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5]);
+        assert!(syms.iter().all(|(i, q)| i.is_finite() && q.is_finite()));
+        assert!(demod_bad.lock_metric().is_finite());
+        let mut demod_low_sr = meteor_lrpt::OqpskDemodulator::new(meteor_lrpt::OqpskDemodConfig {
+            sample_rate_hz: 1,
+            ..meteor_lrpt::OqpskDemodConfig::default()
+        });
+        assert_eq!(demod_low_sr.push_iq(&[0.5; 64]), []);
+    }
 }
