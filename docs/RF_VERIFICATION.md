@@ -2,9 +2,12 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Waves 12–29)
+## Current Verification Status (Waves 12–30)
 
-- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`935caea`): **`350` Rust workspace tests + `143` CQ Studio tests (`node:test`, 46 suites) = `493` passing, `0` failed** (`cq-decoders` 53 [31 unit + 22 `rf_verification`], `cq-dsp` 44 [42 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 66 [47 unit + 4 `multi_sdr_engine` + 15 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 53, `cq-sentinel` 88 [50 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 20 `integration`]).
+- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`8011d33`): **`353` Rust workspace tests + `153` CQ Studio tests (`node:test`, 48 suites) = `506` passing, `0` failed** (`cq-decoders` 53 [31 unit + 22 `rf_verification`], `cq-dsp` 44 [42 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 66 [47 unit + 4 `multi_sdr_engine` + 15 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 53, `cq-sentinel` 91 [52 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 21 `integration`]).
+- **Wave 30 Highlights**:
+  - **W30-1 (`8011d33`)**: Hardened `cq-sentinel serve` live DSP metrics, source swap, and streaming lifecycle: real `SmtrFrame.clip_ratio`, real `SconFrame.snr_db`, `fft_window` respected, `ServeState::set_source()` lease handoff, and live Bazzite OTA WS E2E proof (`RTL-SDR Blog V4` → `rtl_tcp` → `cq-sentinel serve` → all 5 canonical binary frames; `cq-sentinel` 88 → 91 [52 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 21 `integration`]).
+  - **W30-2 (`85f7685`)**: Added waterfall Freeze/Resume, Clear, and rolling FPS readout to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 153 `node:test` tests, 48 suites).
 - **Wave 29 Highlights**:
   - **W29-1 (`935caea`)**: Wired `--device <URI> --freq <HZ> --rate <HZ>` into `cq-sentinel serve`, unlocking live real-RF streaming (`rtl_tcp://`, `pluto://`, `spyserver://`, `sigmf://`) directly to CQ Studio Web/Desktop (`cq-sentinel` 83 → 88 [50 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 20 `integration`]).
   - **W29-2 (`423e8ef`)**: Added `SMeter` peak-hold/decay profiles (`Fast`/`Medium`/`Slow` + `Reset`) and VFO tuning step presets (`1 kHz`–`1 MHz`) to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 143 `node:test` tests, 46 suites).
