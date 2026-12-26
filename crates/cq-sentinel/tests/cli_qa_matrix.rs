@@ -359,6 +359,16 @@ fn qa_sat_json_and_errors() {
         .is_some_and(|t| t.ends_with('Z')));
 
     assert_json_error(&["sat", "--demo", "--lat", "999", "--json"], "sat");
+
+    // Western and southern coordinates are negative and must work without `=`.
+    let west = run_cmd(&[
+        "sat", "--demo", "--lat", "-33.9", "--lon", "-0.03", "--json",
+    ]);
+    assert!(
+        west.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&west.stderr)
+    );
 }
 
 #[test]
