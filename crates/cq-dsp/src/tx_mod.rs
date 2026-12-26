@@ -27,17 +27,22 @@ fn sanitize_audio(x: f32) -> f32 {
 }
 
 #[inline]
-fn clamp_unit_iq(mut s: Complex32) -> Complex32 {
+fn clamp_unit_iq(s: Complex32) -> Complex32 {
     if !s.re.is_finite() || !s.im.is_finite() {
         return Complex32::new(0.0, 0.0);
     }
-    let mag_sq = s.norm_sqr();
+    let re = f64::from(s.re);
+    let im = f64::from(s.im);
+    let mag_sq = re * re + im * im;
+    if !mag_sq.is_finite() {
+        return Complex32::new(0.0, 0.0);
+    }
     if mag_sq > 1.0 {
         let inv = mag_sq.sqrt().recip();
-        s.re *= inv;
-        s.im *= inv;
+        Complex32::new((re * inv) as f32, (im * inv) as f32)
+    } else {
+        s
     }
-    s
 }
 
 #[inline]
@@ -63,7 +68,11 @@ fn safe_phase_inc(freq_hz: f32, sample_rate_hz: f32) -> f32 {
         return 0.0;
     }
     let cycles = (f64::from(freq_hz) / f64::from(sample_rate_hz)).rem_euclid(1.0);
-    (cycles * std::f64::consts::TAU) as f32
+    if cycles.is_finite() {
+        (cycles * std::f64::consts::TAU) as f32
+    } else {
+        0.0
+    }
 }
 
 /// CW (Morse) baseband IQ modulator with raised-cosine key shaping and WPM timing.
@@ -868,5 +877,18 @@ mod tests {
                 one[0].re.is_finite() && one[0].im.is_finite() && one[0].norm() <= 1.0 + 1.0e-6
             );
         }
+
+        // clamp_unit_iq preserves direction on extreme finite values (no inf norm_sqr collapse to 0).
+        let clamped = clamp_unit_iq(Complex32::new(f32::MAX, f32::MAX));
+        assert!((clamped.re - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-5);
+        assert!((clamped.im - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-5);
+        assert_eq!(
+            clamp_unit_iq(Complex32::new(f32::NAN, 1.0)),
+            Complex32::new(0.0, 0.0)
+        );
+        assert_eq!(
+            clamp_unit_iq(Complex32::new(f32::INFINITY, 0.0)),
+            Complex32::new(0.0, 0.0)
+        );
     }
 }
