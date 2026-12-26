@@ -12,13 +12,16 @@ import type {
   SIMG,
   SMTR,
 } from "./bridge/types";
+import BookmarksPanel from "./components/BookmarksPanel";
 import DecoderPanel from "./components/DecoderPanel";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
 import SMeter from "./components/SMeter";
 import SpectrumWaterfall from "./components/SpectrumWaterfall";
 import VfoControls from "./components/VfoControls";
 import { useAudioPlayer } from "./hooks/useAudioPlayer";
+import type { BookmarkEntry } from "./lib/bookmarks";
 import { formatByteRate } from "./lib/exportFormat";
+import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
 import {
   getWsEndpointPresets,
   matchWsEndpointPreset,
@@ -97,6 +100,8 @@ export default function App() {
   const [decoderEvents, setDecoderEvents] = useState<DecoderEventRow[]>([]);
   const [frameCount, setFrameCount] = useState(0);
   const [thinStream, setThinStream] = useState(false);
+  const [stepHz, setStepHz] = useState(25_000);
+  const [bookmarkFormOpen, setBookmarkFormOpen] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -267,13 +272,33 @@ export default function App() {
   const handleStartSource = () => runRpc((c) => c.startSource());
   const handleStopSource = () => runRpc((c) => c.stopSource());
 
-  const handleTune = (freqHz: number) => {
-    runRpc((c) => c.tune(freqHz, engineState?.selectedVfo));
-  };
+  const handleTune = useCallback(
+    (freqHz: number) => {
+      runRpc((c) => c.tune(freqHz, engineState?.selectedVfo));
+    },
+    [runRpc, engineState?.selectedVfo],
+  );
 
-  const handleSetMode = (mode: DemodMode) => {
-    runRpc((c) => c.setRadioMode(mode, engineState?.radio.instance));
-  };
+  const handleSetMode = useCallback(
+    (mode: DemodMode) => {
+      runRpc((c) => c.setRadioMode(mode, engineState?.radio.instance));
+    },
+    [runRpc, engineState?.radio.instance],
+  );
+
+  const handleSelectBookmark = useCallback(
+    (entry: BookmarkEntry) => {
+      const client = clientRef.current;
+      if (!client) return;
+      setLastError(null);
+      void client
+        .tune(entry.freqHz, engineState?.selectedVfo)
+        .then(() => client.setRadioMode(entry.mode, engineState?.radio.instance))
+        .then(() => refreshState(client))
+        .catch((err) => setLastError(err instanceof Error ? err.message : String(err)));
+    },
+    [engineState?.selectedVfo, engineState?.radio.instance, refreshState],
+  );
 
   const handleSetSquelch = (enabled: boolean, levelDb: number) => {
     runRpc((c) => c.setSquelch(enabled, levelDb, engineState?.radio.instance));
@@ -307,6 +332,62 @@ export default function App() {
 
   const isConnected = connState === "connected";
   const activeVfo = engineState?.vfos.find((v) => v.name === engineState.selectedVfo);
+  const centerFreq = engineState?.centerFreq;
+  const activeMode = (engineState?.radio.mode?.toUpperCase() ?? "NFM") as DemodMode;
+
+  useEffect(() => {
+    const onKeyDown = (ev: globalThis.KeyboardEvent) => {
+      const action = resolveStudioShortcut(ev);
+      if (!action) return;
+
+      if (action.type === "escape") {
+        let handled = false;
+        if (bookmarkFormOpen) {
+          setBookmarkFormOpen(false);
+          handled = true;
+        }
+        if (lastError) {
+          setLastError(null);
+          handled = true;
+        }
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active !== document.body) {
+          active.blur();
+          handled = true;
+        }
+        if (handled) {
+          ev.preventDefault();
+        }
+        return;
+      }
+
+      if (action.type === "toggle_mute") {
+        ev.preventDefault();
+        audio.setMuted(!audio.muted);
+        return;
+      }
+
+      if (action.type === "step_freq") {
+        if (!isConnected || centerFreq === undefined) return;
+        const next = computeSteppedFrequency(centerFreq, action.direction, stepHz, action.fast);
+        if (next !== null) {
+          ev.preventDefault();
+          handleTune(next);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    audio,
+    bookmarkFormOpen,
+    centerFreq,
+    handleTune,
+    isConnected,
+    lastError,
+    stepHz,
+  ]);
 
   return (
     <div className="shell">
@@ -426,6 +507,15 @@ export default function App() {
           onTune={handleTune}
         />
 
+        <BookmarksPanel
+          connected={isConnected}
+          centerFreqHz={centerFreq}
+          activeMode={activeMode}
+          formOpen={bookmarkFormOpen}
+          onFormOpenChange={setBookmarkFormOpen}
+          onSelectBookmark={handleSelectBookmark}
+        />
+
         <section className="panel panel-vfo">
           <div className="panel-header">
             <span>VFO &amp; RF Meter</span>
@@ -444,6 +534,8 @@ export default function App() {
             audioEnabled={audio.enabled}
             audioMuted={audio.muted}
             audioVolume={audio.volume}
+            stepHz={stepHz}
+            onStepChange={setStepHz}
             onTune={handleTune}
             onSetMode={handleSetMode}
             onSetSquelch={handleSetSquelch}
@@ -486,6 +578,21 @@ export default function App() {
           <ProgressiveImagePanel tile={lastSimg} connected={isConnected} />
         </div>
       </main>
+
+      <footer className="shortcut-bar mono muted" aria-label="Keyboard shortcuts">
+        <span>
+          <kbd className="kbd">←</kbd> / <kbd className="kbd">→</kbd> Step ({stepHz >= 1000 ? `${stepHz / 1000} kHz` : `${stepHz} Hz`})
+        </span>
+        <span>
+          <kbd className="kbd">Shift</kbd> + Arrows 10× Step
+        </span>
+        <span>
+          <kbd className="kbd">M</kbd> {audio.muted ? "Unmute" : "Mute"}
+        </span>
+        <span>
+          <kbd className="kbd">Esc</kbd> Dismiss / Blur
+        </span>
+      </footer>
     </div>
   );
 }
