@@ -491,7 +491,21 @@ body,
 .spectrum-controls {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+.spectrum-btn-active {
+  background: var(--accent-dim);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.spectrum-fps-badge {
+  min-width: 58px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .spectrum-select {
