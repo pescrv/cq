@@ -101,13 +101,14 @@ impl ThinStreamBudget {
 
     /// Check whether a packet of `frame_len` bytes fits within the remaining budget.
     pub fn try_consume(&mut self, frame_len: u32) -> bool {
-        if self.used_bytes_per_sec.saturating_add(frame_len) <= self.limit_bytes_per_sec {
-            self.used_bytes_per_sec += frame_len;
-            true
-        } else {
-            self.dropped_frames = self.dropped_frames.saturating_add(1);
-            false
+        if let Some(next) = self.used_bytes_per_sec.checked_add(frame_len) {
+            if next <= self.limit_bytes_per_sec {
+                self.used_bytes_per_sec = next;
+                return true;
+            }
         }
+        self.dropped_frames = self.dropped_frames.saturating_add(1);
+        false
     }
 
     pub fn reset_window(&mut self) {
@@ -219,5 +220,183 @@ mod tests {
         let wire = pkt.encode();
         let decoded = ThinStreamPacket::decode(&wire).unwrap();
         assert_eq!(decoded, pkt);
+    }
+
+    #[test]
+    fn thin_stream_packet_handles_truncation_bad_tags_versions_and_wraparound() {
+        use crate::FRAME_HEADER_LEN;
+
+        // Zero-length payload across all tags round-trips cleanly.
+        for tag in [
+            BinaryFrameTag::Fft,
+            BinaryFrameTag::Audio,
+            BinaryFrameTag::Meter,
+            BinaryFrameTag::Constellation,
+            BinaryFrameTag::SatelliteImage,
+        ] {
+            let pkt = ThinStreamPacket::new(tag, 0, Vec::new()).expect("empty payload packet");
+            let wire = pkt.encode();
+            assert_eq!(wire.len(), FRAME_HEADER_LEN);
+            assert_eq!(ThinStreamPacket::decode(&wire).expect("decode empty"), pkt);
+        }
+
+        // Sequence wraparound: u32::MAX -> 0 preserves exact sequence values.
+        let seq_max = u32::MAX;
+        let seq_next = seq_max.wrapping_add(1);
+        assert_eq!(seq_next, 0);
+        let p_max = ThinStreamPacket::new(BinaryFrameTag::Audio, seq_max, vec![0xAA]).unwrap();
+        let p_zero = ThinStreamPacket::new(BinaryFrameTag::Audio, seq_next, vec![0xBB]).unwrap();
+        assert_eq!(
+            ThinStreamPacket::decode(&p_max.encode())
+                .unwrap()
+                .header
+                .sequence,
+            u32::MAX
+        );
+        assert_eq!(
+            ThinStreamPacket::decode(&p_zero.encode())
+                .unwrap()
+                .header
+                .sequence,
+            0
+        );
+
+        // Truncated envelopes at every length 0..FRAME_HEADER_LEN.
+        let valid_wire = p_max.encode();
+        for len in 0..FRAME_HEADER_LEN {
+            assert_eq!(
+                ThinStreamPacket::decode(&valid_wire[..len]),
+                Err(ProtocolError::TooShort {
+                    expected: FRAME_HEADER_LEN,
+                    actual: len,
+                })
+            );
+        }
+
+        // Truncated payload and extra trailing byte fail length check.
+        assert_eq!(
+            ThinStreamPacket::decode(&valid_wire[..FRAME_HEADER_LEN]),
+            Err(ProtocolError::LengthMismatch {
+                declared: 1,
+                actual: 0,
+            })
+        );
+        let mut with_extra = valid_wire.clone();
+        with_extra.push(0xCC);
+        assert_eq!(
+            ThinStreamPacket::decode(&with_extra),
+            Err(ProtocolError::LengthMismatch {
+                declared: 1,
+                actual: 2,
+            })
+        );
+
+        // Declared u32::MAX payload on header-only buffer fails without allocation.
+        let mut huge_len = [0u8; FRAME_HEADER_LEN];
+        huge_len[0..4].copy_from_slice(b"SFFT");
+        huge_len[4..6].copy_from_slice(&BinaryFrameHeader::CURRENT_VERSION.to_le_bytes());
+        huge_len[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            ThinStreamPacket::decode(&huge_len),
+            Err(ProtocolError::LengthMismatch {
+                declared: u32::MAX as usize,
+                actual: 0,
+            })
+        );
+
+        // Invalid tags (unknown, lowercase, zero bytes).
+        for bad_tag in [*b"NOPE", *b"sfft", *b"\0\0\0\0", *b"\xff\xff\xff\xff"] {
+            let mut bad = [0u8; FRAME_HEADER_LEN];
+            bad[0..4].copy_from_slice(&bad_tag);
+            assert_eq!(
+                ThinStreamPacket::decode(&bad),
+                Err(ProtocolError::UnknownTag(bad_tag))
+            );
+        }
+
+        // Non-CURRENT_VERSION values decode cleanly without panic and preserve the version field.
+        for version in [0u16, 2u16, u16::MAX] {
+            let mut wire = [0u8; FRAME_HEADER_LEN];
+            wire[0..4].copy_from_slice(b"SMTR");
+            wire[4..6].copy_from_slice(&version.to_le_bytes());
+            wire[6..8].copy_from_slice(&0x8001u16.to_le_bytes());
+            wire[8..12].copy_from_slice(&7u32.to_le_bytes());
+            wire[12..16].copy_from_slice(&0u32.to_le_bytes());
+            let decoded = ThinStreamPacket::decode(&wire).expect("decode header version");
+            assert_eq!(decoded.header.version, version);
+            assert_eq!(decoded.header.flags, 0x8001);
+            assert_eq!(decoded.header.sequence, 7);
+            assert_eq!(decoded.payload, [] as [u8; 0]);
+        }
+    }
+
+    #[test]
+    fn budget_boundary_and_overflow_accounting() {
+        // Exact boundary consumption and zero-byte packet handling.
+        let mut exact = ThinStreamBudget::new(100);
+        assert!(exact.try_consume(0));
+        assert!(exact.try_consume(40));
+        assert_eq!(exact.remaining_bytes(), 60);
+        assert!(exact.try_consume(60));
+        assert_eq!(exact.remaining_bytes(), 0);
+        assert!(exact.try_consume(0));
+        assert!(!exact.try_consume(1));
+        assert_eq!(exact.dropped_frames, 1);
+        assert_eq!(exact.used_bytes_per_sec, 100);
+
+        // Zero-budget window permits only zero-byte packets.
+        let mut zero = ThinStreamBudget::new(0);
+        assert!(zero.try_consume(0));
+        assert!(!zero.try_consume(1));
+        assert_eq!(zero.dropped_frames, 1);
+        assert_eq!(zero.remaining_bytes(), 0);
+
+        // u32::MAX budget must reject further non-zero packets without overflow/wraparound.
+        let mut max_budget = ThinStreamBudget::new(u32::MAX);
+        assert!(max_budget.try_consume(u32::MAX));
+        assert_eq!(max_budget.remaining_bytes(), 0);
+        assert!(!max_budget.try_consume(1));
+        assert!(!max_budget.try_consume(u32::MAX));
+        assert_eq!(max_budget.used_bytes_per_sec, u32::MAX);
+        assert_eq!(max_budget.dropped_frames, 2);
+
+        // Resetting clears usage while preserving cumulative dropped frame counter.
+        max_budget.reset_window();
+        assert_eq!(max_budget.remaining_bytes(), u32::MAX);
+        assert_eq!(max_budget.dropped_frames, 2);
+
+        // dropped_frames saturates at u64::MAX.
+        max_budget.dropped_frames = u64::MAX;
+        assert!(max_budget.try_consume(u32::MAX - 5));
+        assert!(!max_budget.try_consume(6));
+        assert_eq!(max_budget.dropped_frames, u64::MAX);
+    }
+
+    #[test]
+    fn thin_stream_for_budget_clamps_and_selects_expected_tiers() {
+        let low_clamp = ThinStreamConfig::for_budget(0);
+        let low_edge = ThinStreamConfig::for_budget(120 * 1024 - 1);
+        assert_eq!(low_clamp, low_edge);
+        assert!(low_clamp.is_within_budget());
+
+        let mid_start = ThinStreamConfig::for_budget(120 * 1024);
+        let mid_edge = ThinStreamConfig::for_budget(220 * 1024 - 1);
+        assert_eq!(mid_start, ThinStreamConfig::default());
+        assert_eq!(mid_edge, ThinStreamConfig::default());
+
+        let high_start = ThinStreamConfig::for_budget(220 * 1024);
+        let high_clamp = ThinStreamConfig::for_budget(u32::MAX);
+        assert_eq!(high_start, high_clamp);
+        assert!(high_clamp.is_within_budget());
+
+        // Maximum possible config fields must not overflow estimated_bytes_per_sec.
+        let extreme = ThinStreamConfig {
+            fft_fps: u8::MAX,
+            fft_bins: u16::MAX,
+            audio_bitrate_kbps: u16::MAX,
+            allow_raw_iq_on_lan: true,
+        };
+        assert!(!extreme.is_within_budget());
+        assert!(extreme.estimated_bytes_per_sec() > THIN_STREAM_MAX_BYTES_PER_SEC);
     }
 }
