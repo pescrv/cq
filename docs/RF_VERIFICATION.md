@@ -2,9 +2,12 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Waves 12–28)
+## Current Verification Status (Waves 12–29)
 
-- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`175ff01`): **`345` Rust workspace tests + `132` CQ Studio tests (`node:test`, 42 suites) = `477` passing, `0` failed** (`cq-decoders` 53 [31 unit + 22 `rf_verification`], `cq-dsp` 44 [42 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 66 [47 unit + 4 `multi_sdr_engine` + 15 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 53, `cq-sentinel` 83 [48 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]).
+- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`935caea`): **`350` Rust workspace tests + `143` CQ Studio tests (`node:test`, 46 suites) = `493` passing, `0` failed** (`cq-decoders` 53 [31 unit + 22 `rf_verification`], `cq-dsp` 44 [42 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 66 [47 unit + 4 `multi_sdr_engine` + 15 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 53, `cq-sentinel` 88 [50 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 20 `integration`]).
+- **Wave 29 Highlights**:
+  - **W29-1 (`935caea`)**: Wired `--device <URI> --freq <HZ> --rate <HZ>` into `cq-sentinel serve`, unlocking live real-RF streaming (`rtl_tcp://`, `pluto://`, `spyserver://`, `sigmf://`) directly to CQ Studio Web/Desktop (`cq-sentinel` 83 → 88 [50 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 20 `integration`]).
+  - **W29-2 (`423e8ef`)**: Added `SMeter` peak-hold/decay profiles (`Fast`/`Medium`/`Slow` + `Reset`) and VFO tuning step presets (`1 kHz`–`1 MHz`) to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 143 `node:test` tests, 46 suites).
 - **Wave 28 Highlights**:
   - **W28-1 (`175ff01`)**: Completed the full 6-crate Rust hardening sweep in `crates/cq-protocol/` (`checked_add`/`checked_mul`, `decode_strict`/`validate`, `rigctl` float-to-`u64` & arg-count guards, MCP compact JSON budget fallback, RPC overflow/non-finite bounds, `MIT OR Apache-2.0` clean; `cq-protocol` 41 → 53).
   - **W28-2 (`46a1570`)**: Added secret-free `sessionDiagnostics.ts` snapshot & `DiagnosticsBar` copy-to-clipboard to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 132 `node:test` tests, 42 suites).
