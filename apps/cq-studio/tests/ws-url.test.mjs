@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CqBridgeClient } from "../src/bridge/client.ts";
-import { LOCAL_DEFAULT_WS_URL, resolveDefaultWsUrl, validateWsUrl } from "../src/lib/wsUrl.ts";
+import {
+  getWsEndpointPresets,
+  LOCAL_DEFAULT_WS_URL,
+  matchWsEndpointPreset,
+  resolveDefaultWsUrl,
+  resolveOriginWsUrl,
+  validateWsUrl,
+} from "../src/lib/wsUrl.ts";
 
 describe("validateWsUrl", () => {
   it("accepts valid ws:// and wss:// URLs and trims whitespace", () => {
@@ -151,5 +158,75 @@ describe("CqBridgeClient invalid URL handling", () => {
     assert.deepEqual(states, [{ state: "error", detail: "invalid URL" }]);
     assert.equal(errors.length, 1);
     assert.match(errors[0], /Invalid WebSocket URL/);
+  });
+});
+
+describe("endpoint presets", () => {
+  it("resolves same-origin /ws URL only for http/https origins with host", () => {
+    assert.equal(resolveOriginWsUrl(null), null);
+    assert.equal(
+      resolveOriginWsUrl({ protocol: "file:", host: "", hostname: "", pathname: "/index.html" }),
+      null,
+    );
+    assert.equal(
+      resolveOriginWsUrl({
+        protocol: "https:",
+        host: "hub.pabloescriva.com",
+        hostname: "hub.pabloescriva.com",
+        pathname: "/cq-studio/",
+      }),
+      "wss://hub.pabloescriva.com/cq-studio/ws",
+    );
+    assert.equal(
+      resolveOriginWsUrl({
+        protocol: "http:",
+        host: "localhost:5173",
+        hostname: "localhost",
+        pathname: "/",
+      }),
+      "ws://localhost:5173/ws",
+    );
+  });
+
+  it("builds local, origin, and custom presets for web origins", () => {
+    const presets = getWsEndpointPresets({
+      protocol: "https:",
+      host: "hub.pabloescriva.com",
+      hostname: "hub.pabloescriva.com",
+      pathname: "/cq-studio/",
+    });
+    assert.deepEqual(
+      presets.map((p) => p.id),
+      ["local", "origin", "custom"],
+    );
+    assert.equal(presets[0].url, LOCAL_DEFAULT_WS_URL);
+    assert.equal(presets[1].url, "wss://hub.pabloescriva.com/cq-studio/ws");
+    assert.equal(presets[2].url, null);
+  });
+
+  it("omits origin preset for non-HTTP desktop/file origins", () => {
+    const presets = getWsEndpointPresets({
+      protocol: "file:",
+      host: "",
+      hostname: "",
+      pathname: "/app/index.html",
+    });
+    assert.deepEqual(
+      presets.map((p) => p.id),
+      ["local", "custom"],
+    );
+  });
+
+  it("matches URLs to presets with whitespace trimming and custom fallback", () => {
+    const presets = getWsEndpointPresets({
+      protocol: "https:",
+      host: "hub.pabloescriva.com",
+      hostname: "hub.pabloescriva.com",
+      pathname: "/cq-studio/",
+    });
+    assert.equal(matchWsEndpointPreset(`  ${LOCAL_DEFAULT_WS_URL}  `, presets), "local");
+    assert.equal(matchWsEndpointPreset("wss://hub.pabloescriva.com/cq-studio/ws", presets), "origin");
+    assert.equal(matchWsEndpointPreset("wss://other.example:9000/ws", presets), "custom");
+    assert.equal(matchWsEndpointPreset("invalid", presets), "custom");
   });
 });

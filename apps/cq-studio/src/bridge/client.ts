@@ -264,6 +264,7 @@ export function decodeBridgeBinaryFrame(buffer: ArrayBuffer | Uint8Array): Bridg
 export interface CqBridgeClientCallbacks {
   onConnectionState?: (state: ConnectionState, detail?: string) => void;
   onFrame?: (frame: BridgeBinaryFrame) => void;
+  onBinaryBytes?: (byteLength: number) => void;
   onEvent?: (event: BridgeRpcEvent) => void;
   onError?: (error: Error) => void;
 }
@@ -360,6 +361,7 @@ export class CqBridgeClient {
     ws.onmessage = (event: MessageEvent) => {
       if (this.ws !== ws) return;
       if (event.data instanceof ArrayBuffer || event.data instanceof Uint8Array) {
+        this.callbacks.onBinaryBytes?.(event.data.byteLength);
         try {
           const frame = decodeBridgeBinaryFrame(event.data);
           this.callbacks.onFrame?.(frame);

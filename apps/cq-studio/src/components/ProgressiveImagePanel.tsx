@@ -76,7 +76,9 @@ export default function ProgressiveImagePanel({ tile, connected }: ProgressiveIm
     const link = document.createElement("a");
     link.download = `cq-studio-simg-${stats.seq}.png`;
     link.href = canvas.toDataURL("image/png");
+    document.body.appendChild(link);
     link.click();
+    link.remove();
   };
 
   return (
@@ -95,8 +97,9 @@ export default function ProgressiveImagePanel({ tile, connected }: ProgressiveIm
             onClick={handleExportPng}
             disabled={!stats}
             aria-label="Export satellite imagery as PNG"
+            title="Download live SIMG canvas snapshot as PNG"
           >
-            PNG
+            Export PNG
           </button>
           <button
             type="button"
