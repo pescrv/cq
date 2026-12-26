@@ -336,7 +336,16 @@ impl SdrBackend for RtlTcpSource {
                         "rtl_tcp gain must be finite, got {db}"
                     )));
                 }
-                let tenth_db = (db * 10.0).round() as i32;
+                let scaled = (f64::from(db) * 10.0).round();
+                if !scaled.is_finite()
+                    || scaled < f64::from(i32::MIN)
+                    || scaled > f64::from(i32::MAX)
+                {
+                    return Err(HwError::Protocol(format!(
+                        "rtl_tcp gain {db} dB out of i32 tenth-dB range"
+                    )));
+                }
+                let tenth_db = scaled as i32;
                 self.send_command(RtlTcpCommand::SetGainMode(true))?;
                 self.send_command(RtlTcpCommand::SetGain(tenth_db))
             }
@@ -638,5 +647,65 @@ mod tests {
             Err(HwError::Protocol(_))
         ));
         srv.join().expect("join");
+    }
+
+    #[test]
+    fn rejects_overflowing_finite_gain_and_handles_partial_tcp_reads() {
+        // Finite gains that overflow i32 tenths-of-dB must be rejected before sending.
+        let ov_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let ov_addr = ov_listener.local_addr().expect("addr");
+        let ov_srv = thread::spawn(move || {
+            let (mut sock, _) = ov_listener.accept().expect("accept");
+            let hdr = RtlTcpDongleInfo {
+                tuner_type: RtlTcpTunerType::R820T,
+                gain_count: 29,
+            };
+            sock.write_all(&hdr.encode()).expect("hdr");
+            let mut cmds = [[0u8; 5]; 2];
+            for cmd in &mut cmds {
+                sock.read_exact(cmd).expect("cmd");
+            }
+            cmds
+        });
+        let mut ov_client = RtlTcpSource::connect(ov_addr).expect("connect");
+        for bad_gain in [f32::MAX, f32::MIN, 3.0e8_f32, -3.0e8_f32] {
+            assert!(
+                matches!(
+                    ov_client.set_gain(Some(bad_gain)),
+                    Err(HwError::Protocol(_))
+                ),
+                "expected rejection for gain {bad_gain}"
+            );
+        }
+        ov_client.set_gain(Some(-1.5)).expect("valid negative gain");
+        let cmds = ov_srv.join().expect("join");
+        assert_eq!(cmds[0], RtlTcpCommand::SetGainMode(true).encode());
+        assert_eq!(cmds[1], RtlTcpCommand::SetGain(-15).encode());
+
+        // Handshake and IQ bytes split across multiple short TCP writes, ending mid-sample.
+        let split_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let split_addr = split_listener.local_addr().expect("addr");
+        let split_srv = thread::spawn(move || {
+            let (mut sock, _) = split_listener.accept().expect("accept");
+            let hdr = RtlTcpDongleInfo {
+                tuner_type: RtlTcpTunerType::R828D,
+                gain_count: 29,
+            }
+            .encode();
+            for chunk in hdr.chunks(3) {
+                sock.write_all(chunk).expect("hdr chunk");
+                sock.flush().expect("flush");
+            }
+            for byte in [255u8, 128, 0, 127, 128] {
+                sock.write_all(&[byte]).expect("iq byte");
+                sock.flush().expect("flush");
+            }
+        });
+        let mut split_client = RtlTcpSource::connect(split_addr).expect("connect");
+        let block = split_client.read_block(2).expect("2 complete samples");
+        assert_eq!(block.samples.len(), 2);
+        // Only 1 trailing byte remains for sample 3 -> EndOfStream.
+        assert_eq!(split_client.read_block(1).err(), Some(HwError::EndOfStream));
+        split_srv.join().expect("join");
     }
 }

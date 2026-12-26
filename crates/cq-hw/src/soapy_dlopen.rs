@@ -23,6 +23,9 @@ pub const SOAPY_SDR_RX: c_int = 1;
 /// `SOAPY_SDR_CF32` stream format string from `SoapySDR/Formats.h`.
 pub const SOAPY_SDR_CF32: &str = "CF32";
 
+/// Upper bound on samples requested in a single `read_block` call.
+const MAX_SOAPY_BLOCK_SAMPLES: usize = 16 * 1024 * 1024;
+
 /// Candidate shared library names probed by [`SoapyLibrary::load_default`].
 #[cfg(target_os = "linux")]
 pub const SOAPY_LIBRARY_CANDIDATES: &[&str] =
@@ -502,6 +505,11 @@ impl SdrBackend for SoapyDevice {
                 Ok(())
             }
             Some(db) => {
+                if !db.is_finite() {
+                    return Err(HwError::DeviceError(format!(
+                        "SoapySDR gain must be finite, got {db}"
+                    )));
+                }
                 // SAFETY: `self.dev` is valid.
                 let rc = unsafe { (self.lib.api.set_gain_mode)(self.dev, SOAPY_SDR_RX, 0, false) };
                 if rc != 0 {
@@ -523,6 +531,11 @@ impl SdrBackend for SoapyDevice {
     }
 
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
+        if num_samples > MAX_SOAPY_BLOCK_SAMPLES {
+            return Err(HwError::DeviceError(format!(
+                "SoapySDR read_block size {num_samples} exceeds limit {MAX_SOAPY_BLOCK_SAMPLES}"
+            )));
+        }
         let mut samples = vec![Complex32::new(0.0, 0.0); num_samples];
         let buff_ptr = samples.as_mut_ptr().cast::<c_void>();
         let mut flags: c_int = 0;

@@ -401,6 +401,11 @@ impl PlutoIiodClient {
         mask: u64,
         cyclic: bool,
     ) -> Result<(), HwError> {
+        if samples_count == 0 {
+            return Err(HwError::Protocol(
+                "iiod OPEN samples_count must be > 0".to_string(),
+            ));
+        }
         let cmd = format_open_cmd(device, samples_count, mask, cyclic);
         self.write_all(cmd.as_bytes())?;
         let _ = self.read_status_nonneg("OPEN")?;
@@ -484,8 +489,12 @@ impl PlutoIiodClient {
             "sampling_frequency",
         )?;
         let rate = parse_u64_attr("sampling_frequency", &raw)?;
-        u32::try_from(rate)
-            .map_err(|_| HwError::Protocol(format!("sample rate overflows u32: {rate}")))
+        let rate_u32 = u32::try_from(rate)
+            .map_err(|_| HwError::Protocol(format!("sample rate overflows u32: {rate}")))?;
+        if rate_u32 == 0 {
+            return Err(HwError::InvalidSampleRate(0));
+        }
+        Ok(rate_u32)
     }
 
     /// Read the RX analog RF bandwidth (`ad9361-phy` `input` `voltage0` `rf_bandwidth`).
@@ -497,8 +506,12 @@ impl PlutoIiodClient {
             "rf_bandwidth",
         )?;
         let bw = parse_u64_attr("rf_bandwidth", &raw)?;
-        u32::try_from(bw)
-            .map_err(|_| HwError::Protocol(format!("rf_bandwidth overflows u32: {bw}")))
+        let bw_u32 = u32::try_from(bw)
+            .map_err(|_| HwError::Protocol(format!("rf_bandwidth overflows u32: {bw}")))?;
+        if bw_u32 == 0 {
+            return Err(HwError::InvalidSampleRate(0));
+        }
+        Ok(bw_u32)
     }
 
     /// Set the RX analog RF bandwidth in Hz.
@@ -548,7 +561,8 @@ impl PlutoIiodClient {
             "voltage0",
             "hardwaregain",
         )?;
-        let numeric = raw.trim().trim_end_matches("dB").trim();
+        let trimmed = raw.trim();
+        let numeric = trimmed.strip_suffix("dB").unwrap_or(trimmed).trim();
         let val = numeric.parse::<f32>().map_err(|err| {
             HwError::Protocol(format!("invalid AD9361 hardwaregain '{raw}': {err}"))
         })?;
@@ -719,10 +733,11 @@ impl PlutoIiodClient {
             )));
         }
         let mask_line = self.read_line_trimmed()?;
-        let mask_hex = mask_line
-            .trim()
-            .trim_start_matches("0x")
-            .trim_start_matches("0X");
+        let mask_trimmed = mask_line.trim();
+        let mask_hex = mask_trimmed
+            .strip_prefix("0x")
+            .or_else(|| mask_trimmed.strip_prefix("0X"))
+            .unwrap_or(mask_trimmed);
         let mask = u64::from_str_radix(mask_hex, 16).map_err(|err| {
             HwError::Protocol(format!("invalid iiod READBUF mask '{mask_line}': {err}"))
         })?;
@@ -783,6 +798,20 @@ impl SdrBackend for PlutoIiodClient {
             return Err(HwError::Protocol(format!(
                 "iiod read_block bytes {requested_bytes} exceeds limit {MAX_IIOD_READBUF_BYTES}"
             )));
+        }
+        if num_samples == 0 {
+            let timestamp_ns = ((u128::from(self.sample_cursor) * 1_000_000_000u128)
+                / u128::from(self.sample_rate_hz.max(1))) as u64;
+            let seq = self.sequence;
+            self.sequence += 1;
+            return Ok(IqBlock::new(
+                Vec::new(),
+                self.center_freq_hz,
+                self.sample_rate_hz,
+                timestamp_ns,
+                seq,
+                false,
+            ));
         }
         if !self.buffer_open {
             self.open_rx_buffer(num_samples.max(self.buffer_samples))?;
@@ -1283,6 +1312,82 @@ mod tests {
             Err(HwError::Protocol(_))
         ));
         assert_eq!(client.help().err(), Some(HwError::EndOfStream));
+        drop(client);
+        server.join().expect("server join");
+    }
+
+    #[test]
+    fn rejects_zero_rates_zero_open_double_prefix_mask_and_truncated_readbuf() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+
+            // 1. sampling_frequency = 0
+            reader.read_line(&mut line).expect("r1");
+            reader.get_mut().write_all(b"2\n0\n").expect("sr0");
+
+            // 2. rf_bandwidth = 0
+            line.clear();
+            reader.read_line(&mut line).expect("r2");
+            reader.get_mut().write_all(b"2\n0\n").expect("bw0");
+
+            // 3. hardwaregain = "10.0 dBdB"
+            line.clear();
+            reader.read_line(&mut line).expect("r3");
+            reader
+                .get_mut()
+                .write_all(b"10\n10.0 dBdB\n")
+                .expect("bad gain");
+
+            // 4. OPEN succeeds
+            line.clear();
+            reader.read_line(&mut line).expect("open");
+            reader.get_mut().write_all(b"0\n").expect("open ok");
+
+            // 5. READBUF with malformed double hex prefix "0x0x03"
+            line.clear();
+            reader.read_line(&mut line).expect("rb1");
+            reader
+                .get_mut()
+                .write_all(b"4\n0x0x03\n")
+                .expect("bad mask");
+
+            // 6. READBUF claiming 16 bytes then closing after 6 bytes
+            line.clear();
+            reader.read_line(&mut line).expect("rb2");
+            reader
+                .get_mut()
+                .write_all(b"16\n00000003\n\x00\x01\x02\x03\x04\x05")
+                .expect("trunc rb");
+        });
+
+        let mut client = PlutoIiodClient::connect(addr).expect("connect");
+        assert!(matches!(
+            client.open_buffer(PLUTO_RX_DEVICE, 0, PLUTO_RX_IQ_MASK, false),
+            Err(HwError::Protocol(_))
+        ));
+        let empty = client.read_block(0).expect("zero-len read before open");
+        assert_eq!(empty.samples.len(), 0);
+        assert!(!client.is_rx_buffer_open());
+
+        assert_eq!(
+            client.get_sample_rate().err(),
+            Some(HwError::InvalidSampleRate(0))
+        );
+        assert_eq!(
+            client.get_rf_bandwidth().err(),
+            Some(HwError::InvalidSampleRate(0))
+        );
+        assert!(matches!(
+            client.get_hardware_gain_db(),
+            Err(HwError::Protocol(_))
+        ));
+        client.open_rx_buffer(4).expect("open");
+        assert!(matches!(client.read_block(2), Err(HwError::Protocol(_))));
+        assert_eq!(client.read_block(4).err(), Some(HwError::EndOfStream));
         drop(client);
         server.join().expect("server join");
     }
