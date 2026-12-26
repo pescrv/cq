@@ -44,10 +44,11 @@ impl Default for ThinStreamConfig {
 impl ThinStreamConfig {
     /// Estimated steady-state bytes/sec including FFT (`SFFT`), audio, and meter (`SMTR` at 20 Hz).
     pub fn estimated_bytes_per_sec(&self) -> u32 {
-        let fft_frame_bytes = SFFT_HEADER_LEN as u32 + u32::from(self.fft_bins) * 4;
+        let fft_frame_bytes =
+            (SFFT_HEADER_LEN as u32).saturating_add(u32::from(self.fft_bins).saturating_mul(4));
         let fft_bps = u32::from(self.fft_fps).saturating_mul(fft_frame_bytes);
         let audio_bps = (u32::from(self.audio_bitrate_kbps).saturating_mul(1000)) / 8;
-        let meter_bps = 20 * SMTR_PACKET_LEN as u32;
+        let meter_bps = 20u32.saturating_mul(SMTR_PACKET_LEN as u32);
         fft_bps.saturating_add(audio_bps).saturating_add(meter_bps)
     }
 
