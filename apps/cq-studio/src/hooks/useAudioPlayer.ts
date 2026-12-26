@@ -91,8 +91,12 @@ export function useAudioPlayer(): UseAudioPlayerResult {
 
   const pushFrame = useCallback(
     (frame: SAUD) => {
-      setSampleRateHz(frame.sampleRateHz);
-      setLastSeq(frame.seq);
+      if (Number.isFinite(frame.sampleRateHz) && frame.sampleRateHz > 0) {
+        setSampleRateHz(frame.sampleRateHz);
+      }
+      if (Number.isFinite(frame.seq)) {
+        setLastSeq(frame.seq);
+      }
       if (!enabledRef.current || mutedRef.current) return;
 
       const ctx = ensureContext();

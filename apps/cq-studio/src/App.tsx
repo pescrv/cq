@@ -33,8 +33,18 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
       : typeof data.module === "string"
         ? data.module
         : ev.event;
-  const freqHz = typeof data.freqHz === "number" ? data.freqHz : typeof data.freq === "number" ? data.freq : undefined;
-  const snrDb = typeof data.snrDb === "number" ? data.snrDb : typeof data.snr === "number" ? data.snr : undefined;
+  const freqHz =
+    typeof data.freqHz === "number" && Number.isFinite(data.freqHz)
+      ? data.freqHz
+      : typeof data.freq === "number" && Number.isFinite(data.freq)
+        ? data.freq
+        : undefined;
+  const snrDb =
+    typeof data.snrDb === "number" && Number.isFinite(data.snrDb)
+      ? data.snrDb
+      : typeof data.snr === "number" && Number.isFinite(data.snr)
+        ? data.snr
+        : undefined;
   const message =
     typeof data.callsign === "string"
       ? `${data.callsign}${typeof data.summary === "string" ? ` · ${data.summary}` : ""}`
@@ -45,7 +55,10 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
           : typeof data.payload === "string"
             ? data.payload
             : JSON.stringify(ev.data).slice(0, 120);
-  const ts = typeof data.timestampMs === "number" ? data.timestampMs : Date.now();
+  const ts =
+    typeof data.timestampMs === "number" && Number.isFinite(data.timestampMs)
+      ? data.timestampMs
+      : Date.now();
   return {
     id: `${ev.event}-${ts}-${Math.random().toString(36).slice(2, 8)}`,
     timestampMs: ts,
@@ -95,14 +108,17 @@ export default function App() {
     const client = new CqBridgeClient(
       {
         onConnectionState: (state, detail) => {
+          if (clientRef.current !== client) return;
           setConnState(state);
           setConnDetail(detail ?? "");
           if (state === "connected") {
             void (async () => {
               try {
                 await client.ping();
+                if (clientRef.current !== client) return;
                 await refreshState(client);
               } catch (err) {
+                if (clientRef.current !== client) return;
                 setLastError(err instanceof Error ? err.message : String(err));
               }
             })();
@@ -114,6 +130,7 @@ export default function App() {
           }
         },
         onFrame: (frame: BridgeBinaryFrame) => {
+          if (clientRef.current !== client) return;
           setFrameCount((n) => n + 1);
           switch (frame.magic) {
             case "SFFT":
@@ -143,10 +160,12 @@ export default function App() {
           }
         },
         onEvent: (ev: BridgeRpcEvent) => {
+          if (clientRef.current !== client) return;
           const row = extractEventRow(ev);
           setDecoderEvents((prev) => [row, ...prev].slice(0, MAX_DECODER_EVENTS));
         },
         onError: (err) => {
+          if (clientRef.current !== client) return;
           setLastError(err.message);
         },
       },
