@@ -76,6 +76,15 @@ npm run tauri:build
 
 `npm test` runs [`scripts/run-tests.mjs`](scripts/run-tests.mjs), which bundles the tests in [`tests/`](tests/) with Vite's `esbuild` and runs them with Node's `node:test`.
 
+## Custom CSS Themes
+
+CQ Studio exposes `:root` CSS custom properties in [`src/styles.css`](src/styles.css) for surfaces, borders, text, accents, the VFO readout, the S-meter, buttons, and badges. You can switch themes using the **Theme** bar near the bottom of the UI or via the `?theme=<url>` query parameter.
+
+- **Built-in Yaesu theme:** Select **Yaesu FT-710 / DX** in the Theme bar, or open Studio with `?theme=./themes/yaesu.css`. The stylesheet lives at [`public/themes/yaesu.css`](public/themes/yaesu.css) and doubles as a standalone, copy-pasteable snippet with no external assets.
+- **Remote CSS snippet (e.g., raw GitHub Gist):** Host a CSS file overriding `:root` variables (and optional class rules), select **Custom CSS URL…** in the Theme bar, paste the raw `https://` URL (for example `https://gist.githubusercontent.com/<user>/<id>/raw/yaesu.css`), and click **Apply** — or open Studio with `?theme=https://gist.githubusercontent.com/<user>/<id>/raw/yaesu.css`.
+- **Allowed URLs:** `https://` URLs, `http://localhost` / `http://127.0.0.1` for local testing, and same-origin relative `.css` paths (`/themes/...` or `./themes/...`). Unsafe schemes (`javascript:`, `data:`, `blob:`, `file:`, remote `http://`, protocol-relative `//`) are rejected.
+- **Persistence & reset:** User-applied themes persist in `localStorage` (key `cq-studio.themeUrl.v1`). A valid `?theme=<url>` query parameter overrides the stored theme for that load without overwriting it. Broken stylesheet URLs are removed cleanly and report an inline error while preserving the default UI. Click **Reset** (or select **Default**) to return to the built-in theme.
+
 ## Notes
 
 - Default attach-or-spawn reads `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (fallback: system temp dir `cq-sentinel/session.json`).

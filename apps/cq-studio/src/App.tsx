@@ -18,6 +18,7 @@ import DiagnosticsBar from "./components/DiagnosticsBar";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
 import SMeter from "./components/SMeter";
 import SpectrumWaterfall from "./components/SpectrumWaterfall";
+import ThemeControl from "./components/ThemeControl";
 import VfoControls from "./components/VfoControls";
 import { useAudioPlayer } from "./hooks/useAudioPlayer";
 import type { BookmarkEntry } from "./lib/bookmarks";
@@ -805,6 +806,8 @@ export default function App() {
       </main>
 
       <DiagnosticsBar snapshot={diagnosticsSnapshot} />
+
+      <ThemeControl />
 
       <footer className="shortcut-bar mono muted" aria-label="Keyboard shortcuts">
         <span>
