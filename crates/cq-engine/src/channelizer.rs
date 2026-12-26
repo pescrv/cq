@@ -320,6 +320,9 @@ pub fn within_usable_passband(
     freq_hz: u64,
     bandwidth_hz: u32,
 ) -> bool {
+    if sample_rate_hz == 0 {
+        return false;
+    }
     let offset = freq_hz.abs_diff(center_freq_hz) as f64;
     let half_bw = f64::from(bandwidth_hz) * 0.5;
     let usable_half = f64::from(sample_rate_hz) * USABLE_PASSBAND_RATIO;
