@@ -3816,9 +3816,9 @@ mod tests {
         assert_eq!(st.radio.deemphasis_us, Some(75));
     }
 
-    /// `serve --device sim` records silence until the VFO is moved to the test carrier.
+    /// `serve --device sim` records FM hiss until the VFO is moved to the test carrier.
     #[test]
-    fn sim_audio_is_silent_at_the_centre_and_a_tone_on_the_carrier() {
+    fn sim_audio_is_hiss_at_the_centre_and_a_tone_on_the_carrier() {
         let dir = TempDir::new();
         let mut st = sim_state(&dir);
         let record = |st: &mut ServeState| {
@@ -3836,7 +3836,7 @@ mod tests {
         let centre = record(&mut st);
         assert!(centre.len() > 10_000, "{}", centre.len());
         let loud = centre.iter().filter(|x| x.abs() > 0.01).count();
-        assert!(loud * 100 < centre.len(), "{loud} of {}", centre.len());
+        assert!(loud * 10 > centre.len() * 9, "{loud} of {}", centre.len());
 
         rpc(
             &mut st,
