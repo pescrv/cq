@@ -6,6 +6,18 @@ use std::net::TcpStream;
 /// RFC 6455 GUID appended to `Sec-WebSocket-Key` before SHA-1 hashing.
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
+/// Maximum accepted WebSocket payload length (16 MiB).
+pub const MAX_FRAME_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum accepted control frame payload length per RFC 6455 §5.5 (125 bytes).
+const MAX_CONTROL_PAYLOAD_BYTES: u64 = 125;
+
+/// Maximum HTTP upgrade handshake header line length (8 KiB).
+const MAX_HANDSHAKE_LINE_BYTES: usize = 8 * 1024;
+
+/// Maximum number of HTTP upgrade handshake header lines.
+const MAX_HANDSHAKE_HEADERS: usize = 64;
+
 /// Decoded inbound WebSocket message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WsMessage {
@@ -25,14 +37,31 @@ pub fn compute_accept_key(client_key: &str) -> String {
     base64_encode(&digest)
 }
 
+fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> io::Result<String> {
+    let mut buf = Vec::new();
+    let n = reader
+        .by_ref()
+        .take(max_bytes as u64 + 1)
+        .read_until(b'\n', &mut buf)?;
+    if n == 0 {
+        return Ok(String::new());
+    }
+    if buf.len() > max_bytes && !buf.ends_with(b"\n") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "HTTP header line exceeds maximum length",
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
 /// Perform the server-side RFC 6455 HTTP/1.1 Upgrade handshake on `stream`.
 ///
 /// Returns `Ok(reader)` wrapping the cloned stream, or an error if the request is not a valid upgrade.
 pub fn server_handshake(stream: &mut TcpStream) -> io::Result<BufReader<TcpStream>> {
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    let n = reader.read_line(&mut request_line)?;
-    if n == 0 {
+    let request_line = read_bounded_line(&mut reader, MAX_HANDSHAKE_LINE_BYTES)?;
+    if request_line.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "empty HTTP request",
@@ -46,10 +75,10 @@ pub fn server_handshake(stream: &mut TcpStream) -> io::Result<BufReader<TcpStrea
     }
 
     let mut ws_key: Option<String> = None;
+    let mut header_count = 0usize;
     loop {
-        let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
-        if read == 0 {
+        let line = read_bounded_line(&mut reader, MAX_HANDSHAKE_LINE_BYTES)?;
+        if line.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "truncated HTTP headers",
@@ -59,9 +88,19 @@ pub fn server_handshake(stream: &mut TcpStream) -> io::Result<BufReader<TcpStrea
         if trimmed.is_empty() {
             break;
         }
+        header_count += 1;
+        if header_count > MAX_HANDSHAKE_HEADERS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many HTTP upgrade headers",
+            ));
+        }
         if let Some((name, value)) = trimmed.split_once(':') {
             if name.trim().eq_ignore_ascii_case("sec-websocket-key") {
-                ws_key = Some(value.trim().to_string());
+                let key = value.trim();
+                if !key.is_empty() {
+                    ws_key = Some(key.to_string());
+                }
             }
         }
     }
@@ -93,41 +132,78 @@ pub fn server_handshake(stream: &mut TcpStream) -> io::Result<BufReader<TcpStrea
 pub fn read_frame(reader: &mut impl Read) -> io::Result<WsMessage> {
     let mut hdr = [0u8; 2];
     reader.read_exact(&mut hdr)?;
+    let fin = (hdr[0] & 0x80) != 0;
+    let rsv = hdr[0] & 0x70;
     let opcode = hdr[0] & 0x0f;
     let masked = (hdr[1] & 0x80) != 0;
-    let mut len = u64::from(hdr[1] & 0x7f);
+    let raw_len = u64::from(hdr[1] & 0x7f);
 
-    if len == 126 {
-        let mut ext = [0u8; 2];
-        reader.read_exact(&mut ext)?;
-        len = u64::from(u16::from_be_bytes(ext));
-    } else if len == 127 {
-        let mut ext = [0u8; 8];
-        reader.read_exact(&mut ext)?;
-        len = u64::from_be_bytes(ext);
+    if rsv != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("non-zero WebSocket RSV bits: {rsv:#x}"),
+        ));
+    }
+    if !fin {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "fragmented WebSocket frames are not supported",
+        ));
+    }
+    if !masked {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unmasked client-to-server WebSocket frame",
+        ));
     }
 
-    if len > 16 * 1024 * 1024 {
+    let is_control = opcode >= 0x8;
+    let len = if raw_len == 126 {
+        let mut ext = [0u8; 2];
+        reader.read_exact(&mut ext)?;
+        let v = u64::from(u16::from_be_bytes(ext));
+        if v < 126 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "non-minimal 16-bit WebSocket payload length",
+            ));
+        }
+        v
+    } else if raw_len == 127 {
+        let mut ext = [0u8; 8];
+        reader.read_exact(&mut ext)?;
+        let v = u64::from_be_bytes(ext);
+        if (v & (1 << 63)) != 0 || v <= 65_535 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid or non-minimal 64-bit WebSocket payload length",
+            ));
+        }
+        v
+    } else {
+        raw_len
+    };
+
+    if is_control && len > MAX_CONTROL_PAYLOAD_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "WebSocket control frame exceeds 125-byte limit",
+        ));
+    }
+    if len > MAX_FRAME_PAYLOAD_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "WebSocket frame exceeds 16 MiB limit",
         ));
     }
 
-    let mask_key = if masked {
-        let mut k = [0u8; 4];
-        reader.read_exact(&mut k)?;
-        Some(k)
-    } else {
-        None
-    };
+    let mut mask_key = [0u8; 4];
+    reader.read_exact(&mut mask_key)?;
 
     let mut payload = vec![0u8; len as usize];
     reader.read_exact(&mut payload)?;
-    if let Some(k) = mask_key {
-        for (i, b) in payload.iter_mut().enumerate() {
-            *b ^= k[i & 3];
-        }
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b ^= mask_key[i & 3];
     }
 
     match opcode {
@@ -137,7 +213,15 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<WsMessage> {
             Ok(WsMessage::Text(text))
         }
         0x2 => Ok(WsMessage::Binary(payload)),
-        0x8 => Ok(WsMessage::Close),
+        0x8 => {
+            if payload.len() == 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid 1-byte WebSocket close payload",
+                ));
+            }
+            Ok(WsMessage::Close)
+        }
         0x9 => Ok(WsMessage::Ping(payload)),
         0xA => Ok(WsMessage::Pong(payload)),
         other => Err(io::Error::new(
@@ -286,6 +370,27 @@ fn base64_encode(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
+
+    fn build_client_frame(first: u8, payload: &[u8]) -> Vec<u8> {
+        let mask = [0x11u8, 0x22, 0x33, 0x44];
+        let mut frame = Vec::with_capacity(payload.len() + 14);
+        frame.push(first);
+        if payload.len() <= 125 {
+            frame.push(0x80 | (payload.len() as u8));
+        } else if payload.len() <= 65_535 {
+            frame.push(0x80 | 0x7e);
+            frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        } else {
+            frame.push(0x80 | 0x7f);
+            frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        }
+        frame.extend_from_slice(&mask);
+        for (i, &b) in payload.iter().enumerate() {
+            frame.push(b ^ mask[i & 3]);
+        }
+        frame
+    }
 
     #[test]
     fn rfc6455_accept_key_matches_spec_vector() {
@@ -294,5 +399,96 @@ mod tests {
             compute_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
+    }
+
+    #[test]
+    fn read_frame_accepts_valid_masked_text_binary_and_control_frames() {
+        let f = build_client_frame(0x81, b"hello");
+        assert_eq!(
+            read_frame(&mut Cursor::new(&f)).expect("valid text"),
+            WsMessage::Text("hello".to_string())
+        );
+
+        let b = build_client_frame(0x82, &[1, 2, 3, 4]);
+        assert_eq!(
+            read_frame(&mut Cursor::new(&b)).expect("valid binary"),
+            WsMessage::Binary(vec![1, 2, 3, 4])
+        );
+
+        let ping = build_client_frame(0x89, b"ok");
+        assert_eq!(
+            read_frame(&mut Cursor::new(&ping)).expect("valid ping"),
+            WsMessage::Ping(b"ok".to_vec())
+        );
+
+        let close_empty = build_client_frame(0x88, &[]);
+        assert_eq!(
+            read_frame(&mut Cursor::new(&close_empty)).expect("valid empty close"),
+            WsMessage::Close
+        );
+
+        let close_code = build_client_frame(0x88, &1000u16.to_be_bytes());
+        assert_eq!(
+            read_frame(&mut Cursor::new(&close_code)).expect("valid close code"),
+            WsMessage::Close
+        );
+    }
+
+    #[test]
+    fn read_frame_rejects_malformed_and_oversized_frames() {
+        // Truncated header / abrupt EOF
+        assert!(read_frame(&mut Cursor::new(&[])).is_err());
+        assert!(read_frame(&mut Cursor::new(&[0x81])).is_err());
+
+        // Non-zero RSV bits (RSV1, RSV2, RSV3)
+        for bad_first in [0x91u8, 0xA1, 0xC1] {
+            let f = build_client_frame(bad_first, b"x");
+            assert!(
+                read_frame(&mut Cursor::new(&f)).is_err(),
+                "expected error for RSV byte {bad_first:#x}"
+            );
+        }
+
+        // Fragmented frames (FIN == 0) and continuation opcode (0x0)
+        assert!(read_frame(&mut Cursor::new(build_client_frame(0x01, b"part"))).is_err());
+        assert!(read_frame(&mut Cursor::new(build_client_frame(0x80, b"cont"))).is_err());
+
+        // Unmasked client-to-server frame
+        assert!(read_frame(&mut Cursor::new(&[0x81, 0x01, b'a'])).is_err());
+
+        // Non-minimal extended payload lengths
+        let mut non_min_16 = vec![0x82, 0x80 | 0x7e, 0x00, 0x10, 0, 0, 0, 0];
+        non_min_16.extend_from_slice(&[0u8; 16]);
+        assert!(read_frame(&mut Cursor::new(&non_min_16)).is_err());
+
+        let mut non_min_64 = vec![0x82, 0x80 | 0x7f];
+        non_min_64.extend_from_slice(&200u64.to_be_bytes());
+        assert!(read_frame(&mut Cursor::new(&non_min_64)).is_err());
+
+        // Oversized 64-bit length with MSB set and > 16 MiB
+        let mut msb_set = vec![0x82, 0x80 | 0x7f];
+        msb_set.extend_from_slice(&(1u64 << 63).to_be_bytes());
+        assert!(read_frame(&mut Cursor::new(&msb_set)).is_err());
+
+        let mut huge = vec![0x82, 0x80 | 0x7f];
+        huge.extend_from_slice(&(MAX_FRAME_PAYLOAD_BYTES + 1).to_be_bytes());
+        assert!(read_frame(&mut Cursor::new(&huge)).is_err());
+
+        // Control frame payload > 125 bytes
+        let big_ping = build_client_frame(0x89, &[0u8; 126]);
+        assert!(read_frame(&mut Cursor::new(&big_ping)).is_err());
+
+        // Invalid 1-byte close frame payload
+        let bad_close = build_client_frame(0x88, &[0x03]);
+        assert!(read_frame(&mut Cursor::new(&bad_close)).is_err());
+
+        // Invalid UTF-8 in text frame
+        let bad_utf8 = build_client_frame(0x81, &[0xff, 0xfe]);
+        assert!(read_frame(&mut Cursor::new(&bad_utf8)).is_err());
+
+        // Truncated payload
+        let mut trunc = build_client_frame(0x81, b"hello");
+        trunc.pop();
+        assert!(read_frame(&mut Cursor::new(&trunc)).is_err());
     }
 }
