@@ -5,14 +5,14 @@
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use cq_dsp::IqBlock;
 use cq_protocol::{DeviceInfo, DeviceRole};
 use num_complex::Complex32;
 
-use crate::{HwError, SdrBackend};
+use crate::{connect_tcp_with_timeout, HwError, SdrBackend, DROP_SHUTDOWN_TIMEOUT};
 
 /// Default TCP port exposed by `iiod` on `PlutoSDR` (`pluto.local:30431` / `192.168.2.1:30431`).
 pub const DEFAULT_IIOD_PORT: u16 = 30431;
@@ -292,18 +292,7 @@ impl PlutoIiodClient {
 
     /// Connect to an `iiod` TCP server with an explicit connect and I/O timeout.
     pub fn connect_timeout(addr: impl ToSocketAddrs, timeout: Duration) -> Result<Self, HwError> {
-        let mut addrs = addr.to_socket_addrs().map_err(|err| {
-            HwError::Unavailable(format!("failed to resolve iiod address: {err}"))
-        })?;
-        let sock_addr = addrs.next().ok_or_else(|| {
-            HwError::Unavailable("iiod address resolved to no sockets".to_string())
-        })?;
-        let stream = TcpStream::connect_timeout(&sock_addr, timeout).map_err(|err| {
-            HwError::Unavailable(format!("failed to connect to iiod at {sock_addr}: {err}"))
-        })?;
-        let _ = stream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(timeout));
-        let _ = stream.set_nodelay(true);
+        let stream = connect_tcp_with_timeout("iiod", addr, timeout)?;
         Ok(Self::from_stream(stream))
     }
 
@@ -458,6 +447,12 @@ impl PlutoIiodClient {
 
     /// Set the RX LO frequency in Hz.
     pub fn set_rx_lo_freq(&mut self, freq_hz: u64) -> Result<(), HwError> {
+        if freq_hz == 0 || freq_hz > self.info.max_freq_hz {
+            return Err(HwError::Protocol(format!(
+                "AD9361 RX LO frequency {freq_hz} Hz out of range (1..={} Hz)",
+                self.info.max_freq_hz
+            )));
+        }
         let _ = self.write_channel_attr(
             PLUTO_PHY_DEVICE,
             IioDirection::Output,
@@ -516,7 +511,7 @@ impl PlutoIiodClient {
 
     /// Set the RX analog RF bandwidth in Hz.
     pub fn set_rf_bandwidth(&mut self, bandwidth_hz: u32) -> Result<(), HwError> {
-        if bandwidth_hz == 0 {
+        if bandwidth_hz == 0 || bandwidth_hz > self.info.max_sample_rate_hz {
             return Err(HwError::InvalidSampleRate(bandwidth_hz));
         }
         let _ = self.write_channel_attr(
@@ -579,6 +574,11 @@ impl PlutoIiodClient {
         if !gain_db.is_finite() {
             return Err(HwError::Protocol(format!(
                 "AD9361 hardwaregain must be finite, got {gain_db}"
+            )));
+        }
+        if !(-10.0..=80.0).contains(&gain_db) {
+            return Err(HwError::Protocol(format!(
+                "AD9361 hardwaregain {gain_db} dB out of supported envelope (-10.0..=80.0 dB)"
             )));
         }
         let formatted = format!("{gain_db:.1}");
@@ -766,7 +766,7 @@ impl SdrBackend for PlutoIiodClient {
     }
 
     fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), HwError> {
-        if sample_rate_hz == 0 {
+        if sample_rate_hz == 0 || sample_rate_hz > self.info.max_sample_rate_hz {
             return Err(HwError::InvalidSampleRate(sample_rate_hz));
         }
         let _ = self.write_channel_attr(
@@ -829,7 +829,7 @@ impl SdrBackend for PlutoIiodClient {
             / u128::from(self.sample_rate_hz.max(1))) as u64;
         self.sample_cursor = self.sample_cursor.saturating_add(samples.len() as u64);
         let seq = self.sequence;
-        self.sequence += 1;
+        self.sequence = self.sequence.saturating_add(1);
 
         Ok(IqBlock::new(
             samples,
@@ -844,11 +844,15 @@ impl SdrBackend for PlutoIiodClient {
 
 impl Drop for PlutoIiodClient {
     fn drop(&mut self) {
+        let sock = self.reader.get_mut();
+        let _ = sock.set_write_timeout(Some(DROP_SHUTDOWN_TIMEOUT));
         if self.buffer_open {
             let cmd = format_close_cmd(PLUTO_RX_DEVICE);
-            let _ = self.reader.get_mut().write_all(cmd.as_bytes());
+            let _ = sock.write_all(cmd.as_bytes());
+            self.buffer_open = false;
         }
-        let _ = self.reader.get_mut().write_all(b"EXIT\n");
+        let _ = sock.write_all(b"EXIT\n");
+        let _ = sock.shutdown(Shutdown::Both);
     }
 }
 
@@ -1390,5 +1394,53 @@ mod tests {
         assert_eq!(client.read_block(4).err(), Some(HwError::EndOfStream));
         drop(client);
         server.join().expect("server join");
+    }
+
+    #[test]
+    fn enforces_freq_rate_bw_gain_timeout_bounds_and_clean_drop_on_dead_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            // OPEN succeeds, then server drops abruptly leaving buffer_open == true.
+            reader.read_line(&mut line).expect("open");
+            reader.get_mut().write_all(b"0\n").expect("open ok");
+        });
+
+        assert!(matches!(
+            PlutoIiodClient::connect_timeout(addr, Duration::ZERO),
+            Err(HwError::Unavailable(_))
+        ));
+
+        let mut client =
+            PlutoIiodClient::connect_timeout(addr, Duration::from_millis(500)).expect("connect");
+        assert!(matches!(client.tune(0), Err(HwError::Protocol(_))));
+        assert!(matches!(
+            client.tune(6_000_000_001),
+            Err(HwError::Protocol(_))
+        ));
+        assert_eq!(
+            client.set_sample_rate(61_440_001).err(),
+            Some(HwError::InvalidSampleRate(61_440_001))
+        );
+        assert_eq!(
+            client.set_rf_bandwidth(61_440_001).err(),
+            Some(HwError::InvalidSampleRate(61_440_001))
+        );
+        assert!(matches!(
+            client.set_hardware_gain_db(-15.0),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(
+            client.set_hardware_gain_db(85.0),
+            Err(HwError::Protocol(_))
+        ));
+
+        client.open_rx_buffer(4).expect("open");
+        server.join().expect("server exits");
+        // Drop with buffer_open == true against closed peer must not panic or hang.
+        drop(client);
     }
 }
