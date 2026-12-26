@@ -69,7 +69,7 @@ impl Ft8Decoder {
 
     /// Decodes a single 15 s FT8 audio slot at `sample_rate_hz`.
     pub fn decode_slot(&mut self, audio: &[f32], sample_rate_hz: u32) -> Vec<Ft8Decode> {
-        if sample_rate_hz == 0 || audio.is_empty() {
+        if sample_rate_hz < 6_000 || audio.is_empty() {
             return Vec::new();
         }
         let mut work_audio = resample_linear(audio, sample_rate_hz, AUDIO_SR_HZ);
@@ -145,8 +145,14 @@ impl Ft8Decoder {
 
             let row = &mut wf_db[blk * bin_span..(blk + 1) * bin_span];
             for (b, slot) in row.iter_mut().enumerate() {
-                let pwr = self.fft_buf[MIN_BIN + b].mag_sq();
-                *slot = 10.0 * (pwr + 1e-12).log10();
+                let c = self.fft_buf[MIN_BIN + b];
+                let pwr = c.mag_sq();
+                let db = if pwr.is_finite() {
+                    10.0 * (pwr + 1e-12).log10()
+                } else {
+                    20.0 * c.mag().max(1e-6).log10()
+                };
+                *slot = if db.is_finite() { db } else { -120.0 };
             }
         }
     }
@@ -228,8 +234,8 @@ fn try_decode_ft8_candidate(
         let bit_base = k * 3;
         for b in 0..3usize {
             let mask = 1usize << (2 - b);
-            let mut max_zero = -1000.0f32;
-            let mut max_one = -1000.0f32;
+            let mut max_zero = f32::NEG_INFINITY;
+            let mut max_one = f32::NEG_INFINITY;
             for (sym, &val) in s2.iter().enumerate() {
                 if (sym & mask) != 0 {
                     max_one = max_one.max(val);
@@ -345,7 +351,8 @@ fn subtract_decoded_signal(
         }
     }
 
-    if best_energy <= 0.0 {
+    if !best_energy.is_finite() || best_energy <= 0.0 || !best_a.is_finite() || !best_b.is_finite()
+    {
         return;
     }
     let s0 = start_sam + best_sam_off;

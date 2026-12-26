@@ -497,7 +497,7 @@ impl VorDecoder {
 
     pub fn with_window_sec(spec: DecoderSpec, window_sec: f64) -> Self {
         let window_sec = if window_sec.is_finite() {
-            window_sec.max(0.25)
+            window_sec.clamp(0.25, 30.0)
         } else {
             1.0
         };
