@@ -40,11 +40,14 @@ pub use sgp4::{
 pub use tx::{TxPipeline, TxPipelineError, TxPipelineState};
 pub use watch::{
     EventLogSink, JsonlEventLog, MemoryEventLog, UiWarnHook, WatchConfig, WatchError, WatchEvent,
-    WatchEventKind, WatchMachine, WatchState, DEFAULT_SAT_PRE_WARN_SECS,
+    WatchEventKind, WatchMachine, WatchState, DEFAULT_MAX_MEMORY_EVENTS, DEFAULT_SAT_PRE_WARN_SECS,
 };
 
 /// Usable fraction of the LO sample rate on each side of center (`±0.42 * Fs`).
 pub const USABLE_PASSBAND_RATIO: f64 = 0.42;
+
+/// Maximum number of shared `VfoSlice`s allowed per active device lease.
+pub const MAX_SLICES_PER_DEVICE: usize = 128;
 
 /// Errors returned by `DeviceArbiter`.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -67,6 +70,13 @@ pub enum ArbiterError {
         bandwidth_hz: u32,
         center_freq_hz: u64,
         sample_rate_hz: u32,
+    },
+    #[error("device {0} is receive-only (can_tx = false)")]
+    DeviceRxOnly(String),
+    #[error("device {device_id} reached maximum shared VfoSlice limit ({max_slices})")]
+    SliceLimitExceeded {
+        device_id: String,
+        max_slices: usize,
     },
 }
 
@@ -111,6 +121,10 @@ impl DeviceArbiter {
 
     pub fn devices(&self) -> impl Iterator<Item = &DeviceInfo> {
         self.devices.values()
+    }
+
+    pub fn device_info(&self, device_id: &str) -> Option<&DeviceInfo> {
+        self.devices.get(device_id)
     }
 
     pub fn active_lease(&self, device_id: &str) -> Option<&HardwareLease> {
@@ -193,6 +207,17 @@ impl DeviceArbiter {
             });
         }
 
+        if self
+            .slices
+            .get(device_id)
+            .is_some_and(|s| s.len() >= MAX_SLICES_PER_DEVICE)
+        {
+            return Err(ArbiterError::SliceLimitExceeded {
+                device_id: device_id.to_string(),
+                max_slices: MAX_SLICES_PER_DEVICE,
+            });
+        }
+
         let slice = VfoSlice {
             slice_id: self.alloc_id(),
             device_id: device_id.to_string(),
@@ -205,6 +230,21 @@ impl DeviceArbiter {
             .or_default()
             .push(slice.clone());
         Ok(slice)
+    }
+
+    /// Detach a single shared `VfoSlice` by ID, removing empty slice lists cleanly.
+    pub fn detach_vfo_slice(&mut self, device_id: &str, slice_id: u64) -> bool {
+        let Some(list) = self.slices.get_mut(device_id) else {
+            return false;
+        };
+        let Some(idx) = list.iter().position(|s| s.slice_id == slice_id) else {
+            return false;
+        };
+        list.remove(idx);
+        if list.is_empty() {
+            self.slices.remove(device_id);
+        }
+        true
     }
 
     /// Release an active lease by ID and detach any attached `VfoSlice`s.
@@ -533,5 +573,66 @@ mod tests {
             arb.attach_vfo_slice("rtlsdr:0", "zero-freq", 0, 0),
             Err(ArbiterError::OutsideUsablePassband { .. })
         ));
+    }
+
+    #[test]
+    fn detach_vfo_slice_cleans_up_entries_and_enforces_slice_limit() {
+        let mut arb = DeviceArbiter::new();
+        arb.register_device(test_device());
+        arb.register_device(second_device());
+        arb.acquire_lease(
+            "rtlsdr:0",
+            "watch",
+            LeasePriority::IdleScan,
+            145_700_000,
+            2_000_000,
+        )
+        .expect("rtl lease");
+        arb.acquire_lease("hackrf:0", "ui", LeasePriority::Ui, 435_000_000, 2_000_000)
+            .expect("hackrf lease");
+
+        assert!(!arb.detach_vfo_slice("missing:0", 1));
+        assert!(!arb.detach_vfo_slice("rtlsdr:0", 999));
+
+        let mut ids = Vec::with_capacity(MAX_SLICES_PER_DEVICE);
+        for i in 0..MAX_SLICES_PER_DEVICE {
+            let s = arb
+                .attach_vfo_slice(
+                    "rtlsdr:0",
+                    format!("vfo-{i}"),
+                    145_700_000 + (i as u64) * 1_000,
+                    12_500,
+                )
+                .expect("attach within limit");
+            ids.push(s.slice_id);
+        }
+        assert_eq!(arb.slices("rtlsdr:0").len(), MAX_SLICES_PER_DEVICE);
+
+        // One more slice exceeds the bounded limit.
+        assert_eq!(
+            arb.attach_vfo_slice("rtlsdr:0", "overflow", 145_700_000, 12_500),
+            Err(ArbiterError::SliceLimitExceeded {
+                device_id: "rtlsdr:0".to_string(),
+                max_slices: MAX_SLICES_PER_DEVICE,
+            })
+        );
+
+        // Cross-device detach and double detach are no-ops.
+        let first_id = ids[0];
+        assert!(!arb.detach_vfo_slice("hackrf:0", first_id));
+        assert!(arb.detach_vfo_slice("rtlsdr:0", first_id));
+        assert!(!arb.detach_vfo_slice("rtlsdr:0", first_id));
+        assert_eq!(arb.slices("rtlsdr:0").len(), MAX_SLICES_PER_DEVICE - 1);
+
+        // Re-attaching after detach succeeds again.
+        let replacement = arb
+            .attach_vfo_slice("rtlsdr:0", "replacement", 145_700_000, 12_500)
+            .expect("attach after detach");
+        assert!(arb.detach_vfo_slice("rtlsdr:0", replacement.slice_id));
+        for id in &ids[1..] {
+            assert!(arb.detach_vfo_slice("rtlsdr:0", *id));
+        }
+        assert_eq!(arb.slices("rtlsdr:0"), []);
+        assert!(!arb.slices.contains_key("rtlsdr:0"));
     }
 }
