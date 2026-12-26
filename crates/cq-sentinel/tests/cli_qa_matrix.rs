@@ -619,3 +619,97 @@ fn qa_broken_pipe_exits_zero_without_panic() {
         );
     }
 }
+
+#[test]
+fn qa_record_is_not_capped_at_60_seconds_and_rejects_bad_durations() {
+    // A 15 minute pass, at a low rate so the simulated capture stays small.
+    let stem = temp_path("record-900s");
+    let out = run_cmd(&[
+        "record",
+        "--rate",
+        "8000",
+        "--duration",
+        "900",
+        "--device",
+        "sim",
+        "--output",
+        stem.to_str().expect("utf8"),
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let val: Value = serde_json::from_slice(&out.stdout).expect("record JSON");
+    assert_eq!(val["samplesWritten"], 900 * 8_000);
+    assert_eq!(val["simulated"], true);
+    assert!(val.get("interrupted").is_none());
+    let data = val["dataPath"].as_str().expect("dataPath");
+    let meta = val["metaPath"].as_str().expect("metaPath");
+    assert_eq!(
+        std::fs::metadata(data).expect("data").len(),
+        4 * 900 * 8_000
+    );
+    let _ = std::fs::remove_file(data);
+    let _ = std::fs::remove_file(meta);
+
+    for bad in ["3601", "-1", "inf", "nan", "0.00001"] {
+        let duration = format!("--duration={bad}");
+        assert_json_error(&["record", "--rate", "8000", &duration, "--json"], "record");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn qa_record_finalizes_its_files_on_sigterm() {
+    let stem = temp_path("record-sigterm");
+    let data = PathBuf::from(format!("{}.sigmf-data", stem.display()));
+    let meta = PathBuf::from(format!("{}.sigmf-meta", stem.display()));
+    let child = Command::new(bin_path())
+        .args([
+            "record",
+            "--rate",
+            "200000",
+            "--duration",
+            "3600",
+            "--device",
+            "sim",
+            "--output",
+            stem.to_str().expect("utf8"),
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn record");
+    for _ in 0..500 {
+        if std::fs::metadata(&data).is_ok_and(|m| m.len() > 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    let out = child.wait_with_output().expect("wait");
+    assert_eq!(out.status.code(), Some(130), "{:?}", out.status);
+    let val: Value = serde_json::from_slice(&out.stdout).expect("record JSON");
+    assert_eq!(val["interrupted"], true);
+    let samples = val["samplesWritten"].as_u64().expect("samples");
+    assert!(samples > 0 && samples < 3_600 * 200_000);
+    assert_eq!(std::fs::metadata(&data).expect("data").len(), 4 * samples);
+    assert!(std::fs::metadata(&meta).expect("meta").len() > 0);
+    let _ = std::fs::remove_file(data);
+    let _ = std::fs::remove_file(meta);
+}
+
+#[test]
+fn qa_spectrum_labels_simulated_data() {
+    let out = run_cmd(&["spectrum", "--json"]);
+    assert!(out.status.success());
+    let val: Value = serde_json::from_slice(&out.stdout).expect("spectrum JSON");
+    assert_eq!(val["simulated"], true);
+}

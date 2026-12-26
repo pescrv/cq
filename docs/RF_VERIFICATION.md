@@ -2,27 +2,46 @@
 
 The goal: no unverified DSP. Decoder ports and DSP optimizations should be gated by reproducible benchmarks against reference tools. That gate is not running yet.
 
-## Current Verification Status (`89fced2`)
+## Current Verification Status (after Wave 35)
 
 Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") come from our own encoders. They are **self-consistency tests**: they cannot catch a misunderstanding shared by encoder and decoder.
 
-### Independent results ([audit](qa/WAVE_1_31_AUDIT.md), 2026-12-26)
+### Independent results
 
 | Decoder | Independent generator | Result |
 | :--- | :--- | :--- |
-| APRS (audio input) | Dire Wolf `gen_packets` | 4/4 clean; **55/100** on the `-n 100` rising-noise file |
-| FT8 | WSJT-X `ft8sim` | 10/10 at 0, -10 and **-15 dB**; **2/10 at -18 dB**; 0/10 at -20 dB. `CQ PJ4/K1ABC` and free text not decoded |
+| APRS (audio input) | Dire Wolf `gen_packets` | 4/4 clean; **65/100** on the `-n 100` rising-noise file (Dire Wolf: 72) |
+| FT8 | WSJT-X `ft8sim` | Table below |
+
+### FT8 sensitivity (WSJT-X `ft8sim`, `CQ K1ABC FN42`, 1500 Hz, AWGN, 50 files per level)
+
+| `ft8sim` SNR (2500 Hz) | Before W35-1 | Now | Reported SNR (mean ± sd) | False messages |
+| :--- | :--- | :--- | :--- | :--- |
+| -15 dB | 10/10 (audit) | **50/50** | -15.1 ± 0.3 dB | 0 |
+| -18 dB | 22/50 | **50/50** | -18.2 ± 0.4 dB | 0 |
+| -20 dB | 0/50 | **46/50** | -20.4 ± 0.5 dB | 0 |
+| -21 dB | not measured | 30/50 | -21.2 ± 0.5 dB | 0 |
+
+Reported SNR is within about 0.4 dB of the generated value (mean). Reproduce with `cargo run --release -p cq-decoders --example ft8_eval`. These are single signals in white noise: no fading, crowded band or off-air comparison with `jt9` yet. `CQ PJ4/K1ABC` and free text are still not decoded (0/10 each at 0 dB).
+
+### Noise rejection
+
+- **NOAA APT** (W35-1): 10 minutes of white noise gives **0 events** (before: 246 lines marked synced). No real pass or `SatDump` comparison yet.
+- **POCSAG** (W33-1): a batch is accepted only when half of its codewords are clean. Before, white noise produced a false page about every 23 s; 10 minutes now gives none.
 
 ### Status
 
 | Item | State | Evidence |
 | :--- | :--- | :--- |
 | ADS-B | **Works** | Real 1090 MHz capture ([HIL report](qa/BAZZITE_HIL_QA_REPORT.md)) |
-| APRS, FT8 | **Partial** | Table above; below the gates in the benchmark matrix (FT8 measured about -15 dB) |
-| Other decoders | **Partial** | Self-consistency and edge-case tests only; DMR, LoRa, VOR, Meteor-M2 LRPT have no real captures |
-| `decode` on I/Q | **Not yet** (except ADS-B) | Only the I component is passed on. APRS packets that decode as audio give 0 when FM-modulated to IQ (A5) |
+| FT8 | **Works on generated signals** | Tables above; fading and `jt9` parity not measured |
+| APRS | **Partial** | Below Dire Wolf on the noisy file; WA8LMF Test CD not run |
+| Other decoders | **Partial** | Self-consistency and edge-case tests, plus the noise checks above; DMR, LoRa, VOR, APT have no real captures |
+| Meteor-M2 LRPT | **Not yet** | Demodulator broken: no frame recovered even from a clean synthetic signal |
+| `decode` on I/Q | **Works on generated signals** | Off-centre I/Q through one front end |
+| Physical RTL-SDR with native `rtlsdr://` | **Not yet** | No physical test |
 | Hot-path zero allocation | **Works** | `cq-dsp` `zero_alloc` test, run locally |
-| Comparisons vs `jt9`, `direwolf`, `readsb`, `satdump` | **Not yet** | Scripts in `benchmarks/`; no published measurements |
+| Comparisons vs `jt9`, `direwolf`, `readsb`, `satdump` | **Not yet** | Scripts in `benchmarks/`; no published measurements beyond those above |
 | 60-minute soak | **Not yet** | Never run |
 | CI | **Not yet** | GitHub Actions disabled (billing); checks run locally |
 
