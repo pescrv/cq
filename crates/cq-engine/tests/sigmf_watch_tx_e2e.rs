@@ -1125,3 +1125,87 @@ fn channelizer_edge_cases_and_partial_eviction_on_retune() {
     chan.remove_channel(1).expect("remove keep");
     assert_eq!(chan.channel_count(), 0);
 }
+
+#[test]
+fn watch_channelizer_tx_contention_and_rapid_retune_e2e() {
+    let mut arb = DeviceArbiter::new();
+    arb.register_device(sim_rx_device("rx:0"));
+    arb.register_device(sim_tx_device("tx:0"));
+
+    // Rapid LO retune across multiple cycles with shared slices and clean detach.
+    let mut chan = MultiVfoChannelizer::new(145_700_000, 2_000_000, 512).expect("chan");
+    arb.acquire_lease(
+        "rx:0",
+        "watch",
+        LeasePriority::IdleScan,
+        145_700_000,
+        2_000_000,
+    )
+    .expect("rx lease");
+    let s1 = chan
+        .attach_via_arbiter(
+            &mut arb,
+            "rx:0",
+            "vfo-a",
+            145_750_000,
+            12_500,
+            cq_engine::VfoDemodKind::RawIq,
+            64_000,
+        )
+        .expect("s1");
+    assert!(arb.detach_vfo_slice("rx:0", s1.slice_id));
+    chan.remove_channel(s1.slice_id).expect("remove s1");
+    assert_eq!(arb.slices("rx:0"), []);
+
+    for center in [145_700_000_u64, 137_900_000, 435_000_000, 145_700_000] {
+        let _ = chan.retune_lo(center);
+        assert_eq!(chan.center_freq_hz(), center);
+    }
+
+    // TxPipeline refuses RX-only hardware while keeping ItuR1Es enforced.
+    let mut tx = TxPipeline::new(ItuRegion::ItuR1Es);
+    tx.arm(145_775_000).expect("arm legal 2m");
+    assert_eq!(
+        tx.start_tx(1_000, Some((&mut arb, "rx:0", 2_000_000))),
+        Err(TxPipelineError::Arbiter(ArbiterError::DeviceRxOnly(
+            "rx:0".to_string()
+        )))
+    );
+
+    // WatchMachine with bounded MemoryEventLog handles mid-pass TX preemption and recovery.
+    let mut watch = WatchMachine::new(WatchConfig::new("tx:0", ItuRegion::ItuR1Es, 145_700_000))
+        .expect("watch")
+        .with_event_log(Box::new(MemoryEventLog::with_max_events(2)));
+    watch.set_scheduled_passes(vec![sample_pass(
+        "METEOR-M2 4",
+        59051,
+        1_000.0,
+        1_600.0,
+        137_900_000.0,
+    )]);
+    watch.start(&mut arb, 900.0).expect("watch start");
+    watch.tick(&mut arb, 975.0).expect("prewarn");
+    watch.tick(&mut arb, 1_000.0).expect("aos");
+
+    tx.start_tx(2_000, Some((&mut arb, "tx:0", 2_000_000)))
+        .expect("tx preempts sat");
+    assert!(matches!(
+        watch.tick(&mut arb, 1_050.0),
+        Err(WatchError::Arbiter(ArbiterError::LeaseDenied {
+            held_priority: LeasePriority::Tx,
+            ..
+        }))
+    ));
+    assert_eq!(watch.state(), &WatchState::Idle);
+    assert_eq!(
+        tx.arm(146_500_000),
+        Err(TxPipelineError::AlreadyTransmitting)
+    );
+    tx.stop(Some(&mut arb));
+
+    let resumed = watch.tick(&mut arb, 1_060.0).expect("watch resumes pass");
+    assert_eq!(resumed.len(), 1);
+    assert!(matches!(watch.state(), WatchState::SatPassActive { .. }));
+    watch.stop(&mut arb, 1_070.0).expect("watch stop");
+    assert!(arb.active_lease("tx:0").is_none());
+}

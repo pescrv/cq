@@ -16,6 +16,9 @@ use crate::{ArbiterError, DeviceArbiter, HardwareLease};
 /// Default warning lead time before a scheduled satellite pass AOS.
 pub const DEFAULT_SAT_PRE_WARN_SECS: f64 = 30.0;
 
+/// Default maximum events retained in [`MemoryEventLog`].
+pub const DEFAULT_MAX_MEMORY_EVENTS: usize = 1024;
+
 /// Errors produced by [`WatchMachine`] and event logging.
 #[derive(Debug, Error)]
 pub enum WatchError {
@@ -23,6 +26,8 @@ pub enum WatchError {
     Arbiter(#[from] ArbiterError),
     #[error("unknown decoder id configured for watch: {0}")]
     UnknownDecoder(String),
+    #[error("invalid non-finite watch timestamp: {0}")]
+    InvalidTimestamp(f64),
     #[error("event log I/O error: {0}")]
     EventLogIo(#[from] std::io::Error),
     #[error("event serialization error: {0}")]
@@ -133,24 +138,57 @@ pub trait EventLogSink: Send {
     fn record(&mut self, event: &WatchEvent) -> Result<(), WatchError>;
 }
 
-/// In-memory event log useful for tests and IPC snapshot queries.
-#[derive(Debug, Default)]
+/// Bounded in-memory event log useful for tests and IPC snapshot queries.
+#[derive(Debug)]
 pub struct MemoryEventLog {
     events: Vec<WatchEvent>,
+    max_events: usize,
+    dropped_events: u64,
+}
+
+impl Default for MemoryEventLog {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MemoryEventLog {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_max_events(DEFAULT_MAX_MEMORY_EVENTS)
+    }
+
+    pub fn with_max_events(max_events: usize) -> Self {
+        Self {
+            events: Vec::new(),
+            max_events,
+            dropped_events: 0,
+        }
     }
 
     pub fn events(&self) -> &[WatchEvent] {
         &self.events
     }
+
+    pub fn max_events(&self) -> usize {
+        self.max_events
+    }
+
+    pub fn dropped_events(&self) -> u64 {
+        self.dropped_events
+    }
 }
 
 impl EventLogSink for MemoryEventLog {
     fn record(&mut self, event: &WatchEvent) -> Result<(), WatchError> {
+        if self.max_events == 0 {
+            self.dropped_events = self.dropped_events.saturating_add(1);
+            return Ok(());
+        }
+        if self.events.len() >= self.max_events {
+            let overflow = self.events.len() - self.max_events + 1;
+            self.events.drain(..overflow);
+            self.dropped_events = self.dropped_events.saturating_add(overflow as u64);
+        }
         self.events.push(event.clone());
         Ok(())
     }
@@ -239,8 +277,36 @@ impl WatchMachine {
         passes.sort_by(|a, b| a.aos_unix_s.total_cmp(&b.aos_unix_s));
         self.scheduled_passes = passes;
         // Prune stale deduplication keys while preserving keys for still-scheduled passes.
-        let valid_keys: Vec<(u32, i64)> = self.scheduled_passes.iter().map(pass_warn_key).collect();
+        let mut valid_keys: Vec<(u32, i64)> =
+            self.scheduled_passes.iter().map(pass_warn_key).collect();
+        valid_keys.sort_unstable();
+        valid_keys.dedup();
         self.warned_passes.retain(|k| valid_keys.contains(k));
+        self.warned_passes.sort_unstable();
+        self.warned_passes.dedup();
+    }
+
+    /// Reconcile local lease tracking against `arbiter` so externally preempted or
+    /// released leases are never retained as stale state.
+    fn reconcile_active_lease(&mut self, arbiter: &DeviceArbiter) {
+        let Some(held) = &self.active_lease else {
+            return;
+        };
+        let still_held = arbiter
+            .active_lease(&self.config.device_id)
+            .is_some_and(|l| l.lease_id == held.lease_id);
+        if !still_held {
+            self.active_lease = None;
+            match &mut self.state {
+                WatchState::Scanning { .. } | WatchState::SatPassActive { .. } => {
+                    self.state = WatchState::Idle;
+                }
+                WatchState::SatPreWarn { lease_id, .. } => {
+                    *lease_id = None;
+                }
+                WatchState::Idle => {}
+            }
+        }
     }
 
     /// Enter autonomous scanning by acquiring an `IdleScan` lease on `arbiter`.
@@ -249,6 +315,10 @@ impl WatchMachine {
         arbiter: &mut DeviceArbiter,
         now_unix_s: f64,
     ) -> Result<WatchEvent, WatchError> {
+        if !now_unix_s.is_finite() {
+            return Err(WatchError::InvalidTimestamp(now_unix_s));
+        }
+        self.reconcile_active_lease(arbiter);
         let (lease, _) = arbiter.acquire_lease(
             &self.config.device_id,
             "watch-idle",
@@ -324,8 +394,14 @@ impl WatchMachine {
                 self.emit(&ev)?;
                 emitted.push(ev);
             } else {
-                return Ok(emitted);
+                // Reconcile in case a higher-priority lease preempted us mid-pass.
+                self.reconcile_active_lease(arbiter);
+                if matches!(self.state, WatchState::SatPassActive { .. }) {
+                    return Ok(emitted);
+                }
             }
+        } else {
+            self.reconcile_active_lease(arbiter);
         }
 
         // Look for an active pass (AOS <= now < LOS).
@@ -443,6 +519,9 @@ impl WatchMachine {
             arbiter.release_lease(&self.config.device_id, lease.lease_id);
         }
         self.state = WatchState::Idle;
+        if !now_unix_s.is_finite() {
+            return Err(WatchError::InvalidTimestamp(now_unix_s));
+        }
         let ev = WatchEvent {
             timestamp_unix_s: now_unix_s,
             device_id: self.config.device_id.clone(),
@@ -470,7 +549,8 @@ fn is_valid_pass_window(p: &PassWindow) -> bool {
         && p.aos_azimuth_deg.is_finite()
         && p.los_azimuth_deg.is_finite()
         && p.downlink_freq_hz.is_finite()
-        && p.downlink_freq_hz > 0.0
+        && p.downlink_freq_hz >= 1.0
+        && p.downlink_freq_hz <= u64::MAX as f64
         && p.los_unix_s > p.aos_unix_s
 }
 
@@ -738,6 +818,121 @@ mod tests {
             err,
             Err(WatchError::Arbiter(ArbiterError::LeaseDenied { .. }))
         ));
+        assert_eq!(m.state(), &WatchState::Idle);
+    }
+
+    #[test]
+    fn memory_event_log_is_bounded_and_counts_dropped_events() {
+        let make_ev = |t: f64| WatchEvent {
+            timestamp_unix_s: t,
+            device_id: "rtlsdr:0".to_string(),
+            event: WatchEventKind::Stopped {
+                device_id: "rtlsdr:0".to_string(),
+            },
+        };
+
+        let mut zero_log = MemoryEventLog::with_max_events(0);
+        zero_log.record(&make_ev(1.0)).expect("record");
+        assert_eq!(zero_log.events(), []);
+        assert_eq!(zero_log.dropped_events(), 1);
+
+        let mut log = MemoryEventLog::with_max_events(3);
+        assert_eq!(log.max_events(), 3);
+        for i in 1..=5 {
+            log.record(&make_ev(f64::from(i))).expect("record");
+        }
+        assert_eq!(log.events().len(), 3);
+        assert_eq!(log.dropped_events(), 2);
+        let timestamps: Vec<f64> = log.events().iter().map(|e| e.timestamp_unix_s).collect();
+        assert_eq!(timestamps, vec![3.0, 4.0, 5.0]);
+        assert_eq!(
+            MemoryEventLog::new().max_events(),
+            DEFAULT_MAX_MEMORY_EVENTS
+        );
+    }
+
+    #[test]
+    fn stale_lease_reconciliation_repeated_start_stop_and_non_finite_timestamps() {
+        let mut arb = DeviceArbiter::new();
+        arb.register_device(test_device());
+
+        let mut m = WatchMachine::new(WatchConfig::new(
+            "rtlsdr:0",
+            ItuRegion::ItuR1Es,
+            145_700_000,
+        ))
+        .expect("watch");
+
+        // Sub-1Hz and > u64::MAX downlink frequencies are filtered out cleanly.
+        let base_pass = PassWindow {
+            name: "SAT".to_string(),
+            norad_id: 40001,
+            aos_unix_s: 100.0,
+            tca_unix_s: 200.0,
+            los_unix_s: 300.0,
+            max_elevation_deg: 45.0,
+            aos_azimuth_deg: 180.0,
+            los_azimuth_deg: 0.0,
+            downlink_freq_hz: 137_100_000.0,
+        };
+        let mut sub_hz = base_pass.clone();
+        sub_hz.downlink_freq_hz = 0.4;
+        let mut huge_hz = base_pass.clone();
+        huge_hz.downlink_freq_hz = 1.0e30;
+        m.set_scheduled_passes(vec![sub_hz, huge_hz, base_pass.clone()]);
+        assert_eq!(m.scheduled_passes.len(), 1);
+
+        // Non-finite start() timestamp must fail before acquiring any lease.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                m.start(&mut arb, bad),
+                Err(WatchError::InvalidTimestamp(_))
+            ));
+            assert!(arb.active_lease("rtlsdr:0").is_none());
+            assert_eq!(m.state(), &WatchState::Idle);
+        }
+
+        // Start succeeds; repeated start() returns LeaseDenied without corrupting state.
+        m.start(&mut arb, 0.0).expect("start");
+        assert!(matches!(
+            m.start(&mut arb, 1.0),
+            Err(WatchError::Arbiter(ArbiterError::LeaseDenied { .. }))
+        ));
+        assert!(matches!(m.state(), WatchState::Scanning { .. }));
+
+        // Preempt into SatPass, then have a higher-priority Tx lease steal the device mid-pass.
+        m.tick(&mut arb, 150.0).expect("enter pass");
+        assert!(matches!(m.state(), WatchState::SatPassActive { .. }));
+        let (tx_lease, _) = arb
+            .acquire_lease("rtlsdr:0", "tx", LeasePriority::Tx, 145_775_000, 2_000_000)
+            .expect("tx preempt");
+
+        // Mid-pass tick detects stale lease, transitions to Idle, and reports LeaseDenied.
+        assert!(matches!(
+            m.tick(&mut arb, 160.0),
+            Err(WatchError::Arbiter(ArbiterError::LeaseDenied {
+                held_priority: LeasePriority::Tx,
+                ..
+            }))
+        ));
+        assert_eq!(m.state(), &WatchState::Idle);
+
+        // Once Tx releases, next tick cleanly re-acquires the active pass.
+        assert!(arb.release_lease("rtlsdr:0", tx_lease.lease_id));
+        let reacquired = m.tick(&mut arb, 170.0).expect("reacquire pass");
+        assert_eq!(reacquired.len(), 1);
+        assert!(matches!(m.state(), WatchState::SatPassActive { .. }));
+
+        // stop() with non-finite timestamp still releases the held lease and resets to Idle.
+        assert!(matches!(
+            m.stop(&mut arb, f64::NAN),
+            Err(WatchError::InvalidTimestamp(_))
+        ));
+        assert!(arb.active_lease("rtlsdr:0").is_none());
+        assert_eq!(m.state(), &WatchState::Idle);
+
+        // Repeated stop() while Idle is harmless and leaves state Idle.
+        m.stop(&mut arb, 180.0).expect("idempotent stop");
         assert_eq!(m.state(), &WatchState::Idle);
     }
 }
