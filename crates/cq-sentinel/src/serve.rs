@@ -1,6 +1,10 @@
 //! `cq-sentinel serve` — `SDRStudio` Bridge WebSocket backend (`SFFT`, `SAUD`, `SMTR`, `SCON`,
-//! `SIMG`, RPC dispatch), Thin-Stream framing, `rigctl` TCP server (`:4532`), and
+//! RPC dispatch), Thin-Stream framing, `rigctl` TCP server (`:4532`), and
 //! `$XDG_RUNTIME_DIR/cq-sentinel/session.json` registration.
+//!
+//! The SDR is owned by a [`cq_engine::LivePipeline`]; clients only ever read what it publishes.
+//! `SFFT`/`SMTR` answer a binary `SYNC` with the latest live frame, `SAUD` is pushed to clients
+//! that enabled `audio.configure`. Features without an implementation return `ok: false`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,22 +12,26 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cq_decoders::DecoderRegistry;
-use cq_dsp::{CwModulator, SpectrumConfig, SpectrumEngine, WindowType};
-use cq_engine::{DeviceArbiter, TxPipeline, TxPipelineState};
-use cq_hw::{HwError, SdrBackend, SimDevice, TxSafetyInterlock};
+use cq_dsp::{CwModulator, DeEmphasis, WindowType};
+use cq_engine::{
+    AudioChunk, ChannelSettings, DeviceArbiter, LiveError, LiveFrame, LiveHandle, LiveMode,
+    LivePipeline, LiveSource, RecordingInfo, SpectrumSettings, TxPipeline, TxPipelineState,
+    LIVE_AUDIO_RATE_HZ, MAX_REPLAY_DURATION_SECS, MIN_REPLAY_DURATION_SECS, USABLE_PASSBAND_RATIO,
+};
+use cq_hw::{HwError, SdrBackend, SigMfSource, SimDevice, TxSafetyInterlock};
 use cq_protocol::{
-    parse_rigctl_command, AprsIgateStatus, BinaryFrameTag, BridgePingResult, BridgeRemoteState,
-    BridgeRpcCall, BridgeRpcEvent, BridgeRpcRequest, BridgeRpcResponse, DecoderStatus,
-    DecodersListResult, FftWindow, FrontendConfigureParams, HardwareControlOption,
-    HardwareControlSchema, HardwareSourceSchema, ItuRegion, LeasePriority, McpSafetyMode,
-    RadioState, RecorderState, ReplayDumpResult, ReplayState, RigctlCommand, RigctlResponse,
-    RigctlState, SaudFrame, SconFrame, SfftFrame, SigmfAnnotation, SigmfState, SimgFrame,
+    parse_rigctl_command, AprsIgateConfigureParams, AprsIgateStatus, BinaryFrameTag,
+    BridgePingResult, BridgeRemoteState, BridgeRpcCall, BridgeRpcEvent, BridgeRpcRequest,
+    BridgeRpcResponse, DecoderStatus, DecodersListResult, FftWindow, FrontendConfigureParams,
+    HardwareControlOption, HardwareControlSchema, HardwareSourceSchema, ItuRegion, LeasePriority,
+    McpSafetyMode, RadioState, RecorderState, ReplayDumpResult, ReplayState, RigctlCommand,
+    RigctlResponse, RigctlState, SaudFrame, SconFrame, SfftFrame, SigmfAnnotation, SigmfState,
     SmtrFrame, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket, TxBackend, TxModMode, TxState,
     VfoSummary,
 };
@@ -34,9 +42,26 @@ use crate::input::{resolve_device_uri, DeviceUri};
 use crate::mcp::{default_session_path, SessionInfo};
 use crate::ws::{self, WsMessage};
 
-/// Normalized IQ component threshold at or above which a sample is counted as clipped.
-/// Matches 8-bit `cu8` rail values `0` (`-1.0`) and `255` (`+1.0`).
-const CLIP_THRESHOLD: f32 = 0.999;
+/// Time allowed for the capture thread to apply a tune/gain/start/stop command.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Time allowed for connecting to a network receiver or opening a recording.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// How long `SYNC` waits for the first frame after a start or retune.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Audio queued per client before the oldest chunk is discarded (240 ms).
+const CLIENT_AUDIO_CHUNKS: usize = 12;
+
+/// Raw 48 kHz PCM16 mono plus framing, which the Thin-Stream budget must leave room for.
+const SAUD_BITRATE_KBPS: u16 = 800;
+
+/// Maximum number of VFOs a client may create.
+const MAX_VFOS: usize = 32;
+
+/// Overrides the directory for recordings and replay dumps.
+const DATA_DIR_ENV: &str = "CQ_SENTINEL_DATA_DIR";
 
 fn fft_window_to_window_type(window: Option<FftWindow>) -> WindowType {
     match window {
@@ -107,6 +132,30 @@ impl Default for ServeShutdownHandle {
     }
 }
 
+/// Opens a source at a center frequency and sample rate. Recordings ignore both.
+type SourceFactory = Arc<dyn Fn(u64, u32) -> Result<LiveSource, HwError> + Send + Sync>;
+
+/// A source `source.select` can switch to.
+struct KnownSource {
+    id: String,
+    /// `None` for injected sources, which cannot be reopened.
+    factory: Option<SourceFactory>,
+    center_freq_hz: u64,
+    sample_rate_hz: u32,
+    recording: Option<LoadedRecording>,
+}
+
+/// Metadata of a `SigMF` recording used as the source.
+#[derive(Debug, Clone)]
+struct LoadedRecording {
+    meta_path: String,
+    data_path: String,
+    samples: u64,
+    center_freq_hz: u64,
+    sample_rate_hz: u32,
+    annotations: Vec<SigmfAnnotation>,
+}
+
 /// Shared mutable backend state exposed over WebSocket RPC and `rigctl` TCP.
 pub struct ServeState {
     pub started_at: Instant,
@@ -127,10 +176,7 @@ pub struct ServeState {
     pub frontend: FrontendConfigureParams,
     pub decoders: Vec<DecoderStatus>,
     pub replay: ReplayState,
-    pub sigmf: SigmfState,
-    pub last_sigmf: Option<SigmfState>,
-    pub sigmf_annotations: Vec<SigmfAnnotation>,
-    pub recorder: RecorderState,
+    last_dump: Option<SigmfState>,
     pub rigctl: RigctlState,
     rigctl_clients: usize,
     pub aprs_igate: AprsIgateStatus,
@@ -145,10 +191,118 @@ pub struct ServeState {
     pub audio_vfo: Option<String>,
     pub arbiter: DeviceArbiter,
     pub active_lease_id: Option<u64>,
-    pub source: Box<dyn SdrBackend>,
     pub last_source_error: Option<String>,
-    pub last_vfo_snr_db: f32,
-    pub frame_seq: u32,
+    pub live: LivePipeline,
+    sources: Vec<KnownSource>,
+    active_source: usize,
+    source_errors_seen: u64,
+    /// Radio settings of the VFOs that are not selected.
+    parked_radios: BTreeMap<String, RadioState>,
+    audio_clients: usize,
+    data_dir: Option<PathBuf>,
+}
+
+/// `$CQ_SENTINEL_DATA_DIR`, else `$XDG_DATA_HOME/cq-sentinel`, else `~/.local/share/cq-sentinel`.
+fn default_data_dir() -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute(DATA_DIR_ENV)
+        .or_else(|| absolute("XDG_DATA_HOME").map(|p| p.join("cq-sentinel")))
+        .or_else(|| absolute("HOME").map(|p| p.join(".local/share/cq-sentinel")))
+}
+
+static OUTPUT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Read a recording's metadata without keeping it open.
+fn inspect_recording(path: &str) -> Result<LoadedRecording, HwError> {
+    let source = SigMfSource::open(path)?;
+    let pair = cq_hw::SigMfPathPair::resolve(path);
+    let bytes = fs::metadata(&pair.data)
+        .map_err(|e| HwError::Io(format!("failed to stat '{}': {e}", pair.data.display())))?
+        .len();
+    let samples = bytes / source.data_type().bytes_per_sample() as u64;
+    if samples == 0 {
+        return Err(HwError::InvalidSigMf(format!(
+            "'{}' contains no samples",
+            pair.data.display()
+        )));
+    }
+    let meta = source.meta();
+    let center = meta
+        .captures
+        .first()
+        .and_then(|c| c.frequency)
+        .filter(|f| (0.0..=MAX_RPC_FREQ_HZ).contains(f))
+        .unwrap_or(0.0);
+    let rate = source.info().max_sample_rate_hz;
+    let half = f64::from(rate) * 0.5;
+    let annotations = meta
+        .annotations
+        .iter()
+        .map(|a| SigmfAnnotation {
+            label: a.label.clone().unwrap_or_default(),
+            freq_lower_hz: a.freq_lower_edge.unwrap_or(center - half),
+            freq_upper_hz: a.freq_upper_edge.unwrap_or(center + half),
+            sample_start: Some(a.sample_start),
+            sample_count: a.sample_count,
+            comment: a.comment.clone(),
+        })
+        .collect();
+    Ok(LoadedRecording {
+        meta_path: pair.meta.display().to_string(),
+        data_path: pair.data.display().to_string(),
+        samples,
+        center_freq_hz: center.round() as u64,
+        sample_rate_hz: rate,
+        annotations,
+    })
+}
+
+/// Factory replaying a recording from its beginning, labelled with the given parameters.
+fn recording_factory(path: String, center_freq_hz: u64, sample_rate_hz: u32) -> SourceFactory {
+    Arc::new(move |_, _| {
+        let mut source = SigMfSource::open(&path)?;
+        source.tune(center_freq_hz)?;
+        source.set_sample_rate(sample_rate_hz)?;
+        Ok(LiveSource::new(
+            Box::new(source),
+            center_freq_hz,
+            sample_rate_hz,
+        ))
+    })
+}
+
+fn is_recording(driver: &str) -> bool {
+    driver == "sigmf"
+}
+
+fn radio_defaults(vfo: &str, mode: &str, bandwidth: f64) -> RadioState {
+    RadioState {
+        available: true,
+        instance: Some(vfo.to_string()),
+        mode: Some(mode.to_string()),
+        bandwidth: Some(bandwidth as f32),
+        squelch_enabled: Some(false),
+        squelch_level: Some(-60.0),
+        deemphasis_us: Some(50),
+        nb_enabled: Some(false),
+        fmnr_enabled: Some(false),
+        high_pass: Some(false),
+    }
+}
+
+fn check_mode_bandwidth(mode: LiveMode, bandwidth_hz: f64) -> Result<(), String> {
+    let (min, max) = mode.bandwidth_range_hz();
+    if (f64::from(min)..=f64::from(max)).contains(&bandwidth_hz) {
+        Ok(())
+    } else {
+        Err(format!(
+            "bandwidth {bandwidth_hz} Hz is outside {min}..={max} Hz for this mode"
+        ))
+    }
 }
 
 impl ServeState {
@@ -205,10 +359,26 @@ impl ServeState {
             })
             .collect();
 
-        let thin_stream = ThinStreamConfig::default();
+        let thin_stream = ThinStreamConfig {
+            audio_bitrate_kbps: SAUD_BITRATE_KBPS,
+            ..ThinStreamConfig::default()
+        };
         let budget = ThinStreamBudget::new(thin_stream.estimated_bytes_per_sec());
 
-        Self {
+        let sources = vec![KnownSource {
+            id: dev_id.clone(),
+            factory: None,
+            center_freq_hz,
+            sample_rate_hz,
+            recording: None,
+        }];
+        let live = LivePipeline::spawn(
+            LiveSource::new(source, center_freq_hz, sample_rate_hz),
+            true,
+        )
+        .expect("spawning the live pipeline threads");
+
+        let state = Self {
             started_at: Instant::now(),
             ws_port,
             clients: 0,
@@ -226,18 +396,7 @@ impl ServeState {
                 bandwidth: 12_500.0,
                 reference: 0,
             }],
-            radio: RadioState {
-                available: true,
-                instance: Some("Radio".to_string()),
-                mode: Some("NFM".to_string()),
-                bandwidth: Some(12_500.0),
-                squelch_enabled: Some(false),
-                squelch_level: Some(-60.0),
-                deemphasis_us: Some(50),
-                nb_enabled: Some(false),
-                fmnr_enabled: Some(false),
-                high_pass: Some(false),
-            },
+            radio: radio_defaults("Radio", "NFM", 12_500.0),
             selected_source: dev_id,
             source_params: BTreeMap::new(),
             frontend: FrontendConfigureParams {
@@ -246,22 +405,14 @@ impl ServeState {
                 invert_iq: Some(false),
                 fft_size: Some(1024),
                 fft_window: Some(FftWindow::Blackman),
-                fft_rate: Some(20),
+                fft_rate: Some(50),
             },
             decoders,
             replay: ReplayState {
                 enabled: false,
                 seconds: 30,
             },
-            sigmf: SigmfState {
-                active: false,
-                meta_path: None,
-                data_path: None,
-                samples: None,
-            },
-            last_sigmf: None,
-            sigmf_annotations: Vec::new(),
-            recorder: RecorderState { active: false },
+            last_dump: None,
             rigctl: RigctlState {
                 listening: enable_rigctl,
                 client_connected: Some(false),
@@ -309,38 +460,491 @@ impl ServeState {
             audio_vfo: Some("Radio".to_string()),
             arbiter,
             active_lease_id,
-            source,
             last_source_error: None,
-            last_vfo_snr_db: 0.0,
-            frame_seq: 0,
+            live,
+            sources,
+            active_source: 0,
+            source_errors_seen: 0,
+            parked_radios: BTreeMap::new(),
+            audio_clients: 0,
+            data_dir: default_data_dir(),
+        };
+        state.apply_spectrum();
+        state.apply_channel();
+        state
+    }
+
+    fn source(&self) -> &KnownSource {
+        &self.sources[self.active_source]
+    }
+
+    fn driver(&self) -> String {
+        self.live.status().device.driver
+    }
+
+    /// `true` when samples are synthesized rather than received or recorded.
+    fn is_simulated(&self) -> bool {
+        self.driver() == "sim"
+    }
+
+    /// Copy the capture thread's state, recording a source failure exactly once.
+    fn sync_live(&mut self) {
+        let status = self.live.status();
+        self.center_freq_hz = status.center_freq_hz as f64;
+        self.sample_rate_hz = f64::from(status.sample_rate_hz);
+        self.view_bandwidth = self.sample_rate_hz;
+        self.running = status.running;
+        if status.error_count != self.source_errors_seen {
+            self.source_errors_seen = status.error_count;
+            if let Some(err) = status.last_error.as_ref() {
+                self.record_source_error(err);
+            }
+        }
+        if status.running {
+            self.last_source_error = None;
         }
     }
 
-    /// Replace the active SDR backend source (primarily for tests or runtime swaps).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn set_source(&mut self, source: Box<dyn SdrBackend>) {
-        if let Some(lease_id) = self.active_lease_id.take() {
-            let old_id = self.source.info().id.clone();
-            self.arbiter.release_lease(&old_id, lease_id);
+    fn apply_spectrum(&self) {
+        self.live.set_spectrum(SpectrumSettings {
+            fft_size: usize::from(self.thin_stream.fft_bins.clamp(64, 4096)),
+            window: fft_window_to_window_type(self.frontend.fft_window),
+            max_rate_hz: self.frontend.fft_rate.unwrap_or(50),
+        });
+    }
+
+    fn mode(&self) -> LiveMode {
+        self.radio
+            .mode
+            .as_deref()
+            .and_then(LiveMode::parse)
+            .unwrap_or(LiveMode::Nfm)
+    }
+
+    /// Hand the selected VFO's settings to the demodulator.
+    fn apply_channel(&self) {
+        let settings = self
+            .vfos
+            .iter()
+            .find(|v| v.name == self.selected_vfo)
+            .map(|vfo| ChannelSettings {
+                offset_hz: vfo.offset,
+                mode: self.mode(),
+                bandwidth_hz: vfo.bandwidth.round() as u32,
+                squelch_dbfs: self
+                    .radio
+                    .squelch_enabled
+                    .unwrap_or(false)
+                    .then(|| self.radio.squelch_level.unwrap_or(-60.0)),
+                de_emphasis: match self.radio.deemphasis_us {
+                    Some(0) => DeEmphasis::Off,
+                    Some(75) => DeEmphasis::Us75us,
+                    _ => DeEmphasis::Eu50us,
+                },
+            });
+        self.live.set_channel(settings);
+    }
+
+    fn check_passband(&self, offset_hz: f64, bandwidth_hz: f64) -> Result<(), String> {
+        let usable = self.sample_rate_hz * USABLE_PASSBAND_RATIO;
+        if offset_hz.abs() + bandwidth_hz * 0.5 <= usable {
+            Ok(())
+        } else {
+            Err(format!(
+                "offset {offset_hz} Hz with bandwidth {bandwidth_hz} Hz exceeds the usable \
+                 passband of ±{usable:.0} Hz"
+            ))
         }
-        let dev_info = source.info().clone();
-        let dev_id = dev_info.id.clone();
-        self.arbiter.register_device(dev_info);
+    }
+
+    fn check_vfo(&self, name: Option<&str>) -> Result<String, String> {
+        let name = name.unwrap_or(&self.selected_vfo);
+        if self.vfos.iter().any(|v| v.name == name) {
+            Ok(name.to_string())
+        } else {
+            Err(format!("unknown VFO: {name}"))
+        }
+    }
+
+    fn check_radio(&self, name: Option<&str>) -> Result<(), String> {
+        match name {
+            Some(n) if self.radio.instance.as_deref() != Some(n) => Err(format!(
+                "unknown radio: {n} (only the radio of the selected VFO can be changed)"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn reject_recording(&self, what: &str) -> Result<(), String> {
+        if is_recording(&self.driver()) {
+            Err(format!("{what} is fixed while a recording is the source"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn tune(&mut self, freq_hz: u64) -> Result<(), String> {
+        self.reject_recording("the center frequency")?;
+        self.live
+            .tune(freq_hz, COMMAND_TIMEOUT)
+            .map_err(|e| format!("source tune failed: {e}"))?;
+        self.sync_live();
+        Ok(())
+    }
+
+    /// Change demodulator mode and bandwidth together, or not at all.
+    fn set_radio(&mut self, mode_name: &str, bandwidth_hz: Option<f64>) -> Result<(), String> {
+        let name = mode_name.trim().to_ascii_uppercase();
+        let mode = LiveMode::parse(&name).ok_or_else(|| {
+            format!("unsupported mode '{mode_name}' (NFM, WFM, AM, SAM, USB, LSB, CW)")
+        })?;
+        let idx = self
+            .vfos
+            .iter()
+            .position(|v| v.name == self.selected_vfo)
+            .ok_or("no VFO is selected")?;
+        let bandwidth = match bandwidth_hz {
+            Some(bw) => bw,
+            None if mode == self.mode() => self.vfos[idx].bandwidth,
+            None => f64::from(mode.default_bandwidth_hz()),
+        };
+        check_mode_bandwidth(mode, bandwidth)?;
+        self.check_passband(self.vfos[idx].offset, bandwidth)?;
+        self.vfos[idx].bandwidth = bandwidth;
+        self.radio.mode = Some(name);
+        self.radio.bandwidth = Some(bandwidth as f32);
+        self.apply_channel();
+        Ok(())
+    }
+
+    fn select_vfo(&mut self, name: &str) -> Result<(), String> {
+        let name = self.check_vfo(Some(name))?;
+        if name == self.selected_vfo {
+            return Ok(());
+        }
+        let bandwidth = self
+            .vfos
+            .iter()
+            .find(|v| v.name == name)
+            .map_or(12_500.0, |v| v.bandwidth);
+        let next = self
+            .parked_radios
+            .remove(&name)
+            .unwrap_or_else(|| radio_defaults(&name, "NFM", bandwidth));
+        let previous = std::mem::replace(&mut self.radio, next);
+        self.parked_radios
+            .insert(std::mem::replace(&mut self.selected_vfo, name), previous);
+        self.audio_vfo = Some(self.selected_vfo.clone());
+        self.apply_channel();
+        Ok(())
+    }
+
+    /// Mode of any VFO, selected or not.
+    fn mode_of(&self, vfo: &str) -> LiveMode {
+        if vfo == self.selected_vfo {
+            return self.mode();
+        }
+        self.parked_radios
+            .get(vfo)
+            .and_then(|r| r.mode.as_deref())
+            .and_then(LiveMode::parse)
+            .unwrap_or(LiveMode::Nfm)
+    }
+
+    /// Open the known source at `index`, replacing the current one.
+    fn open_known(&mut self, index: usize, run: bool) -> Result<(), String> {
+        let Some(known) = self.sources.get(index) else {
+            return Err("unknown source".to_string());
+        };
+        let Some(factory) = known.factory.clone() else {
+            return Err(format!("source '{}' cannot be reopened", known.id));
+        };
+        let (center, rate) = (known.center_freq_hz, known.sample_rate_hz);
+        let opened =
+            self.live
+                .open_source(Box::new(move || factory(center, rate)), run, OPEN_TIMEOUT);
+        self.active_source = index;
+        self.sync_live();
+        opened.map_err(|e| format!("failed to open source: {e}"))?;
+        self.adopt_device();
+        // A fresh connection starts with device defaults, so restore the client's gain.
+        if self.source().recording.is_none() {
+            if let Err(err) = self.apply_gain(&self.source_params.clone()) {
+                self.last_source_error = Some(format!("failed to restore gain: {err}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Move the device lease to the source that is now open.
+    fn adopt_device(&mut self) {
+        self.release_lease();
+        let device = self.live.status().device;
+        let id = device.id.clone();
+        self.arbiter.register_device(device);
         self.active_lease_id = self
             .arbiter
             .acquire_lease(
-                &dev_id,
+                &id,
                 "serve",
                 LeasePriority::Ui,
-                self.center_freq_hz.max(0.0).round() as u64,
-                self.sample_rate_hz.max(1.0).round() as u32,
+                self.center_freq_hz.round() as u64,
+                self.sample_rate_hz.round() as u32,
             )
             .ok()
             .map(|(lease, _)| lease.lease_id);
-        self.selected_source = dev_id;
-        self.source = source;
-        self.last_source_error = None;
-        self.last_vfo_snr_db = 0.0;
+        self.selected_source.clone_from(&id);
+        self.sources[self.active_source].id = id;
+        self.apply_channel();
+    }
+
+    fn release_lease(&mut self) {
+        if let Some(lease_id) = self.active_lease_id.take() {
+            self.arbiter.release_lease(&self.selected_source, lease_id);
+        }
+    }
+
+    /// Start receiving; after a failure or the end of a recording the source is reopened.
+    fn start_source(&mut self) -> Result<(), String> {
+        let status = self.live.status();
+        if status.running {
+            return Ok(());
+        }
+        if status.last_error.is_some() && self.source().factory.is_some() {
+            // Reconnect where the receiver was, not where the server first opened it.
+            self.remember_tuning();
+            self.open_known(self.active_source, true)?;
+        } else {
+            self.live
+                .start(COMMAND_TIMEOUT)
+                .map_err(|e| format!("failed to start source: {e}"))?;
+        }
+        self.sync_live();
+        Ok(())
+    }
+
+    fn stop_source(&mut self) -> Result<(), String> {
+        self.live
+            .stop(COMMAND_TIMEOUT)
+            .map_err(|e| format!("failed to stop source: {e}"))?;
+        self.sync_live();
+        Ok(())
+    }
+
+    /// Send the gain described by `params` (`agc`, `gain`) to the device.
+    fn apply_gain(&self, params: &BTreeMap<String, Value>) -> Result<(), LiveError> {
+        let agc = params.get("agc").and_then(Value::as_bool);
+        let gain = params.get("gain").and_then(Value::as_f64);
+        let target = match (agc, gain) {
+            (Some(true), _) | (None, None) => None,
+            (_, gain) => Some(gain.unwrap_or(DEFAULT_GAIN_DB) as f32),
+        };
+        self.live.set_gain(target, COMMAND_TIMEOUT)
+    }
+
+    fn set_source_params(&mut self, requested: Vec<(String, Value)>) -> Result<(), String> {
+        let mut rate = None;
+        let mut gain_params = self.source_params.clone();
+        let mut gain_changed = false;
+        let agc_requested = requested.iter().any(|(k, _)| k == "agc");
+        for (key, value) in requested {
+            match key.as_str() {
+                "sample_rate" | "sampleRate" => {
+                    rate = Some(validate_rpc_sample_rate(&value)?.round() as u32);
+                }
+                "gain" => {
+                    let gain = value
+                        .as_f64()
+                        .filter(|g| (-100.0..=100.0).contains(g))
+                        .ok_or("gain must be a number in -100..=100 dB")?;
+                    gain_params.insert(key, json!(gain));
+                    // Choosing a level means manual gain unless AGC is requested as well.
+                    if !agc_requested {
+                        gain_params.insert("agc".to_string(), json!(false));
+                    }
+                    gain_changed = true;
+                }
+                "agc" => {
+                    let agc = value.as_bool().ok_or("agc must be a boolean")?;
+                    gain_params.insert(key, json!(agc));
+                    gain_changed = true;
+                }
+                _ => return Err(format!("unknown source parameter: {key}")),
+            }
+        }
+        if rate.is_some() {
+            self.reject_recording("the sample rate")?;
+        }
+        if gain_changed {
+            self.reject_recording("the gain")?;
+        }
+        if let Some(rate) = rate {
+            self.live
+                .set_sample_rate(rate, COMMAND_TIMEOUT)
+                .map_err(|e| format!("source set_sample_rate failed: {e}"))?;
+            self.sync_live();
+        }
+        if gain_changed {
+            self.apply_gain(&gain_params)
+                .map_err(|e| format!("source set_gain failed: {e}"))?;
+            self.source_params = gain_params;
+        }
+        Ok(())
+    }
+
+    /// Reserve a unique output path in the data directory; clients never choose paths.
+    fn output_path(&self, kind: &str, extension: &str) -> Result<PathBuf, String> {
+        let dir = self
+            .data_dir
+            .as_ref()
+            .ok_or_else(|| format!("no data directory: set {DATA_DIR_ENV} to an absolute path"))?;
+        fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let seq = OUTPUT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        Ok(dir.join(format!("cq-{kind}-{millis}-{pid}-{seq}{extension}")))
+    }
+
+    fn start_recorder(&mut self) -> Result<RecordingInfo, String> {
+        let path = self.output_path("audio", ".wav")?;
+        self.live
+            .start_audio_recording(&path)
+            .map_err(|e| format!("cannot record audio: {e}"))
+    }
+
+    fn stop_recorder(&mut self) -> Result<RecordingInfo, String> {
+        self.live
+            .stop_audio_recording()
+            .map_err(|e| format!("cannot stop recorder: {e}"))
+    }
+
+    fn load_recording(&mut self, path: &str, run: bool) -> Result<LoadedRecording, String> {
+        let recording =
+            inspect_recording(path).map_err(|e| format!("failed to open SigMF '{path}': {e}"))?;
+        let known = KnownSource {
+            id: format!("sigmf:{}", recording.data_path),
+            factory: Some(recording_factory(
+                path.to_string(),
+                recording.center_freq_hz,
+                recording.sample_rate_hz,
+            )),
+            center_freq_hz: recording.center_freq_hz,
+            sample_rate_hz: recording.sample_rate_hz,
+            recording: Some(recording.clone()),
+        };
+        self.remember_tuning();
+        // The configured source stays first; at most one loaded recording follows it.
+        self.sources.truncate(1);
+        self.sources.push(known);
+        self.open_known(1, run)?;
+        Ok(recording)
+    }
+
+    /// Save where the active receiver is tuned, for when it is selected again.
+    fn remember_tuning(&mut self) {
+        self.sync_live();
+        let (center, rate) = (self.center_freq_hz, self.sample_rate_hz);
+        let known = &mut self.sources[self.active_source];
+        if known.recording.is_none() {
+            known.center_freq_hz = center.round() as u64;
+            known.sample_rate_hz = rate.round() as u32;
+        }
+    }
+
+    fn select_source(&mut self, name: &str) -> Result<(), String> {
+        let index = self
+            .sources
+            .iter()
+            .position(|s| s.id == name)
+            .ok_or_else(|| format!("unknown source: {name}"))?;
+        if index == self.active_source {
+            return Ok(());
+        }
+        let run = self.live.status().running;
+        self.remember_tuning();
+        self.open_known(index, run)
+    }
+
+    fn configure_replay(
+        &mut self,
+        enabled: Option<bool>,
+        seconds: Option<u32>,
+    ) -> Result<(), String> {
+        let enabled = enabled.unwrap_or(self.replay_enabled());
+        let seconds = seconds.unwrap_or(self.replay.seconds);
+        if !(MIN_REPLAY_DURATION_SECS..=MAX_REPLAY_DURATION_SECS).contains(&seconds) {
+            return Err(format!(
+                "replay seconds must be in {MIN_REPLAY_DURATION_SECS}..={MAX_REPLAY_DURATION_SECS}"
+            ));
+        }
+        let wanted = enabled.then_some(seconds);
+        // Reallocating would discard the history collected so far.
+        if wanted != self.live.disk_status().replay_seconds {
+            self.live
+                .configure_replay(wanted)
+                .map_err(|e| format!("cannot configure replay: {e}"))?;
+        }
+        self.replay.seconds = seconds;
+        Ok(())
+    }
+
+    fn replay_enabled(&self) -> bool {
+        self.live.disk_status().replay_seconds.is_some()
+    }
+
+    /// Level of the selected VFO, waiting briefly right after a change.
+    fn measured_strength_dbfs(&self) -> Option<f32> {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        loop {
+            if let Some(status) = self.live.channel_status() {
+                return Some(status.power_dbfs);
+            }
+            if !self.live.status().running || Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Counters and labels that have no field in the typed protocol structs.
+    fn live_report(&self) -> Value {
+        let (counters, disk, status) = (
+            self.live.stats(),
+            self.live.disk_status(),
+            self.live.status(),
+        );
+        let channel = self.live.channel_status();
+        json!({
+            "simulated": self.is_simulated(),
+            "driver": status.device.driver,
+            "deviceLabel": status.device.label,
+            "measuredSampleRate": counters.measured_rate_hz,
+            "capturedBlocks": counters.captured_blocks,
+            "capturedSamples": counters.captured_samples,
+            "dspDroppedBlocks": counters.dsp_dropped_blocks,
+            "diskDroppedBlocks": counters.disk_dropped_blocks,
+            "sourceDiscontinuities": counters.source_discontinuities,
+            "settlingBlocks": counters.settling_blocks,
+            "pacingSlips": counters.pacing_slips,
+            "audioDroppedChunks": counters.audio_dropped_chunks,
+            "audioClients": self.audio_clients,
+            "vfoReceived": channel.is_some(),
+            "vfoPowerDbfs": channel.map(|c| c.power_dbfs),
+            "vfoSnrDb": channel.map(|c| c.snr_db),
+            "squelchOpen": channel.map(|c| c.squelch_open),
+            "sourceError": self.last_source_error,
+            "dataDir": self.data_dir.as_ref().map(|p| p.display().to_string()),
+            "audioRecording": disk.audio.as_ref().map(recording_json),
+            "lastAudioRecording": disk.last_audio.as_ref().map(recording_json),
+            "sigmfRecording": disk.iq.as_ref().map(recording_json),
+            "lastSigmfRecording": disk.last_iq.as_ref().map(recording_json),
+            "replayBufferedSamples": disk.replay_buffered_samples,
+            "replayBufferBytes": disk.replay_capacity_bytes,
+            "replayError": disk.replay_error,
+        })
     }
 
     /// Record a mid-stream SDR source error or disconnect, fail-safe disarming TX
@@ -348,8 +952,6 @@ impl ServeState {
     pub fn record_source_error(&mut self, err: &HwError) {
         let tx_was_active = self.tx.armed || self.tx.transmitting;
         self.running = false;
-        self.audio_streaming = false;
-        self.last_vfo_snr_db = 0.0;
         self.tx_pipeline.stop(None);
         self.tx.armed = false;
         self.tx.transmitting = false;
@@ -369,43 +971,44 @@ impl ServeState {
         self.tx.transmitting = false;
         self.tx.elapsed_sec = 0.0;
         self.tx.last_error = None;
+        // Finalize files here: client threads may keep the pipeline alive until process exit.
+        let _ = self.live.stop_audio_recording();
+        let _ = self.live.stop_iq_recording();
+        let _ = self.live.configure_replay(None);
+        let _ = self.live.stop(Duration::from_millis(500));
         self.running = false;
         self.audio_streaming = false;
-        self.last_vfo_snr_db = 0.0;
-        self.recorder.active = false;
-        self.sigmf.active = false;
         self.rigctl.listening = false;
         self.rigctl_clients = 0;
         self.rigctl.client_connected = Some(false);
-        if let Some(lease_id) = self.active_lease_id.take() {
-            let dev_id = self.source.info().id.clone();
-            self.arbiter.release_lease(&dev_id, lease_id);
-        }
+        self.release_lease();
     }
 
     fn tx_now_ms(&self) -> u64 {
         self.started_at.elapsed().as_millis() as u64
     }
 
-    pub fn hardware_schema(&self, source_override: Option<&str>) -> HardwareSourceSchema {
-        let source = source_override
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&self.selected_source)
-            .to_string();
+    pub fn hardware_schema(&self) -> HardwareSourceSchema {
+        let source = self.selected_source.clone();
+        let recording = self.source().recording.as_ref();
         let gain_value = self
             .source_params
             .get("gain")
             .cloned()
-            .unwrap_or_else(|| json!(20.0));
+            .unwrap_or_else(|| json!(DEFAULT_GAIN_DB));
         let agc_value = self
             .source_params
             .get("agc")
             .cloned()
-            .unwrap_or(Value::Bool(false));
+            .unwrap_or(Value::Bool(true));
         let sample_rate_u64 = self.sample_rate_hz.max(1.0).round() as u64;
-        let is_sigmf = source.starts_with("sigmf") || self.sigmf.meta_path.is_some();
-        let dev_id = self.source.info().id.clone();
-        let mut sample_rates = vec![1_024_000, 2_048_000, 2_400_000];
+        let is_sigmf = recording.is_some();
+        let dev_id = self.selected_source.clone();
+        let mut sample_rates = if is_sigmf {
+            Vec::new()
+        } else {
+            vec![1_024_000, 2_048_000, 2_400_000]
+        };
         if !sample_rates.contains(&sample_rate_u64) {
             sample_rates.push(sample_rate_u64);
             sample_rates.sort_unstable();
@@ -427,7 +1030,7 @@ impl ServeState {
                     max: Some(49.6),
                     step: Some(0.1),
                     unit: Some("dB".to_string()),
-                    disabled: Some(false),
+                    disabled: Some(is_sigmf),
                     requires_stop: Some(false),
                     options: None,
                 },
@@ -440,7 +1043,7 @@ impl ServeState {
                     max: None,
                     step: None,
                     unit: None,
-                    disabled: Some(false),
+                    disabled: Some(is_sigmf),
                     requires_stop: Some(false),
                     options: Some(vec![
                         HardwareControlOption {
@@ -455,13 +1058,19 @@ impl ServeState {
                 },
             ],
             is_sigmf: is_sigmf.then_some(true),
-            sigmf_meta_path: self.sigmf.meta_path.clone(),
-            sigmf_annotations: (!self.sigmf_annotations.is_empty())
-                .then(|| self.sigmf_annotations.clone()),
+            sigmf_meta_path: recording.map(|r| r.meta_path.clone()),
+            sigmf_annotations: recording
+                .map(|r| r.annotations.clone())
+                .filter(|a| !a.is_empty()),
         }
     }
 
     pub fn snapshot(&self) -> BridgeRemoteState {
+        let disk = self.live.disk_status();
+        let last_sigmf = self
+            .last_dump
+            .clone()
+            .or_else(|| disk.last_iq.as_ref().map(|r| sigmf_state(r, false)));
         BridgeRemoteState {
             running: self.running,
             center_freq: self.center_freq_hz,
@@ -471,145 +1080,39 @@ impl ServeState {
             fft_min: self.fft_min,
             fft_max: self.fft_max,
             selected_vfo: self.selected_vfo.clone(),
-            sources: vec![self.source.info().id.clone()],
+            sources: self.sources.iter().map(|s| s.id.clone()).collect(),
             selected_source: Some(self.selected_source.clone()),
-            hardware_schema: Some(self.hardware_schema(None)),
+            hardware_schema: Some(self.hardware_schema()),
             audio_streaming: Some(self.audio_streaming),
             audio_vfo: self.audio_vfo.clone(),
             vfos: self.vfos.clone(),
             radio: self.radio.clone(),
             decoders: Some(self.decoders.clone()),
-            replay: Some(self.replay.clone()),
-            sigmf: Some(self.sigmf.clone()),
-            last_sigmf: self.last_sigmf.clone(),
+            replay: Some(ReplayState {
+                enabled: disk.replay_seconds.is_some(),
+                seconds: self.replay.seconds,
+            }),
+            sigmf: Some(disk.iq.as_ref().map_or(
+                SigmfState {
+                    active: false,
+                    meta_path: None,
+                    data_path: None,
+                    samples: None,
+                },
+                |r| sigmf_state(r, true),
+            )),
+            last_sigmf,
             rigctl: Some(self.rigctl.clone()),
-            recorder: Some(self.recorder),
-            sigmf_annotations: (!self.sigmf_annotations.is_empty())
-                .then(|| self.sigmf_annotations.clone()),
+            recorder: Some(RecorderState {
+                active: disk.audio.is_some(),
+            }),
+            sigmf_annotations: self
+                .source()
+                .recording
+                .as_ref()
+                .map(|r| r.annotations.clone())
+                .filter(|a| !a.is_empty()),
             tx: Some(self.tx.clone()),
-        }
-    }
-
-    /// Generate a real `SFFT` + `SMTR` frame pair from the active SDR source.
-    ///
-    /// On EOF/timeout/I/O/device error, records structured error state and fails safe
-    /// without panicking or poisoning the server mutex.
-    pub fn try_sample_sfft_and_smtr(&mut self) -> Result<(SfftFrame, SmtrFrame), HwError> {
-        let fft_size = self.thin_stream.fft_bins.clamp(64, 4096) as usize;
-        let block = match self.source.read_block(fft_size) {
-            Ok(b) => {
-                self.last_source_error = None;
-                b
-            }
-            Err(err) => {
-                self.record_source_error(&err);
-                return Err(err);
-            }
-        };
-        let mut eng = SpectrumEngine::new(SpectrumConfig {
-            fft_size,
-            window: fft_window_to_window_type(self.frontend.fft_window),
-            avg_alpha: 0.0,
-            offset_db: 0.0,
-        });
-        let bins = eng.process_block(&block.samples).to_vec();
-        let floor = eng.noise_floor_dbfs();
-        let (_, peak_db) = eng.peak_bin();
-        let mut peak_mag = 0.0_f32;
-        let mut clipped = 0_usize;
-        for c in &block.samples {
-            if !c.re.is_finite() || !c.im.is_finite() {
-                clipped += 1;
-                continue;
-            }
-            if c.re.abs() >= CLIP_THRESHOLD || c.im.abs() >= CLIP_THRESHOLD {
-                clipped += 1;
-            }
-            let mag = c.norm();
-            if mag.is_finite() && mag > peak_mag {
-                peak_mag = mag;
-            }
-        }
-        let clip_ratio = if block.samples.is_empty() {
-            0.0
-        } else {
-            clipped as f32 / block.samples.len() as f32
-        };
-        let vfo_snr_db = if peak_db.is_finite() && floor.is_finite() {
-            (peak_db - floor).max(0.0)
-        } else {
-            0.0
-        };
-        self.last_vfo_snr_db = vfo_snr_db;
-        let rms_dbfs = cq_dsp::mean_power_dbfs(&block.samples);
-        let sfft = SfftFrame {
-            center_freq_hz: self.center_freq_hz,
-            sample_rate_hz: self.sample_rate_hz,
-            min_db: self.fft_min,
-            max_db: self.fft_max,
-            bins,
-        };
-        let smtr = SmtrFrame {
-            peak_mag,
-            rms_dbfs,
-            clip_ratio,
-            vfo_snr_db,
-        };
-        Ok((sfft, smtr))
-    }
-
-    /// Generate a silence/test `SAUD` frame, `SCON` sampler, and `SIMG` tile helpers.
-    pub fn next_seq(&mut self) -> u32 {
-        let seq = self.frame_seq;
-        self.frame_seq = self.frame_seq.wrapping_add(1);
-        seq
-    }
-
-    pub fn build_saud_frame(&mut self, samples: usize) -> SaudFrame {
-        let n = samples.clamp(1, 1024);
-        SaudFrame {
-            sample_rate_hz: 48_000,
-            channels: 1,
-            frames: n as u16,
-            seq: self.next_seq(),
-            pcm: vec![0i16; n],
-        }
-    }
-
-    /// Sample a constellation (`SCON`) frame from the active SDR source without panicking.
-    pub fn try_build_scon_frame(&mut self) -> Result<SconFrame, HwError> {
-        let block = match self.source.read_block(16) {
-            Ok(b) => {
-                self.last_source_error = None;
-                b
-            }
-            Err(err) => {
-                self.record_source_error(&err);
-                return Err(err);
-            }
-        };
-        let points = block
-            .samples
-            .into_iter()
-            .map(|c| cq_protocol::IqPoint { i: c.re, q: c.im })
-            .collect();
-        Ok(SconFrame {
-            snr_db: self.last_vfo_snr_db,
-            flags: 0,
-            points,
-        })
-    }
-
-    pub fn build_simg_stub(&mut self) -> SimgFrame {
-        SimgFrame {
-            width: 8,
-            row_index: 0,
-            row_count: 1,
-            channels: 1,
-            flags: SimgFrame::FLAG_FINAL_TILE,
-            seq: self.next_seq(),
-            timestamp_ms: 0,
-            pixels: vec![128u8; 8],
         }
     }
 
@@ -642,6 +1145,63 @@ impl ServeState {
             raw,
             thin_stream,
         )
+    }
+}
+
+fn recording_json(info: &RecordingInfo) -> Value {
+    json!({
+        "dataPath": info.data_path.display().to_string(),
+        "metaPath": info.meta_path.as_ref().map(|p| p.display().to_string()),
+        "samples": info.samples,
+        "sampleRate": info.sample_rate_hz,
+        "durationSec": info.samples as f64 / f64::from(info.sample_rate_hz.max(1)),
+        "droppedBlocks": info.dropped_blocks,
+        "endReason": info.error,
+    })
+}
+
+fn sigmf_state(info: &RecordingInfo, active: bool) -> SigmfState {
+    SigmfState {
+        active,
+        meta_path: info.meta_path.as_ref().map(|p| p.display().to_string()),
+        data_path: Some(info.data_path.display().to_string()),
+        samples: Some(info.samples),
+    }
+}
+
+/// `value` plus the fields of `extra`.
+fn with_fields(value: impl serde::Serialize, extra: &Value) -> Value {
+    let mut value = serde_json::to_value(value).unwrap_or_default();
+    if let (Some(target), Some(fields)) = (value.as_object_mut(), extra.as_object()) {
+        for (k, v) in fields {
+            target.insert(k.clone(), v.clone());
+        }
+    }
+    value
+}
+
+fn sfft_frame(frame: &LiveFrame, min_db: f32, max_db: f32) -> SfftFrame {
+    SfftFrame {
+        center_freq_hz: frame.center_freq_hz as f64,
+        sample_rate_hz: f64::from(frame.sample_rate_hz),
+        min_db,
+        max_db,
+        bins: frame.bins.clone(),
+    }
+}
+
+fn saud_frame(chunk: &AudioChunk) -> SaudFrame {
+    SaudFrame {
+        sample_rate_hz: LIVE_AUDIO_RATE_HZ,
+        channels: 1,
+        frames: chunk.samples.len() as u16,
+        // Truncation keeps the sequence consecutive modulo 2^32, so clients can see gaps.
+        seq: chunk.seq as u32,
+        pcm: chunk
+            .samples
+            .iter()
+            .map(|s| (s.clamp(-1.0, 1.0) * 32_767.0).round() as i16)
+            .collect(),
     }
 }
 
@@ -752,6 +1312,12 @@ fn source_error_event(err: &HwError) -> BridgeRpcEvent {
     }
 }
 
+const DECODERS_UNAVAILABLE: &str =
+    "live decoding is not implemented in serve; no decoder was enabled";
+
+/// Manual gain used when AGC is switched off before a level was chosen.
+const DEFAULT_GAIN_DB: f64 = 20.0;
+
 /// Upper bound for Bridge RPC frequency parameters (1 THz, safely fits in `u64`).
 const MAX_RPC_FREQ_HZ: f64 = 1_000_000_000_000.0;
 
@@ -785,8 +1351,8 @@ fn validate_rpc_sample_rate(val: &Value) -> Result<f64, &'static str> {
     let Some(sr) = val.as_f64() else {
         return Err("sample rate must be a positive finite number");
     };
-    if !(sr.is_finite() && sr > 0.0 && sr <= MAX_RPC_SAMPLE_RATE_HZ) {
-        return Err("sample rate must be finite and in (0, u32::MAX]");
+    if !(sr.is_finite() && (1.0..=MAX_RPC_SAMPLE_RATE_HZ).contains(&sr)) {
+        return Err("sample rate must be finite and in 1..=u32::MAX");
     }
     Ok(sr)
 }
@@ -827,11 +1393,40 @@ fn check_tx_loopback_ready(state: &mut ServeState) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn respond(id: Option<u64>, result: impl serde::Serialize) -> BridgeRpcResponse {
+    BridgeRpcResponse::success(id, result)
+        .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+}
+
+/// Answer with `result` once `outcome` succeeded, or with its error.
+fn respond_after(
+    id: Option<u64>,
+    outcome: Result<(), String>,
+    result: impl FnOnce() -> Value,
+) -> BridgeRpcResponse {
+    match outcome {
+        Ok(()) => respond(id, result()),
+        Err(msg) => BridgeRpcResponse::failure(id, msg),
+    }
+}
+
 /// Dispatch a parsed `BridgeRpcRequest` against shared `ServeState`.
 ///
+/// Results are labelled `"simulated": true` while the source synthesizes its samples.
+pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcResponse {
+    state.sync_live();
+    let mut response = dispatch_rpc(state, req);
+    if state.is_simulated() {
+        if let Some(result) = response.result.as_mut().and_then(Value::as_object_mut) {
+            result.insert("simulated".to_string(), Value::Bool(true));
+        }
+    }
+    response
+}
+
 /// Exhaustively matches all 41 `BridgeRpcCall` variants (no catch-all arm).
 #[allow(clippy::too_many_lines)]
-pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcResponse {
+fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcResponse {
     let id = Some(req.id);
     match req.call {
         BridgeRpcCall::BridgePing => BridgeRpcResponse::success(
@@ -844,8 +1439,10 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
             },
         )
         .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
-        BridgeRpcCall::EngineGetState => BridgeRpcResponse::success(id, state.snapshot())
-            .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
+        BridgeRpcCall::EngineGetState => {
+            let extra = json!({ "live": state.live_report() });
+            respond(id, with_fields(state.snapshot(), &extra))
+        }
         BridgeRpcCall::TunerSetFrequency(p) => {
             let Some(freq_u64) = parse_rpc_freq_u64(p.freq) else {
                 return BridgeRpcResponse::failure(
@@ -853,199 +1450,218 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                     "frequency must be finite and in 0..=1_000_000_000_000 Hz",
                 );
             };
-            if let Err(err) = state.source.tune(freq_u64) {
-                state.record_source_error(&err);
-                return BridgeRpcResponse::failure(id, format!("source tune failed: {err}"));
-            }
-            state.center_freq_hz = p.freq;
-            state.last_source_error = None;
-            BridgeRpcResponse::success(id, json!({ "centerFreq": state.center_freq_hz }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            // "normal" is the documented tuning mode (move the centre); others name a demodulator.
+            let mode = p.mode.as_deref().filter(|m| *m != "normal");
+            let outcome = state.check_vfo(p.vfo.as_deref()).and_then(|vfo| {
+                if mode.is_some() && vfo != state.selected_vfo {
+                    return Err("mode can only be set on the selected VFO".to_string());
+                }
+                state.reject_recording("the center frequency")?;
+                // The mode is validated first so that a bad request changes nothing.
+                if let Some(mode) = mode {
+                    state.set_radio(mode, None)?;
+                }
+                state.tune(freq_u64)
+            });
+            respond_after(
+                id,
+                outcome,
+                || json!({ "centerFreq": state.center_freq_hz }),
+            )
         }
         BridgeRpcCall::SourceSelect(p) => {
-            if !p.name.trim().is_empty() {
-                state.selected_source = p.name;
-            }
-            BridgeRpcResponse::success(id, json!({ "selected": state.selected_source }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            let outcome = state.select_source(&p.name);
+            respond_after(id, outcome, || json!({ "selected": state.selected_source }))
         }
         BridgeRpcCall::SourceStart => {
-            state.running = true;
-            state.last_source_error = None;
-            BridgeRpcResponse::success(id, json!({ "running": true }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            let outcome = state.start_source();
+            respond_after(id, outcome, || json!({ "running": state.running }))
         }
         BridgeRpcCall::SourceStop => {
-            state.running = false;
-            BridgeRpcResponse::success(id, json!({ "running": false }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            let outcome = state.stop_source();
+            respond_after(id, outcome, || json!({ "running": state.running }))
         }
-        BridgeRpcCall::SourceGetSchema(p) => {
-            BridgeRpcResponse::success(id, state.hardware_schema(p.source.as_deref()))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        BridgeRpcCall::SourceGetSchema(p) | BridgeRpcCall::SourceRefreshDevices(p) => {
+            match p.source.as_deref() {
+                Some(name) if name != state.selected_source => BridgeRpcResponse::failure(
+                    id,
+                    format!("source '{name}' is not active; select it first"),
+                ),
+                _ => respond(id, state.hardware_schema()),
+            }
         }
         BridgeRpcCall::SourceSetParams(p) => {
-            let mut staged: Vec<(String, Value)> = Vec::new();
-            let mut new_sample_rate: Option<f64> = None;
-
-            let mut collect = |key: &str, val: Value| -> Result<(), &'static str> {
-                if key == "sample_rate" || key == "sampleRate" {
-                    let sr = validate_rpc_sample_rate(&val)?;
-                    new_sample_rate = Some(sr);
-                }
-                staged.push((key.to_string(), val));
-                Ok(())
-            };
-
-            if let Some(key) = p.key.as_deref() {
-                if let Some(val) = p.value {
-                    if let Err(msg) = collect(key, val) {
-                        return BridgeRpcResponse::failure(id, msg);
-                    }
-                }
+            if let Some(name) = p.source.as_deref().filter(|n| *n != state.selected_source) {
+                return BridgeRpcResponse::failure(
+                    id,
+                    format!("source '{name}' is not active; select it first"),
+                );
             }
-            if let Some(Value::Object(map)) = p.params {
-                for (k, v) in map {
-                    if let Err(msg) = collect(&k, v) {
-                        return BridgeRpcResponse::failure(id, msg);
-                    }
-                }
+            let mut requested = Vec::new();
+            match (p.key, p.value) {
+                (Some(key), Some(value)) => requested.push((key, value)),
+                (None, None) => {}
+                _ => return BridgeRpcResponse::failure(id, "key and value must come together"),
             }
-            if let Some(sr) = new_sample_rate {
-                let sr_u32 = sr.round() as u32;
-                if let Err(err) = state.source.set_sample_rate(sr_u32) {
-                    state.record_source_error(&err);
-                    return BridgeRpcResponse::failure(
-                        id,
-                        format!("source set_sample_rate failed: {err}"),
-                    );
-                }
-                state.sample_rate_hz = sr;
-                state.view_bandwidth = sr;
-                state.last_source_error = None;
+            match p.params {
+                Some(Value::Object(map)) => requested.extend(map),
+                None => {}
+                Some(_) => return BridgeRpcResponse::failure(id, "params must be an object"),
             }
-            for (k, v) in staged {
-                state.source_params.insert(k, v);
-            }
-            let schema = state.hardware_schema(p.source.as_deref());
-            BridgeRpcResponse::success(
-                id,
+            let outcome = state.set_source_params(requested);
+            respond_after(id, outcome, || {
+                let schema = state.hardware_schema();
                 json!({
                     "source": schema.source,
                     "params": state.source_params,
                     "schema": schema,
-                }),
-            )
-            .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        BridgeRpcCall::SourceRefreshDevices(p) => {
-            BridgeRpcResponse::success(id, state.hardware_schema(p.source.as_deref()))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+                })
+            })
         }
         BridgeRpcCall::AudioConfigure(p) => {
-            state.audio_streaming = p.enabled;
-            state.audio_vfo = p.vfo;
-            BridgeRpcResponse::success(id, json!({ "enabled": state.audio_streaming }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            // The connection that sent this starts or stops receiving `SAUD` frames.
+            let outcome = state.check_vfo(p.vfo.as_deref()).and_then(|vfo| {
+                if vfo == state.selected_vfo {
+                    Ok(())
+                } else {
+                    Err("only the selected VFO is demodulated; select it first".to_string())
+                }
+            });
+            if outcome.is_ok() {
+                state.audio_streaming = p.enabled || state.audio_clients > 0;
+            }
+            let format = json!({
+                "enabled": p.enabled,
+                "vfo": state.selected_vfo,
+                "sampleRate": LIVE_AUDIO_RATE_HZ,
+                "channels": 1,
+            });
+            respond_after(id, outcome, || format)
         }
         BridgeRpcCall::FrontendConfigure(p) => {
-            if let Some(d) = p.decimation {
-                state.frontend.decimation = Some(d.max(1));
+            if p.decimation.is_some_and(|d| d != 1) {
+                return BridgeRpcResponse::failure(id, "frontend decimation is not implemented");
             }
-            if let Some(dc) = p.dc_blocking {
-                state.frontend.dc_blocking = Some(dc);
+            if p.dc_blocking == Some(true) {
+                return BridgeRpcResponse::failure(id, "frontend DC blocking is not implemented");
             }
-            if let Some(inv) = p.invert_iq {
-                state.frontend.invert_iq = Some(inv);
+            if p.invert_iq == Some(true) {
+                return BridgeRpcResponse::failure(id, "frontend IQ inversion is not implemented");
             }
-            if let Some(sz) = p.fft_size {
-                let clamped = sz.clamp(64, 4096);
+            if let Some(size) = p.fft_size {
+                let clamped = size.clamp(64, 4096);
                 state.frontend.fft_size = Some(clamped);
                 state.thin_stream.fft_bins = clamped as u16;
+                state.thin_stream_budget.limit_bytes_per_sec = state
+                    .thin_stream
+                    .estimated_bytes_per_sec()
+                    .min(cq_protocol::THIN_STREAM_MAX_BYTES_PER_SEC);
             }
-            if let Some(win) = p.fft_window {
-                state.frontend.fft_window = Some(win);
+            if let Some(window) = p.fft_window {
+                state.frontend.fft_window = Some(window);
             }
             if let Some(rate) = p.fft_rate {
                 state.frontend.fft_rate = Some(rate.clamp(1, 120));
             }
-            BridgeRpcResponse::success(id, state.frontend.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            state.apply_spectrum();
+            respond(id, state.frontend.clone())
         }
         BridgeRpcCall::ReplayConfigure(p) => {
-            if let Some(en) = p.enabled {
-                state.replay.enabled = en;
-            }
-            if let Some(s) = p.seconds {
-                state.replay.seconds = s;
-            }
-            BridgeRpcResponse::success(id, state.replay.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            let outcome = state.configure_replay(p.enabled, p.seconds);
+            respond_after(id, outcome, || {
+                json!({
+                    "enabled": state.replay_enabled(),
+                    "seconds": state.replay.seconds,
+                    "bufferBytes": state.live.disk_status().replay_capacity_bytes,
+                })
+            })
         }
         BridgeRpcCall::ReplayDumpLast(p) => {
-            let seconds = p.seconds.unwrap_or(state.replay.seconds).max(1);
-            let samples =
-                (state.sample_rate_hz.max(1.0).round() as u64).saturating_mul(u64::from(seconds));
-            let stem = format!("cq-replay-{seconds}s");
-            let meta_path = std::env::temp_dir()
-                .join(format!("{stem}.sigmf-meta"))
-                .display()
-                .to_string();
-            let data_path = std::env::temp_dir()
-                .join(format!("{stem}.sigmf-data"))
-                .display()
-                .to_string();
-            let dump = ReplayDumpResult {
-                meta_path: meta_path.clone(),
-                data_path: data_path.clone(),
-                samples,
-                duration_sec: f64::from(seconds),
-            };
-            state.last_sigmf = Some(SigmfState {
-                active: false,
-                meta_path: Some(meta_path),
-                data_path: Some(data_path),
-                samples: Some(samples),
+            if !state.replay_enabled() {
+                return BridgeRpcResponse::failure(
+                    id,
+                    "instant replay is disabled; enable it with replay.configure",
+                );
+            }
+            let seconds = p.seconds.unwrap_or(state.replay.seconds);
+            if seconds == 0 {
+                return BridgeRpcResponse::failure(id, "seconds must be positive");
+            }
+            let dumped = state.output_path("replay", "").and_then(|stem| {
+                state
+                    .live
+                    .dump_replay(&stem, f64::from(seconds))
+                    .map_err(|e| format!("replay dump failed: {e}"))
             });
-            BridgeRpcResponse::success(id, dump)
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            match dumped {
+                Ok(dump) => {
+                    state.last_dump = Some(SigmfState {
+                        active: false,
+                        meta_path: Some(dump.meta_path.clone()),
+                        data_path: Some(dump.data_path.clone()),
+                        samples: Some(dump.samples_written),
+                    });
+                    respond(
+                        id,
+                        ReplayDumpResult {
+                            meta_path: dump.meta_path,
+                            data_path: dump.data_path,
+                            samples: dump.samples_written,
+                            duration_sec: dump.samples_written as f64
+                                / f64::from(dump.sample_rate_hz.max(1)),
+                        },
+                    )
+                }
+                Err(msg) => BridgeRpcResponse::failure(id, msg),
+            }
         }
         BridgeRpcCall::SigmfStart => {
-            state.sigmf.active = true;
-            BridgeRpcResponse::success(id, state.sigmf.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
-        BridgeRpcCall::SigmfStop => {
-            state.sigmf.active = false;
-            if state.sigmf.meta_path.is_some() {
-                state.last_sigmf = Some(state.sigmf.clone());
+            let started = state.output_path("iq", "").and_then(|stem| {
+                state
+                    .live
+                    .start_iq_recording(&stem)
+                    .map_err(|e| format!("cannot record IQ: {e}"))
+            });
+            match started {
+                Ok(info) => respond(id, sigmf_state(&info, true)),
+                Err(msg) => BridgeRpcResponse::failure(id, msg),
             }
-            BridgeRpcResponse::success(id, state.sigmf.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
+        BridgeRpcCall::SigmfStop => match state.live.stop_iq_recording() {
+            Ok(info) => {
+                state.last_dump = None;
+                respond(
+                    id,
+                    with_fields(sigmf_state(&info, false), &recording_json(&info)),
+                )
+            }
+            Err(err) => BridgeRpcResponse::failure(id, format!("cannot stop IQ recording: {err}")),
+        },
         BridgeRpcCall::SigmfLoad(p) => {
-            let trimmed = p.path.trim();
-            if trimmed.is_empty() {
+            let path = p.path.trim();
+            if path.is_empty() {
                 return BridgeRpcResponse::failure(id, "SigMF path must not be empty");
             }
-            if trimmed.contains('\0') {
+            if path.contains('\0') {
                 return BridgeRpcResponse::failure(id, "SigMF path must not contain NUL bytes");
             }
-            let data_path = if let Some(stem) = trimmed.strip_suffix(".sigmf-meta") {
-                format!("{stem}.sigmf-data")
-            } else if trimmed.ends_with(".sigmf-data") {
-                trimmed.to_string()
-            } else {
-                format!("{trimmed}.sigmf-data")
-            };
-            state.sigmf = SigmfState {
-                active: p.auto_start.unwrap_or(false),
-                meta_path: Some(trimmed.to_string()),
-                data_path: Some(data_path),
-                samples: Some(0),
-            };
-            BridgeRpcResponse::success(id, state.sigmf.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            match state.load_recording(path, p.auto_start.unwrap_or(false)) {
+                Ok(rec) => respond(
+                    id,
+                    json!({
+                        // `active` refers to recording; a loaded file is only played back.
+                        "active": false,
+                        "running": state.running,
+                        "source": state.selected_source,
+                        "metaPath": rec.meta_path,
+                        "dataPath": rec.data_path,
+                        "samples": rec.samples,
+                        "centerFreq": rec.center_freq_hz,
+                        "sampleRate": rec.sample_rate_hz,
+                    }),
+                ),
+                Err(msg) => BridgeRpcResponse::failure(id, msg),
+            }
         }
         BridgeRpcCall::TxGetStatus => BridgeRpcResponse::success(id, state.tx.clone())
             .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
@@ -1261,142 +1877,216 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
         BridgeRpcCall::RigctlGetStatus => BridgeRpcResponse::success(id, state.rigctl.clone())
             .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
         BridgeRpcCall::RigctlSetEnabled(p) => {
-            state.rigctl.listening = p.enabled;
-            if let Some(host) = p.host {
-                state.rigctl.host = Some(host);
+            let same = p.enabled == state.rigctl.listening
+                && (p.host.is_none() || p.host == state.rigctl.host)
+                && (p.port.is_none() || p.port == state.rigctl.port)
+                && p.vfo.as_deref().is_none_or(|v| v == state.selected_vfo);
+            if same {
+                respond(id, state.rigctl.clone())
+            } else {
+                BridgeRpcResponse::failure(
+                    id,
+                    "the rigctl server cannot be changed at runtime; use the serve command line",
+                )
             }
-            if let Some(port) = p.port {
-                state.rigctl.port = Some(port);
-            } else if !p.enabled {
-                state.rigctl.port = None;
-            }
-            BridgeRpcResponse::success(id, state.rigctl.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::VfoCreate(p) => {
-            if p.name.trim().is_empty() {
+            let name = p.name.trim();
+            if name.is_empty() {
                 return BridgeRpcResponse::failure(id, "VFO name must not be empty");
             }
+            if state.vfos.iter().any(|v| v.name == name) {
+                return BridgeRpcResponse::failure(id, format!("VFO already exists: {name}"));
+            }
+            if state.vfos.len() >= MAX_VFOS {
+                return BridgeRpcResponse::failure(id, format!("at most {MAX_VFOS} VFOs"));
+            }
+            let mode_name = p
+                .mode
+                .as_deref()
+                .unwrap_or("NFM")
+                .trim()
+                .to_ascii_uppercase();
+            let Some(mode) = LiveMode::parse(&mode_name) else {
+                return BridgeRpcResponse::failure(id, format!("unsupported mode '{mode_name}'"));
+            };
             let offset = p.offset.unwrap_or(0.0);
             if !offset.is_finite() {
                 return BridgeRpcResponse::failure(id, "VFO offset must be finite");
             }
-            let bandwidth = p.bandwidth.unwrap_or(12_500.0);
-            if !(bandwidth.is_finite() && bandwidth > 0.0) {
-                return BridgeRpcResponse::failure(id, "VFO bandwidth must be finite and positive");
+            let bandwidth = p
+                .bandwidth
+                .unwrap_or_else(|| f64::from(mode.default_bandwidth_hz()));
+            let outcome = check_mode_bandwidth(mode, bandwidth)
+                .and_then(|()| state.check_passband(offset, bandwidth));
+            if outcome.is_ok() {
+                state.vfos.push(VfoSummary {
+                    name: name.to_string(),
+                    offset,
+                    bandwidth,
+                    reference: 0,
+                });
+                state.parked_radios.insert(
+                    name.to_string(),
+                    radio_defaults(name, &mode_name, bandwidth),
+                );
             }
-            state.vfos.push(VfoSummary {
-                name: p.name.clone(),
-                offset,
-                bandwidth,
-                reference: 0,
-            });
-            BridgeRpcResponse::success(id, json!({ "name": p.name }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            respond_after(id, outcome, || json!({ "name": name }))
         }
         BridgeRpcCall::VfoRemove(p) => {
-            state.vfos.retain(|v| v.name != p.name);
-            BridgeRpcResponse::success(id, json!({ "removed": p.name }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            let outcome = state.check_vfo(Some(&p.name)).and_then(|name| {
+                let other = state
+                    .vfos
+                    .iter()
+                    .find(|v| v.name != name)
+                    .map(|v| v.name.clone())
+                    .ok_or("the last VFO cannot be removed")?;
+                if name == state.selected_vfo {
+                    state.select_vfo(&other)?;
+                }
+                state.vfos.retain(|v| v.name != name);
+                state.parked_radios.remove(&name);
+                Ok(())
+            });
+            respond_after(
+                id,
+                outcome,
+                || json!({ "removed": p.name, "selected": state.selected_vfo }),
+            )
         }
         BridgeRpcCall::VfoSelect(p) => {
-            if let Some(name) = p.vfo.or(p.name) {
-                state.selected_vfo = name;
-            }
-            BridgeRpcResponse::success(id, json!({ "selected": state.selected_vfo }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            let outcome = match p.vfo.or(p.name) {
+                Some(name) => state.select_vfo(&name),
+                None => Err("vfo.select requires a VFO name".to_string()),
+            };
+            respond_after(id, outcome, || json!({ "selected": state.selected_vfo }))
         }
         BridgeRpcCall::VfoSetOffset(p) => {
             if !p.offset.is_finite() {
                 return BridgeRpcResponse::failure(id, "VFO offset must be finite");
             }
-            let target = p.vfo.unwrap_or_else(|| state.selected_vfo.clone());
-            let Some(vfo) = state.vfos.iter_mut().find(|v| v.name == target) else {
-                return BridgeRpcResponse::failure(id, format!("unknown VFO: {target}"));
-            };
-            vfo.offset = p.offset;
-            let updated = vfo.clone();
-            BridgeRpcResponse::success(id, updated)
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            let updated = state.check_vfo(p.vfo.as_deref()).and_then(|name| {
+                let idx = state.vfos.iter().position(|v| v.name == name);
+                let idx = idx.ok_or("unknown VFO")?;
+                state.check_passband(p.offset, state.vfos[idx].bandwidth)?;
+                state.vfos[idx].offset = p.offset;
+                Ok(state.vfos[idx].clone())
+            });
+            match updated {
+                Ok(vfo) => {
+                    state.apply_channel();
+                    respond(id, vfo)
+                }
+                Err(msg) => BridgeRpcResponse::failure(id, msg),
+            }
         }
         BridgeRpcCall::VfoSetBandwidth(p) => {
-            if !(p.bandwidth.is_finite() && p.bandwidth > 0.0) {
-                return BridgeRpcResponse::failure(id, "VFO bandwidth must be positive");
+            let updated = state.check_vfo(p.vfo.as_deref()).and_then(|name| {
+                if name == state.selected_vfo {
+                    let mode = state.radio.mode.clone().unwrap_or_default();
+                    state.set_radio(&mode, Some(p.bandwidth))?;
+                } else {
+                    check_mode_bandwidth(state.mode_of(&name), p.bandwidth)?;
+                }
+                let idx = state.vfos.iter().position(|v| v.name == name);
+                let idx = idx.ok_or("unknown VFO")?;
+                state.check_passband(state.vfos[idx].offset, p.bandwidth)?;
+                state.vfos[idx].bandwidth = p.bandwidth;
+                if let Some(radio) = state.parked_radios.get_mut(&name) {
+                    radio.bandwidth = Some(p.bandwidth as f32);
+                }
+                Ok(state.vfos[idx].clone())
+            });
+            match updated {
+                Ok(vfo) => respond(id, vfo),
+                Err(msg) => BridgeRpcResponse::failure(id, msg),
             }
-            let target = p.vfo.unwrap_or_else(|| state.selected_vfo.clone());
-            let Some(vfo) = state.vfos.iter_mut().find(|v| v.name == target) else {
-                return BridgeRpcResponse::failure(id, format!("unknown VFO: {target}"));
-            };
-            vfo.bandwidth = p.bandwidth;
-            let updated = vfo.clone();
-            BridgeRpcResponse::success(id, updated)
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::RadioSetMode(p) => {
-            state.radio.mode = Some(p.mode.clone());
-            BridgeRpcResponse::success(id, json!({ "mode": p.mode }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            let outcome = state
+                .check_radio(p.radio_name.as_deref())
+                .and_then(|()| state.set_radio(&p.mode, None));
+            respond_after(
+                id,
+                outcome,
+                || json!({ "mode": state.radio.mode, "bandwidth": state.radio.bandwidth }),
+            )
         }
         BridgeRpcCall::RadioSetBandwidth(p) => {
-            if !(p.bandwidth.is_finite() && p.bandwidth > 0.0) {
-                return BridgeRpcResponse::failure(
-                    id,
-                    "radio bandwidth must be finite and positive",
-                );
-            }
-            state.radio.bandwidth = Some(p.bandwidth);
-            BridgeRpcResponse::success(id, json!({ "bandwidth": p.bandwidth }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            let mode = state.radio.mode.clone().unwrap_or_default();
+            let outcome = state
+                .check_radio(p.radio_name.as_deref())
+                .and_then(|()| state.set_radio(&mode, Some(f64::from(p.bandwidth))));
+            respond_after(
+                id,
+                outcome,
+                || json!({ "bandwidth": state.radio.bandwidth }),
+            )
         }
         BridgeRpcCall::RadioSetSquelch(p) => {
-            if let Some(lv) = p.level {
-                if !lv.is_finite() {
-                    return BridgeRpcResponse::failure(id, "squelch level must be finite");
-                }
+            if p.level.is_some_and(|l| !l.is_finite()) {
+                return BridgeRpcResponse::failure(id, "squelch level must be finite");
             }
-            if let Some(en) = p.enabled {
-                state.radio.squelch_enabled = Some(en);
+            if let Err(msg) = state.check_radio(p.radio_name.as_deref()) {
+                return BridgeRpcResponse::failure(id, msg);
             }
-            if let Some(lv) = p.level {
-                state.radio.squelch_level = Some(lv);
-            }
-            BridgeRpcResponse::success(id, state.radio.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            state.radio.squelch_enabled = p.enabled.or(state.radio.squelch_enabled);
+            state.radio.squelch_level = p.level.or(state.radio.squelch_level);
+            state.apply_channel();
+            respond(id, state.radio.clone())
         }
         BridgeRpcCall::RadioSetDeemphasis(p) => {
-            state.radio.deemphasis_us = Some(p.us);
-            if let Some(name) = p.radio_name {
-                state.radio.instance = Some(name);
+            if ![0, 50, 75].contains(&p.us) {
+                return BridgeRpcResponse::failure(id, "de-emphasis must be 0 (off), 50 or 75 us");
             }
-            BridgeRpcResponse::success(id, state.radio.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            if let Err(msg) = state.check_radio(p.radio_name.as_deref()) {
+                return BridgeRpcResponse::failure(id, msg);
+            }
+            state.radio.deemphasis_us = Some(p.us);
+            state.apply_channel();
+            respond(id, state.radio.clone())
         }
         BridgeRpcCall::RadioSetDsp(p) => {
-            if let Some(nb) = p.nb_enabled {
-                state.radio.nb_enabled = Some(nb);
+            if let Err(msg) = state.check_radio(p.radio_name.as_deref()) {
+                return BridgeRpcResponse::failure(id, msg);
             }
-            if let Some(fmnr) = p.fmnr_enabled {
-                state.radio.fmnr_enabled = Some(fmnr);
+            for (requested, name) in [
+                (p.nb_enabled, "noise blanker"),
+                (p.fmnr_enabled, "FM noise reduction"),
+                (p.high_pass, "audio high-pass"),
+            ] {
+                if requested == Some(true) {
+                    return BridgeRpcResponse::failure(id, format!("{name} is not implemented"));
+                }
             }
-            if let Some(hp) = p.high_pass {
-                state.radio.high_pass = Some(hp);
-            }
-            if let Some(name) = p.radio_name {
-                state.radio.instance = Some(name);
-            }
-            BridgeRpcResponse::success(id, state.radio.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            respond(id, state.radio.clone())
         }
-        BridgeRpcCall::RecorderStart(_) => {
-            state.recorder.active = true;
-            BridgeRpcResponse::success(id, state.recorder)
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+        BridgeRpcCall::RecorderStart(p) => {
+            if let Some(mode) = p
+                .mode
+                .as_deref()
+                .filter(|m| !m.eq_ignore_ascii_case("audio"))
+            {
+                return BridgeRpcResponse::failure(
+                    id,
+                    format!("recorder mode '{mode}' is not supported; use sigmf.start for IQ"),
+                );
+            }
+            match state.start_recorder() {
+                Ok(info) => respond(
+                    id,
+                    with_fields(json!({ "active": true }), &recording_json(&info)),
+                ),
+                Err(msg) => BridgeRpcResponse::failure(id, msg),
+            }
         }
-        BridgeRpcCall::RecorderStop(_) => {
-            state.recorder.active = false;
-            BridgeRpcResponse::success(id, state.recorder)
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
-        }
+        BridgeRpcCall::RecorderStop(_) => match state.stop_recorder() {
+            Ok(info) => respond(
+                id,
+                with_fields(json!({ "active": false }), &recording_json(&info)),
+            ),
+            Err(msg) => BridgeRpcResponse::failure(id, msg),
+        },
         BridgeRpcCall::FftSetRange(p) => {
             if !(p.min.is_finite() && p.max.is_finite() && p.min < p.max) {
                 return BridgeRpcResponse::failure(id, "FFT range requires finite min < max");
@@ -1414,48 +2104,41 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
         )
         .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
         BridgeRpcCall::DecodersSetEnabled(p) => {
-            if let Some(d) = state.decoders.iter_mut().find(|d| d.instance == p.instance) {
-                d.enabled = p.enabled;
+            if !state.decoders.iter().any(|d| d.instance == p.instance) {
+                return BridgeRpcResponse::failure(id, format!("unknown decoder: {}", p.instance));
             }
-            BridgeRpcResponse::success(id, json!({ "instance": p.instance, "enabled": p.enabled }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            if p.enabled {
+                return BridgeRpcResponse::failure(id, DECODERS_UNAVAILABLE);
+            }
+            respond(id, json!({ "instance": p.instance, "enabled": false }))
         }
         BridgeRpcCall::DecodersActivate(p) => {
-            let enabled = p.enabled.unwrap_or(true);
-            if let Some(d) = state.decoders.iter_mut().find(|d| d.module == p.module) {
-                d.enabled = enabled;
+            if !state.decoders.iter().any(|d| d.module == p.module) {
+                return BridgeRpcResponse::failure(id, format!("unknown decoder: {}", p.module));
             }
-            BridgeRpcResponse::success(id, json!({ "module": p.module, "enabled": enabled }))
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
+            if p.enabled.unwrap_or(true) {
+                return BridgeRpcResponse::failure(id, DECODERS_UNAVAILABLE);
+            }
+            respond(id, json!({ "module": p.module, "enabled": false }))
         }
         BridgeRpcCall::AprsIgateGetStatus => {
             BridgeRpcResponse::success(id, state.aprs_igate.clone())
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
         BridgeRpcCall::AprsIgateConfigure(p) => {
-            if p.port == Some(0) {
-                return BridgeRpcResponse::failure(id, "APRS IGate port must be in 1..=65535");
+            // Switching off what never runs is the only request that can be honoured.
+            let only_disable = AprsIgateConfigureParams {
+                enabled: Some(false),
+                ..AprsIgateConfigureParams::default()
+            };
+            if p == only_disable {
+                respond(id, state.aprs_igate.clone())
+            } else {
+                BridgeRpcResponse::failure(
+                    id,
+                    "the APRS IGate is not implemented in serve; nothing was changed",
+                )
             }
-            if let Some(en) = p.enabled {
-                state.aprs_igate.enabled = en;
-            }
-            if let Some(host) = p.host {
-                state.aprs_igate.host = host;
-            }
-            if let Some(port) = p.port {
-                state.aprs_igate.port = port;
-            }
-            if let Some(call) = p.callsign {
-                state.aprs_igate.callsign = call;
-            }
-            if let Some(passcode) = p.passcode {
-                state.aprs_igate.verified_passcode = passcode > 0;
-            }
-            if let Some(filter) = p.filter {
-                state.aprs_igate.filter = filter;
-            }
-            BridgeRpcResponse::success(id, state.aprs_igate.clone())
-                .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
     }
 }
@@ -1474,25 +2157,24 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
     if line.trim().is_empty() {
         return (String::new(), false);
     }
-    let Ok(cmd) = parse_rigctl_command(line) else {
-        return (RigctlResponse::Report(-1).format_wire(), false);
+    let report = |ok: bool| {
+        (
+            RigctlResponse::Report(if ok { 0 } else { -1 }).format_wire(),
+            false,
+        )
     };
+    let Ok(cmd) = parse_rigctl_command(line) else {
+        return report(false);
+    };
+    state.sync_live();
     match cmd {
         RigctlCommand::GetFreq => (
             RigctlResponse::Frequency(state.center_freq_hz.round() as u64).format_wire(),
             false,
         ),
         RigctlCommand::SetFreq(hz) => {
-            if !(RIGCTL_MIN_FREQ_HZ..=RIGCTL_MAX_FREQ_HZ).contains(&hz) {
-                return (RigctlResponse::Report(-1).format_wire(), false);
-            }
-            if let Err(err) = state.source.tune(hz) {
-                state.record_source_error(&err);
-                return (RigctlResponse::Report(-1).format_wire(), false);
-            }
-            state.center_freq_hz = hz as f64;
-            state.last_source_error = None;
-            (RigctlResponse::Report(0).format_wire(), false)
+            let in_range = (RIGCTL_MIN_FREQ_HZ..=RIGCTL_MAX_FREQ_HZ).contains(&hz);
+            report(in_range && state.tune(hz).is_ok())
         }
         RigctlCommand::GetMode => {
             let mode = state.radio.mode.clone().unwrap_or_else(|| "FM".to_string());
@@ -1507,14 +2189,13 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
             )
         }
         RigctlCommand::SetMode { mode, passband_hz } => {
-            if mode.trim().is_empty() {
-                return (RigctlResponse::Report(-1).format_wire(), false);
-            }
-            state.radio.mode = Some(mode);
-            if passband_hz > 0 {
-                state.radio.bandwidth = Some(passband_hz as f32);
-            }
-            (RigctlResponse::Report(0).format_wire(), false)
+            let bandwidth = match passband_hz {
+                0 => LiveMode::parse(&mode).map(|m| f64::from(m.default_bandwidth_hz())),
+                hz if hz > 0 => Some(f64::from(hz)),
+                // Hamlib uses -1 for "leave the passband alone".
+                _ => None,
+            };
+            report(state.set_radio(&mode, bandwidth).is_ok())
         }
         RigctlCommand::QueryModes => (
             RigctlResponse::ModesList("FM WFM AM SAM USB LSB CW".to_string()).format_wire(),
@@ -1525,11 +2206,9 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
             false,
         ),
         RigctlCommand::SetVfo(name) => {
-            if name.trim().is_empty() {
-                return (RigctlResponse::Report(-1).format_wire(), false);
-            }
-            state.selected_vfo = name;
-            (RigctlResponse::Report(0).format_wire(), false)
+            // Hamlib clients address the only receiver as VFOA/currVFO.
+            let current = ["VFOA", "currVFO"].contains(&name.as_str());
+            report(current || state.select_vfo(&name).is_ok())
         }
         RigctlCommand::QueryVfos => (RigctlResponse::Vfo("VFOA".to_string()).format_wire(), false),
         RigctlCommand::ChkVfo => (RigctlResponse::ChkVfo(false).format_wire(), false),
@@ -1541,23 +2220,27 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
             .format_wire(),
             false,
         ),
-        RigctlCommand::SetSplitVfo { .. } => (RigctlResponse::Report(0).format_wire(), false),
+        RigctlCommand::SetSplitVfo { split, .. } => report(!split),
         RigctlCommand::GetLevel(name) => {
-            let val = match name.to_ascii_uppercase().as_str() {
-                "STRENGTH" => -45.0,
-                "SQL" => f64::from(state.radio.squelch_level.unwrap_or(-60.0)),
-                _ => 0.0,
+            // STRENGTH is the measured in-channel power in dBFS; receivers are uncalibrated.
+            let level = match name.to_ascii_uppercase().as_str() {
+                "STRENGTH" => state.measured_strength_dbfs().map(f64::from),
+                "SQL" => state.radio.squelch_level.map(f64::from),
+                _ => None,
             };
-            (RigctlResponse::Level(val).format_wire(), false)
+            match level {
+                Some(v) => (RigctlResponse::Level(v).format_wire(), false),
+                None => report(false),
+            }
         }
         RigctlCommand::SetLevel { name, value } => {
-            if !value.is_finite() || !(value as f32).is_finite() {
-                return (RigctlResponse::Report(-1).format_wire(), false);
+            let level = value as f32;
+            if !level.is_finite() || !name.eq_ignore_ascii_case("SQL") {
+                return report(false);
             }
-            if name.eq_ignore_ascii_case("SQL") {
-                state.radio.squelch_level = Some(value as f32);
-            }
-            (RigctlResponse::Report(0).format_wire(), false)
+            state.radio.squelch_level = Some(level);
+            state.apply_channel();
+            report(true)
         }
         RigctlCommand::GetPowerStat => (
             RigctlResponse::PowerStat(u8::from(state.running)).format_wire(),
@@ -1570,23 +2253,10 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
             .format_wire(),
             false,
         ),
-        RigctlCommand::Aos => {
-            state.recorder.active = true;
-            (RigctlResponse::Report(0).format_wire(), false)
-        }
-        RigctlCommand::Los => {
-            state.recorder.active = false;
-            (RigctlResponse::Report(0).format_wire(), false)
-        }
-        RigctlCommand::Start => {
-            state.running = true;
-            state.last_source_error = None;
-            (RigctlResponse::Report(0).format_wire(), false)
-        }
-        RigctlCommand::Stop => {
-            state.running = false;
-            (RigctlResponse::Report(0).format_wire(), false)
-        }
+        RigctlCommand::Aos => report(state.start_recorder().is_ok()),
+        RigctlCommand::Los => report(state.stop_recorder().is_ok()),
+        RigctlCommand::Start => report(state.start_source().is_ok()),
+        RigctlCommand::Stop => report(state.stop_source().is_ok()),
         RigctlCommand::Quit => (String::new(), true),
     }
 }
@@ -1624,43 +2294,59 @@ fn format_socket_addr(host: &str, port: u16) -> String {
     }
 }
 
+/// What a connection must do after its RPC has been answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowUp {
+    None,
+    /// `source.start`: send one spectrum, meter and constellation frame.
+    Burst,
+    /// `audio.configure`: start or stop pushing `SAUD` to this client.
+    Audio(bool),
+}
+
+/// Parse a request; `params` may be omitted when every parameter is optional.
+fn parse_rpc(mut req: Value) -> Option<BridgeRpcRequest> {
+    if let Ok(rpc) = serde_json::from_value(req.clone()) {
+        return Some(rpc);
+    }
+    let fields = req.as_object_mut()?;
+    if fields.contains_key("params") {
+        return None;
+    }
+    fields.insert("params".to_string(), json!({}));
+    serde_json::from_value(req).ok()
+}
+
 fn handle_ws_text(
     state: &Arc<Mutex<ServeState>>,
     text: &str,
-) -> Result<(BridgeRpcResponse, bool), BridgeRpcResponse> {
+) -> Result<(BridgeRpcResponse, FollowUp), BridgeRpcResponse> {
     if text.len() > MAX_WS_TEXT_PAYLOAD_BYTES {
         return Err(BridgeRpcResponse::failure(
             None,
             format!("WebSocket text payload exceeds {MAX_WS_TEXT_PAYLOAD_BYTES}-byte limit"),
         ));
     }
+    let fail = |id, msg: &str| Ok((BridgeRpcResponse::failure(id, msg), FollowUp::None));
     let req: Value = match serde_json::from_str(text) {
         Ok(v) => v,
-        Err(err) => {
-            return Ok((
-                BridgeRpcResponse::failure(None, format!("invalid JSON: {err}")),
-                false,
-            ));
-        }
+        Err(err) => return fail(None, &format!("invalid JSON: {err}")),
     };
     let fallback_id = req.get("id").and_then(Value::as_u64);
-    let parsed: Result<BridgeRpcRequest, _> = serde_json::from_value(req);
-    if let Ok(rpc) = parsed {
-        let wants_frames = matches!(rpc.call, BridgeRpcCall::SourceStart);
-        let Ok(mut st) = state.lock() else {
-            return Ok((
-                BridgeRpcResponse::failure(fallback_id, "internal server state lock poisoned"),
-                false,
-            ));
-        };
-        let resp = handle_bridge_rpc(&mut st, rpc);
-        Ok((resp, wants_frames))
-    } else {
-        Ok((
-            BridgeRpcResponse::failure(fallback_id, "unknown or invalid RPC method"),
-            false,
-        ))
-    }
+    let Some(rpc) = parse_rpc(req) else {
+        return fail(fallback_id, "unknown or invalid RPC method");
+    };
+    let follow_up = match &rpc.call {
+        BridgeRpcCall::SourceStart => FollowUp::Burst,
+        BridgeRpcCall::AudioConfigure(p) => FollowUp::Audio(p.enabled),
+        _ => FollowUp::None,
+    };
+    let Ok(mut st) = state.lock() else {
+        return fail(fallback_id, "internal server state lock poisoned");
+    };
+    let resp = handle_bridge_rpc(&mut st, rpc);
+    let follow_up = if resp.ok { follow_up } else { FollowUp::None };
+    Ok((resp, follow_up))
 }
 
 fn handle_ws_client(stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_stream: bool) {
@@ -1673,7 +2359,157 @@ fn handle_ws_client(stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_stre
     );
 }
 
-#[allow(clippy::too_many_lines)]
+/// Outgoing half of a WebSocket connection, shared by its reader and pusher threads.
+struct ClientLink {
+    socket: Mutex<TcpStream>,
+    thin: Option<Mutex<ClientThinStream>>,
+    live: LiveHandle,
+    frame_seq: AtomicU32,
+    last_frame: Mutex<Option<u64>>,
+    /// Source errors already reported to this client.
+    errors_seen: AtomicU64,
+    audio: AtomicBool,
+    closed: AtomicBool,
+}
+
+impl ClientLink {
+    /// Write under the socket lock; a failed or timed-out write ends the connection because
+    /// the peer may have received half a frame.
+    fn write(&self, send: impl FnOnce(&mut TcpStream) -> io::Result<()>) -> bool {
+        let Ok(mut socket) = self.socket.lock() else {
+            return false;
+        };
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let ok = send(&mut socket).is_ok();
+        if !ok {
+            self.closed.store(true, Ordering::SeqCst);
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+        ok
+    }
+
+    fn send_text(&self, value: &impl serde::Serialize) -> bool {
+        let text = serde_json::to_string(value).unwrap_or_default();
+        self.write(|s| ws::write_text(s, &text))
+    }
+
+    /// Send a binary frame unless the Thin-Stream budget is exhausted.
+    fn send_frame(&self, tag: BinaryFrameTag, raw: Vec<u8>) -> bool {
+        let frame = match self.thin.as_ref() {
+            None => Some(raw).filter(|r| !r.is_empty()),
+            Some(thin) => {
+                let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed);
+                let Ok(mut thin) = thin.lock() else {
+                    return false;
+                };
+                thin.encode_frame(tag, seq, raw, true)
+            }
+        };
+        frame.is_none_or(|f| self.write(|s| ws::write_binary(s, &f)))
+    }
+
+    fn dropped_by_budget(&self) -> u64 {
+        self.thin
+            .as_ref()
+            .and_then(|t| t.lock().ok())
+            .map_or(0, |t| t.budget.dropped_frames)
+    }
+
+    /// Report a source failure this client has not heard about yet.
+    fn send_new_source_error(&self) -> bool {
+        let status = self.live.status();
+        if self.errors_seen.swap(status.error_count, Ordering::SeqCst) == status.error_count {
+            return true;
+        }
+        status
+            .last_error
+            .is_none_or(|err| self.send_text(&source_error_event(&err)))
+    }
+
+    /// Answer `SYNC` or `source.start` with the latest live frame, never an older tuning.
+    fn send_live_frame(&self, (min_db, max_db): (f32, f32), constellation: bool) -> bool {
+        let after = self.last_frame.lock().ok().and_then(|seq| *seq);
+        let frame = match self.live.latest_frame(after, FRAME_TIMEOUT) {
+            Ok(frame) => frame,
+            Err(LiveError::Source(err)) => {
+                self.errors_seen
+                    .store(self.live.status().error_count, Ordering::SeqCst);
+                return self.send_text(&source_error_event(&err));
+            }
+            Err(err) => {
+                let running = self.live.status().running;
+                return self.send_text(&BridgeRpcEvent {
+                    event: if running {
+                        "source.stalled"
+                    } else {
+                        "source.stopped"
+                    }
+                    .to_string(),
+                    data: json!({ "message": err.to_string(), "running": running }),
+                });
+            }
+        };
+        if let Ok(mut last) = self.last_frame.lock() {
+            *last = Some(frame.seq);
+        }
+        let snr_db = self.live.channel_status().map_or(0.0, |c| c.snr_db);
+        let meter = SmtrFrame {
+            peak_mag: frame.peak_mag,
+            rms_dbfs: frame.rms_dbfs,
+            clip_ratio: frame.clip_ratio,
+            vfo_snr_db: snr_db,
+        };
+        let spectrum = sfft_frame(&frame, min_db, max_db);
+        let mut ok = self.send_frame(BinaryFrameTag::Fft, spectrum.encode().unwrap_or_default())
+            && self.send_frame(BinaryFrameTag::Meter, meter.encode().to_vec());
+        if ok && constellation && !frame.constellation.is_empty() {
+            let points = frame
+                .constellation
+                .iter()
+                .map(|c| cq_protocol::IqPoint { i: c.re, q: c.im })
+                .collect();
+            let scon = SconFrame {
+                snr_db,
+                flags: 0,
+                points,
+            };
+            ok = self.send_frame(
+                BinaryFrameTag::Constellation,
+                scon.encode().unwrap_or_default(),
+            );
+        }
+        ok
+    }
+}
+
+/// Push audio and source errors to one client until its connection closes.
+///
+/// The subscription queue is bounded: while this thread is blocked on a slow socket the
+/// pipeline discards that client's oldest audio and everybody else is unaffected.
+fn push_live_data(link: &ClientLink) {
+    let mut subscription = None;
+    while !link.closed.load(Ordering::SeqCst) {
+        if !link.send_new_source_error() {
+            return;
+        }
+        if !link.audio.load(Ordering::SeqCst) {
+            subscription = None;
+            thread::park_timeout(Duration::from_millis(100));
+            continue;
+        }
+        let audio =
+            subscription.get_or_insert_with(|| link.live.subscribe_audio(CLIENT_AUDIO_CHUNKS));
+        if let Some(chunk) = audio.recv_timeout(Duration::from_millis(100)) {
+            let frame = saud_frame(&chunk).encode().unwrap_or_default();
+            if link.audio.load(Ordering::SeqCst) && !link.send_frame(BinaryFrameTag::Audio, frame) {
+                return;
+            }
+        }
+    }
+}
+
 fn handle_ws_client_with_timeouts(
     mut stream: TcpStream,
     state: &Arc<Mutex<ServeState>>,
@@ -1689,167 +2525,124 @@ fn handle_ws_client_with_timeouts(
     };
     let _ = stream.set_read_timeout(None);
 
-    let initial_limit = {
+    let (link, _client_guard) = {
         let Ok(mut st) = state.lock() else {
             return;
         };
         st.clients = st.clients.saturating_add(1);
-        st.thin_stream_budget.limit_bytes_per_sec
+        let limit = st.thin_stream_budget.limit_bytes_per_sec;
+        let link = Arc::new(ClientLink {
+            socket: Mutex::new(stream),
+            thin: thin_stream.then(|| Mutex::new(ClientThinStream::new(limit))),
+            live: st.live.handle(),
+            frame_seq: AtomicU32::new(0),
+            last_frame: Mutex::new(None),
+            errors_seen: AtomicU64::new(st.live.status().error_count),
+            audio: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+        });
+        (link, WsClientGuard { state })
     };
-    let mut client_thin = ClientThinStream::new(initial_limit);
-    let _client_guard = WsClientGuard { state };
+    let pusher_link = Arc::clone(&link);
+    let Ok(pusher) = thread::Builder::new()
+        .name("cq-ws-push".to_string())
+        .spawn(move || push_live_data(&pusher_link))
+    else {
+        return;
+    };
 
-    let push_burst =
-        |stream: &mut TcpStream, client_thin: &mut ClientThinStream, full_burst: bool| -> bool {
-            let outcome: Result<Vec<Vec<u8>>, HwError> = {
-                let Ok(mut st) = state.lock() else {
-                    return false;
-                };
-                client_thin.sync_limit(st.thin_stream_budget.limit_bytes_per_sec);
-                let before_dropped = client_thin.budget.dropped_frames;
-                let res = match st.try_sample_sfft_and_smtr() {
-                    Err(err) => Err(err),
-                    Ok((sfft, smtr)) => {
-                        let seq1 = st.next_seq();
-                        let seq2 = st.next_seq();
-                        if full_burst {
-                            match st.try_build_scon_frame() {
-                                Err(err) => Err(err),
-                                Ok(scon) => {
-                                    let saud = st.build_saud_frame(64);
-                                    let simg = st.build_simg_stub();
-                                    let seq3 = st.next_seq();
-                                    let seq4 = st.next_seq();
-                                    let seq5 = st.next_seq();
-                                    Ok([
-                                        client_thin.encode_frame(
-                                            BinaryFrameTag::Fft,
-                                            seq1,
-                                            sfft.encode().unwrap_or_default(),
-                                            thin_stream,
-                                        ),
-                                        client_thin.encode_frame(
-                                            BinaryFrameTag::Meter,
-                                            seq2,
-                                            smtr.encode().to_vec(),
-                                            thin_stream,
-                                        ),
-                                        client_thin.encode_frame(
-                                            BinaryFrameTag::Audio,
-                                            seq3,
-                                            saud.encode().unwrap_or_default(),
-                                            thin_stream,
-                                        ),
-                                        client_thin.encode_frame(
-                                            BinaryFrameTag::Constellation,
-                                            seq4,
-                                            scon.encode().unwrap_or_default(),
-                                            thin_stream,
-                                        ),
-                                        client_thin.encode_frame(
-                                            BinaryFrameTag::SatelliteImage,
-                                            seq5,
-                                            simg.encode().unwrap_or_default(),
-                                            thin_stream,
-                                        ),
-                                    ]
-                                    .into_iter()
-                                    .flatten()
-                                    .collect())
-                                }
-                            }
-                        } else {
-                            Ok([
-                                client_thin.encode_frame(
-                                    BinaryFrameTag::Fft,
-                                    seq1,
-                                    sfft.encode().unwrap_or_default(),
-                                    thin_stream,
-                                ),
-                                client_thin.encode_frame(
-                                    BinaryFrameTag::Meter,
-                                    seq2,
-                                    smtr.encode().to_vec(),
-                                    thin_stream,
-                                ),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .collect())
-                        }
-                    }
-                };
-                let delta_dropped = client_thin
-                    .budget
-                    .dropped_frames
-                    .saturating_sub(before_dropped);
-                if delta_dropped > 0 {
-                    st.thin_stream_budget.dropped_frames = st
-                        .thin_stream_budget
-                        .dropped_frames
-                        .saturating_add(delta_dropped);
-                }
-                res
+    serve_ws_requests(&mut reader, state, &link, pusher.thread());
+
+    link.closed.store(true, Ordering::SeqCst);
+    if let Ok(socket) = link.socket.lock() {
+        let _ = socket.shutdown(std::net::Shutdown::Write);
+    }
+    if link.audio.load(Ordering::SeqCst) {
+        set_client_audio(state, &link, false);
+    }
+    pusher.thread().unpark();
+    let _ = pusher.join();
+}
+
+/// Switch audio for one client and keep the shared "anybody listening" flag in step.
+fn set_client_audio(state: &Arc<Mutex<ServeState>>, link: &ClientLink, enabled: bool) {
+    if link.audio.swap(enabled, Ordering::SeqCst) == enabled {
+        return;
+    }
+    if let Ok(mut st) = state.lock() {
+        st.audio_clients = if enabled {
+            st.audio_clients.saturating_add(1)
+        } else {
+            st.audio_clients.saturating_sub(1)
+        };
+        st.audio_streaming = st.audio_clients > 0;
+    }
+}
+
+/// Handle one client's messages until it disconnects or misbehaves.
+fn serve_ws_requests(
+    reader: &mut BufReader<TcpStream>,
+    state: &Arc<Mutex<ServeState>>,
+    link: &ClientLink,
+    pusher: &thread::Thread,
+) {
+    // Fetch what a frame reply needs without holding the state lock while waiting for data.
+    let send_frame = |constellation: bool| {
+        let before = link.dropped_by_budget();
+        let range = {
+            let Ok(st) = state.lock() else {
+                return false;
             };
-            match outcome {
-                Ok(frames) => {
-                    for frame in frames {
-                        if ws::write_binary(stream, &frame).is_err() {
-                            return false;
-                        }
+            if let Some(Ok(mut thin)) = link.thin.as_ref().map(Mutex::lock) {
+                thin.sync_limit(st.thin_stream_budget.limit_bytes_per_sec);
+            }
+            (st.fft_min, st.fft_max)
+        };
+        let ok = link.send_live_frame(range, constellation);
+        let dropped = link.dropped_by_budget().saturating_sub(before);
+        if dropped > 0 {
+            if let Ok(mut st) = state.lock() {
+                let total = &mut st.thin_stream_budget.dropped_frames;
+                *total = total.saturating_add(dropped);
+            }
+        }
+        ok
+    };
+
+    while let Ok(msg) = ws::read_frame(reader) {
+        let ok = match msg {
+            WsMessage::Text(text) => match handle_ws_text(state, &text) {
+                Ok((resp, follow_up)) => {
+                    // Audio stops before and starts after the reply that announces it.
+                    if follow_up == FollowUp::Audio(false) {
+                        set_client_audio(state, link, false);
                     }
-                    true
+                    link.send_text(&resp)
+                        && match follow_up {
+                            FollowUp::Burst => send_frame(true),
+                            FollowUp::Audio(true) => {
+                                set_client_audio(state, link, true);
+                                pusher.unpark();
+                                true
+                            }
+                            FollowUp::Audio(false) | FollowUp::None => true,
+                        }
                 }
-                Err(err) => {
-                    let evt = source_error_event(&err);
-                    ws::write_text(stream, &serde_json::to_string(&evt).unwrap_or_default()).is_ok()
+                Err(resp) => {
+                    let _ = link.send_text(&resp) && link.write(ws::write_close);
+                    false
                 }
+            },
+            WsMessage::Binary(data) => data != b"SYNC" || send_frame(false),
+            WsMessage::Ping(payload) => link.write(|s| ws::write_pong(s, &payload)),
+            WsMessage::Pong(_) => true,
+            WsMessage::Close => {
+                let _ = link.write(ws::write_close);
+                false
             }
         };
-
-    while let Ok(msg) = ws::read_frame(&mut reader) {
-        match msg {
-            WsMessage::Text(text) => {
-                let (resp, push_frames, close_after) = match handle_ws_text(state, &text) {
-                    Ok((resp, push_frames)) => (resp, push_frames, false),
-                    Err(resp) => (resp, false, true),
-                };
-
-                if ws::write_text(
-                    &mut stream,
-                    &serde_json::to_string(&resp).unwrap_or_default(),
-                )
-                .is_err()
-                {
-                    break;
-                }
-                if close_after {
-                    let _ = ws::write_close(&mut stream);
-                    break;
-                }
-
-                if push_frames && !push_burst(&mut stream, &mut client_thin, true) {
-                    break;
-                }
-            }
-            WsMessage::Binary(data) => {
-                // `source.start` emits one 5-frame burst and `source.stop` sets `running = false`
-                // with no further unsolicited emission. Binary `b"SYNC"` remains an explicit
-                // on-demand SFFT+SMTR snapshot/recovery probe even while `running == false`.
-                if data == b"SYNC" && !push_burst(&mut stream, &mut client_thin, false) {
-                    break;
-                }
-            }
-            WsMessage::Ping(payload) => {
-                if ws::write_pong(&mut stream, &payload).is_err() {
-                    break;
-                }
-            }
-            WsMessage::Pong(_) => {}
-            WsMessage::Close => {
-                let _ = ws::write_close(&mut stream);
-                break;
-            }
+        if !ok {
+            return;
         }
     }
 }
@@ -1981,6 +2774,41 @@ pub fn remove_session_file(path: &std::path::Path) -> std::io::Result<bool> {
     }
 }
 
+/// Describe the source given on the command line.
+///
+/// A recording keeps its own frequency and rate unless they were overridden explicitly.
+fn configured_source(uri: &DeviceUri, cfg: &ServeConfig) -> Result<KnownSource, String> {
+    if let DeviceUri::SigMf { path } = uri {
+        let mut recording =
+            inspect_recording(path).map_err(|e| format!("failed to open SigMF '{path}': {e}"))?;
+        recording.center_freq_hz = cfg.center_freq_hz.unwrap_or(recording.center_freq_hz);
+        recording.sample_rate_hz = cfg.sample_rate_hz.unwrap_or(recording.sample_rate_hz);
+        return Ok(KnownSource {
+            id: String::new(),
+            factory: Some(recording_factory(
+                path.clone(),
+                recording.center_freq_hz,
+                recording.sample_rate_hz,
+            )),
+            center_freq_hz: recording.center_freq_hz,
+            sample_rate_hz: recording.sample_rate_hz,
+            recording: Some(recording),
+        });
+    }
+    let device = cfg.device.clone();
+    Ok(KnownSource {
+        id: String::new(),
+        factory: Some(Arc::new(move |center, rate| {
+            let backend =
+                open_source(device.as_deref(), None, center, rate).map_err(HwError::Unavailable)?;
+            Ok(LiveSource::new(backend, center, rate))
+        })),
+        center_freq_hz: cfg.center_freq_hz.unwrap_or(DEFAULT_SERVE_FREQ_HZ),
+        sample_rate_hz: cfg.sample_rate_hz.unwrap_or(DEFAULT_SERVE_SAMPLE_RATE_HZ),
+        recording: None,
+    })
+}
+
 /// Start the WebSocket Bridge + `rigctl` TCP server and block until shutdown.
 pub fn run_serve(cfg: ServeConfig) -> ExitCode {
     run_serve_with_shutdown(cfg, &ServeShutdownHandle::new())
@@ -2007,34 +2835,18 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         Ok(u) => u,
         Err(err) => return emit_serve_err(&err, cfg.json_ready),
     };
-    let is_sigmf = matches!(uri, DeviceUri::SigMf { .. });
-    let initial_freq_hz = cfg.center_freq_hz.unwrap_or(DEFAULT_SERVE_FREQ_HZ);
-    let initial_rate_hz = cfg.sample_rate_hz.unwrap_or(DEFAULT_SERVE_SAMPLE_RATE_HZ);
-
-    let mut source = match open_source(
-        cfg.device.as_deref(),
-        None,
-        initial_freq_hz,
-        initial_rate_hz,
-    ) {
-        Ok(src) => src,
+    let known = match configured_source(&uri, &cfg) {
+        Ok(known) => known,
         Err(err) => return emit_serve_err(&err, cfg.json_ready),
     };
-
-    let effective_rate_hz = if let Some(sr) = cfg.sample_rate_hz {
-        if is_sigmf {
-            if let Err(err) = source.set_sample_rate(sr) {
-                return emit_serve_err(
-                    &format!("failed to set sample rate {sr} Hz: {err}"),
-                    cfg.json_ready,
-                );
-            }
-        }
-        sr
-    } else if is_sigmf && source.info().max_sample_rate_hz > 0 {
-        source.info().max_sample_rate_hz
-    } else {
-        DEFAULT_SERVE_SAMPLE_RATE_HZ
+    let source = match known
+        .factory
+        .as_ref()
+        .ok_or_else(|| HwError::Unavailable("no source factory".to_string()))
+        .and_then(|open| open(known.center_freq_hz, known.sample_rate_hz))
+    {
+        Ok(src) => src,
+        Err(err) => return emit_serve_err(&err.to_string(), cfg.json_ready),
     };
 
     let ws_addr = format_socket_addr(&cfg.ws_host, cfg.ws_port);
@@ -2074,15 +2886,27 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         .and_then(|l| l.local_addr().ok())
         .map(|a| a.port());
 
-    let state = Arc::new(Mutex::new(ServeState::new_with_source(
+    let mut state = ServeState::new_with_source(
         bound_ws_port,
         cfg.rigctl_host.clone(),
         bound_rigctl_port.unwrap_or(0),
         cfg.enable_rigctl,
-        source,
-        initial_freq_hz,
-        effective_rate_hz,
-    )));
+        source.backend,
+        source.center_freq_hz,
+        source.sample_rate_hz,
+    );
+    let is_file = known.recording.is_some();
+    state.sources = vec![KnownSource {
+        id: state.selected_source.clone(),
+        ..known
+    }];
+    if !is_file {
+        // Start from a known gain setting so that the reported AGC state is true.
+        if let Err(err) = state.live.set_gain(None, COMMAND_TIMEOUT) {
+            eprintln!("cq-sentinel serve: warning: cannot enable automatic gain: {err}");
+        }
+    }
+    let state = Arc::new(Mutex::new(state));
 
     let session_path = cfg.session_path.unwrap_or_else(default_session_path);
     let session_info = SessionInfo {
@@ -2137,7 +2961,15 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         })
     });
 
+    let mut last_sync = Instant::now();
     while !shutdown.is_requested() {
+        if last_sync.elapsed() >= Duration::from_millis(100) {
+            last_sync = Instant::now();
+            // Disarm TX promptly after a source failure even when no client is asking.
+            if let Ok(mut st) = state.lock() {
+                st.sync_live();
+            }
+        }
         match ws_listener.accept() {
             Ok((stream, _)) => {
                 let _ = stream.set_nonblocking(false);
@@ -2503,7 +3335,7 @@ mod tests {
         // Exact boundary passes size guard (and fails as invalid JSON, not size limit).
         let exact = "x".repeat(MAX_WS_TEXT_PAYLOAD_BYTES);
         let (resp, push) = handle_ws_text(&state, &exact).expect("exact limit passes size guard");
-        assert!(!push);
+        assert_eq!(push, FollowUp::None);
         assert!(!resp.ok);
         assert!(resp.error.unwrap_or_default().starts_with("invalid JSON:"));
 
@@ -2552,466 +3384,401 @@ mod tests {
         handle_bridge_rpc(state, BridgeRpcRequest { id, call })
     }
 
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn handle_bridge_rpc_covers_all_41_variants_and_persists_state() {
-        use cq_protocol::{
-            AprsIgateConfigureParams, AudioConfigureParams, DecoderActivateParams,
-            DecoderSetEnabledParams, FftSetRangeParams, RadioSetBandwidthParams,
-            RadioSetDeemphasisParams, RadioSetDspParams, RadioSetModeParams, RadioSetSquelchParams,
-            RecorderControlParams, ReplayConfigureParams, ReplayDumpLastParams,
-            RigctlSetEnabledParams, SigmfLoadParams, SourceQueryParams, SourceSelectParams,
-            SourceSetParams, TunerSetFrequencyParams, TxConfigureParams, TxSendCwParams,
-            TxSetArmedParams, TxSetPttParams, VfoCreateParams, VfoRemoveParams, VfoSelectParams,
-            VfoSetBandwidthParams, VfoSetOffsetParams,
-        };
+    /// Call a method the way a client does, returning its result or error message.
+    fn rpc(st: &mut ServeState, method: &str, params: Value) -> Result<Value, String> {
+        let mut req = json!({ "id": 7, "method": method });
+        if !params.is_null() {
+            req["params"] = params;
+        }
+        let parsed = parse_rpc(req).unwrap_or_else(|| panic!("{method} does not parse"));
+        let resp = handle_bridge_rpc(st, parsed);
+        assert_eq!(resp.id, Some(7));
+        if resp.ok {
+            Ok(resp.result.expect("result"))
+        } else {
+            Err(resp.error.expect("error message"))
+        }
+    }
 
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let seq = OUTPUT_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("cq-serve-test-{}-{seq}", std::process::id()));
+            fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Simulated receiver whose data directory is a temporary one.
+    fn sim_state(dir: &TempDir) -> ServeState {
         let mut st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, true);
+        st.data_dir = Some(dir.0.join("out"));
+        st
+    }
 
-        // 1. bridge.ping
-        assert!(call(&mut st, 1, BridgeRpcCall::BridgePing).ok);
-        // 2. engine.getState
-        assert!(call(&mut st, 2, BridgeRpcCall::EngineGetState).ok);
-        // 3. tuner.setFrequency
-        let r = call(
-            &mut st,
-            3,
-            BridgeRpcCall::TunerSetFrequency(TunerSetFrequencyParams {
-                freq: 145_500_000.0,
-                vfo: Some("Radio".to_string()),
-                mode: Some("NFM".to_string()),
-            }),
-        );
-        assert!(r.ok);
-        // 4-9. source.*
-        assert!(
-            call(
-                &mut st,
-                4,
-                BridgeRpcCall::SourceSelect(SourceSelectParams {
-                    name: "sim:0".to_string()
-                })
-            )
-            .ok
-        );
-        assert!(call(&mut st, 5, BridgeRpcCall::SourceStop).ok);
-        assert!(!st.running);
-        assert!(call(&mut st, 6, BridgeRpcCall::SourceStart).ok);
-        assert!(st.running);
-        let schema = call(
-            &mut st,
-            7,
-            BridgeRpcCall::SourceGetSchema(SourceQueryParams::default()),
-        );
-        assert!(schema.ok);
-        assert_eq!(schema.result.unwrap()["source"], "sim:0");
-        let set_p = call(
-            &mut st,
-            8,
-            BridgeRpcCall::SourceSetParams(SourceSetParams {
-                source: Some("sim:0".to_string()),
-                key: Some("gain".to_string()),
-                value: Some(json!(32.5)),
-                params: Some(json!({ "agc": true, "sampleRate": 2_400_000 })),
-            }),
-        );
-        assert!(set_p.ok);
-        assert_eq!(st.sample_rate_hz, 2_400_000.0);
-        assert_eq!(st.source_params.get("gain"), Some(&json!(32.5)));
-        let refresh = call(
-            &mut st,
-            9,
-            BridgeRpcCall::SourceRefreshDevices(SourceQueryParams::default()),
-        );
-        assert!(refresh.ok);
-        assert_eq!(refresh.result.unwrap()["devices"], json!(["sim:0"]));
+    fn files_in(dir: &Path) -> usize {
+        fs::read_dir(dir).map_or(0, Iterator::count)
+    }
 
-        // 10-11. audio.configure & frontend.configure
-        assert!(
-            call(
-                &mut st,
-                10,
-                BridgeRpcCall::AudioConfigure(AudioConfigureParams {
-                    enabled: true,
-                    vfo: Some("Radio".to_string()),
-                })
-            )
-            .ok
-        );
-        let fe = call(
-            &mut st,
-            11,
-            BridgeRpcCall::FrontendConfigure(FrontendConfigureParams {
-                decimation: Some(2),
-                dc_blocking: Some(true),
-                invert_iq: Some(true),
-                fft_size: Some(2048),
-                fft_window: Some(FftWindow::Nuttall),
-                fft_rate: Some(30),
-            }),
-        );
-        assert!(fe.ok);
-        assert_eq!(st.frontend.decimation, Some(2));
-        assert_eq!(st.frontend.fft_size, Some(2048));
-        assert_eq!(st.thin_stream.fft_bins, 2048);
-
-        // 12-16. replay.* & sigmf.*
-        assert!(
-            call(
-                &mut st,
-                12,
-                BridgeRpcCall::ReplayConfigure(ReplayConfigureParams {
-                    enabled: Some(true),
-                    seconds: Some(15),
-                })
-            )
-            .ok
-        );
-        let dump = call(
-            &mut st,
-            13,
-            BridgeRpcCall::ReplayDumpLast(ReplayDumpLastParams { seconds: Some(10) }),
-        );
-        assert!(dump.ok);
-        assert_eq!(dump.result.unwrap()["durationSec"], json!(10.0));
-        assert!(st.last_sigmf.is_some());
-
-        let sig_err = call(
-            &mut st,
-            14,
-            BridgeRpcCall::SigmfLoad(SigmfLoadParams {
-                path: "   ".to_string(),
-                auto_start: None,
-            }),
-        );
-        assert!(!sig_err.ok);
-
-        let sig_load = call(
-            &mut st,
-            15,
-            BridgeRpcCall::SigmfLoad(SigmfLoadParams {
-                path: "/tmp/capture.sigmf-meta".to_string(),
-                auto_start: Some(false),
-            }),
-        );
-        assert!(sig_load.ok);
-        assert_eq!(
-            sig_load.result.unwrap()["dataPath"],
-            "/tmp/capture.sigmf-data"
-        );
-        assert!(call(&mut st, 16, BridgeRpcCall::SigmfStart).ok);
-        assert!(st.sigmf.active);
-        assert!(call(&mut st, 17, BridgeRpcCall::SigmfStop).ok);
-        assert!(!st.sigmf.active);
-
-        // 18-22. tx.*
-        assert!(call(&mut st, 18, BridgeRpcCall::TxGetStatus).ok);
-        let tx_cfg = call(
-            &mut st,
-            19,
-            BridgeRpcCall::TxConfigure(TxConfigureParams {
-                backend: Some(TxBackend::Hackrf),
-                mode: Some(TxModMode::Cw),
-                freq_hz: Some(145_500_000.0),
-                tx_gain_db: Some(-10.0),
-                cw_wpm: Some(25),
-                tot_sec: Some(120),
-                replay_path: Some("/tmp/tx.sigmf-meta".to_string()),
-            }),
-        );
-        assert!(tx_cfg.ok);
-        assert_eq!(st.tx.backend, TxBackend::Loopback);
-        assert_eq!(st.tx.tx_gain_db, -10.0);
-        // Enable loopback TX mode and arm to exercise happy paths (RX-only/unarmed tested separately).
-        st.safety_mode = McpSafetyMode::LoopbackTx;
-        assert!(
-            call(
-                &mut st,
-                20,
-                BridgeRpcCall::TxSetArmed(TxSetArmedParams { armed: true })
-            )
-            .ok
-        );
-        assert!(
-            call(
-                &mut st,
-                21,
-                BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: true })
-            )
-            .ok
-        );
-        assert!(st.tx.transmitting);
-        let cw = call(
-            &mut st,
-            22,
-            BridgeRpcCall::TxSendCw(TxSendCwParams {
-                text: "CQ DE EA4TEST".to_string(),
-            }),
-        );
-        assert!(cw.ok);
-        assert!(st.tx.samples_emitted > 0);
-        assert!(
-            call(
-                &mut st,
-                23,
-                BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: false })
-            )
-            .ok
-        );
-        assert!(!st.tx.transmitting);
-
-        // 24-25. rigctl.*
-        assert!(call(&mut st, 24, BridgeRpcCall::RigctlGetStatus).ok);
-        let rig_off = call(
-            &mut st,
-            25,
-            BridgeRpcCall::RigctlSetEnabled(RigctlSetEnabledParams {
-                enabled: false,
-                host: Some("127.0.0.1".to_string()),
-                port: None,
-                vfo: None,
-            }),
-        );
-        assert!(rig_off.ok);
-        assert!(!st.rigctl.listening);
-        assert_eq!(st.rigctl.port, None);
-
-        // 26-30. vfo.*
-        assert!(
-            call(
-                &mut st,
-                26,
-                BridgeRpcCall::VfoCreate(VfoCreateParams {
-                    name: "APRS".to_string(),
-                    offset: Some(10_000.0),
-                    mode: None,
-                    bandwidth: Some(12_500.0),
-                })
-            )
-            .ok
-        );
-        assert!(
-            call(
-                &mut st,
-                27,
-                BridgeRpcCall::VfoSelect(VfoSelectParams {
-                    vfo: None,
-                    name: Some("APRS".to_string()),
-                })
-            )
-            .ok
-        );
-        let off = call(
-            &mut st,
-            28,
-            BridgeRpcCall::VfoSetOffset(VfoSetOffsetParams {
-                vfo: Some("APRS".to_string()),
-                offset: -12_500.0,
-            }),
-        );
-        assert!(off.ok);
-        assert_eq!(off.result.unwrap()["offset"], json!(-12_500.0));
-        let bw = call(
-            &mut st,
-            29,
-            BridgeRpcCall::VfoSetBandwidth(VfoSetBandwidthParams {
-                vfo: None,
-                bandwidth: 25_000.0,
-            }),
-        );
-        assert!(bw.ok);
-        assert_eq!(bw.result.unwrap()["bandwidth"], json!(25_000.0));
-        assert!(
-            !call(
-                &mut st,
-                30,
-                BridgeRpcCall::VfoSetBandwidth(VfoSetBandwidthParams {
-                    vfo: None,
-                    bandwidth: 0.0,
-                })
-            )
-            .ok
-        );
-        assert!(
-            !call(
-                &mut st,
-                31,
-                BridgeRpcCall::VfoSetOffset(VfoSetOffsetParams {
-                    vfo: Some("MISSING".to_string()),
-                    offset: 1.0,
-                })
-            )
-            .ok
-        );
-        assert!(
-            call(
-                &mut st,
-                32,
-                BridgeRpcCall::VfoRemove(VfoRemoveParams {
-                    name: "APRS".to_string(),
-                })
-            )
-            .ok
-        );
-
-        // 33-37. radio.*
-        assert!(
-            call(
-                &mut st,
-                33,
-                BridgeRpcCall::RadioSetMode(RadioSetModeParams {
-                    mode: "WFM".to_string(),
-                    radio_name: None,
-                })
-            )
-            .ok
-        );
-        assert!(
-            call(
-                &mut st,
-                34,
-                BridgeRpcCall::RadioSetBandwidth(RadioSetBandwidthParams {
-                    bandwidth: 180_000.0,
-                    radio_name: None,
-                })
-            )
-            .ok
-        );
-        assert!(
-            call(
-                &mut st,
-                35,
-                BridgeRpcCall::RadioSetSquelch(RadioSetSquelchParams {
-                    enabled: Some(true),
-                    level: Some(-48.0),
-                    radio_name: None,
-                })
-            )
-            .ok
-        );
-        assert!(
-            call(
-                &mut st,
-                36,
-                BridgeRpcCall::RadioSetDeemphasis(RadioSetDeemphasisParams {
-                    us: 75,
-                    radio_name: None,
-                })
-            )
-            .ok
-        );
-        assert_eq!(st.radio.deemphasis_us, Some(75));
-        assert!(
-            call(
-                &mut st,
-                37,
-                BridgeRpcCall::RadioSetDsp(RadioSetDspParams {
-                    nb_enabled: Some(true),
-                    fmnr_enabled: Some(true),
-                    high_pass: Some(true),
-                    radio_name: None,
-                })
-            )
-            .ok
-        );
-        assert_eq!(st.radio.nb_enabled, Some(true));
-        assert_eq!(st.radio.fmnr_enabled, Some(true));
-        assert_eq!(st.radio.high_pass, Some(true));
-
-        // 38-39. recorder.*
-        assert!(
-            call(
-                &mut st,
-                38,
-                BridgeRpcCall::RecorderStart(RecorderControlParams::default())
-            )
-            .ok
-        );
-        assert!(st.recorder.active);
-        assert!(
-            call(
-                &mut st,
-                39,
-                BridgeRpcCall::RecorderStop(RecorderControlParams::default())
-            )
-            .ok
-        );
-        assert!(!st.recorder.active);
-
-        // 40. fft.setRange
-        assert!(
-            call(
-                &mut st,
-                40,
-                BridgeRpcCall::FftSetRange(FftSetRangeParams {
-                    min: -125.0,
-                    max: -15.0,
-                })
-            )
-            .ok
-        );
-
-        // 41-43. decoders.*
-        assert!(call(&mut st, 41, BridgeRpcCall::DecodersList).ok);
-        assert!(
-            call(
-                &mut st,
-                42,
-                BridgeRpcCall::DecodersSetEnabled(DecoderSetEnabledParams {
-                    instance: "aprs".to_string(),
-                    enabled: true,
-                })
-            )
-            .ok
-        );
-        assert!(
-            call(
-                &mut st,
-                43,
-                BridgeRpcCall::DecodersActivate(DecoderActivateParams {
-                    module: "cw".to_string(),
-                    instance: None,
-                    enabled: Some(true),
-                })
-            )
-            .ok
-        );
-
-        // 44-45. aprs.igate.*
-        let ig0 = call(&mut st, 44, BridgeRpcCall::AprsIgateGetStatus);
-        assert!(ig0.ok);
-        assert_eq!(ig0.result.unwrap()["enabled"], false);
-        let ig1 = call(
-            &mut st,
-            45,
-            BridgeRpcCall::AprsIgateConfigure(AprsIgateConfigureParams {
-                enabled: Some(true),
-                host: Some("euro.aprs2.net".to_string()),
-                port: Some(14580),
-                callsign: Some("EA4TEST-10".to_string()),
-                passcode: Some(12345),
-                filter: Some("m/50".to_string()),
-            }),
-        );
-        assert!(ig1.ok);
-        let ig_val = ig1.result.unwrap();
-        assert_eq!(ig_val["enabled"], true);
-        assert_eq!(ig_val["host"], "euro.aprs2.net");
-        assert_eq!(ig_val["callsign"], "EA4TEST-10");
-        assert_eq!(ig_val["verifiedPasscode"], true);
-
-        // Verify persisted state in engine.getState
-        let snap = call(&mut st, 46, BridgeRpcCall::EngineGetState)
-            .result
-            .unwrap();
+    #[test]
+    #[allow(clippy::too_many_lines)] // one table row per case
+    fn every_method_either_works_or_says_that_it_does_not() {
+        let dir = TempDir::new();
+        let mut st = sim_state(&dir);
+        let null = Value::Null;
+        // Methods with their own tests below: sigmf.load, sigmf/recorder/replay effects, tx.*.
+        let cases = [
+            (
+                "tuner.setFrequency",
+                json!({"freq": 145_500_000.0, "vfo": "Radio", "mode": "normal"}),
+                true,
+            ),
+            ("bridge.ping", null.clone(), true),
+            ("engine.getState", null.clone(), true),
+            (
+                "tuner.setFrequency",
+                json!({"freq": 145_500_000.0, "vfo": "Radio"}),
+                true,
+            ),
+            (
+                "tuner.setFrequency",
+                json!({"freq": 145_500_000.0, "vfo": "Nope"}),
+                false,
+            ),
+            (
+                "tuner.setFrequency",
+                json!({"freq": 145_500_000.0, "mode": "DRM"}),
+                false,
+            ),
+            ("source.select", json!({"name": "sim:0"}), true),
+            ("source.select", json!({"name": "rtl_tcp:elsewhere"}), false),
+            ("source.stop", null.clone(), true),
+            ("source.start", null.clone(), true),
+            ("source.getSchema", json!({}), true),
+            ("source.getSchema", json!({"source": "nope"}), false),
+            ("source.refreshDevices", json!({}), true),
+            (
+                "source.setParams",
+                json!({"key": "gain", "value": 20}),
+                true,
+            ),
+            (
+                "source.setParams",
+                json!({"key": "bias_tee", "value": true}),
+                false,
+            ),
+            (
+                "source.setParams",
+                json!({"key": "gain", "value": "max"}),
+                false,
+            ),
+            (
+                "audio.configure",
+                json!({"enabled": true, "vfo": "Radio"}),
+                true,
+            ),
+            (
+                "audio.configure",
+                json!({"enabled": true, "vfo": "Nope"}),
+                false,
+            ),
+            (
+                "frontend.configure",
+                json!({"fftSize": 2048, "fftRate": 30}),
+                true,
+            ),
+            ("frontend.configure", json!({"decimation": 2}), false),
+            ("frontend.configure", json!({"dcBlocking": true}), false),
+            ("frontend.configure", json!({"invertIQ": true}), false),
+            ("replay.dumpLast", json!({"seconds": 5}), false),
+            (
+                "replay.configure",
+                json!({"enabled": true, "seconds": 5}),
+                false,
+            ),
+            ("replay.configure", json!({"seconds": 20}), true),
+            ("sigmf.stop", null.clone(), false),
+            ("recorder.stop", null.clone(), false),
+            ("recorder.start", json!({"mode": "baseband"}), false),
+            ("sigmf.load", json!({"path": "   "}), false),
+            (
+                "sigmf.load",
+                json!({"path": "/nonexistent/capture.sigmf-meta"}),
+                false,
+            ),
+            ("tx.getStatus", null.clone(), true),
+            ("rigctl.getStatus", null.clone(), true),
+            ("rigctl.setEnabled", json!({"enabled": true}), true),
+            ("rigctl.setEnabled", json!({"enabled": false}), false),
+            (
+                "rigctl.setEnabled",
+                json!({"enabled": true, "port": 4999}),
+                false,
+            ),
+            ("vfo.remove", json!({"name": "Radio"}), false),
+            ("vfo.remove", json!({"name": "Nope"}), false),
+            ("vfo.select", json!({"vfo": "Nope"}), false),
+            ("vfo.create", json!({"name": "Radio"}), false),
+            (
+                "vfo.create",
+                json!({"name": "A", "offset": 5_000_000.0}),
+                false,
+            ),
+            ("vfo.create", json!({"name": "A", "mode": "DRM"}), false),
+            ("radio.setMode", json!({"mode": "DRM"}), false),
+            (
+                "radio.setMode",
+                json!({"mode": "AM", "radioName": "Nope"}),
+                false,
+            ),
+            ("radio.setBandwidth", json!({"bandwidth": 200_000.0}), false),
+            ("radio.setDeemphasis", json!({"us": 60}), false),
+            ("radio.setDsp", json!({"nbEnabled": false}), true),
+            ("radio.setDsp", json!({"nbEnabled": true}), false),
+            ("radio.setDsp", json!({"fmnrEnabled": true}), false),
+            ("radio.setDsp", json!({"highPass": true}), false),
+            ("fft.setRange", json!({"min": -125.0, "max": -15.0}), true),
+            ("decoders.list", null.clone(), true),
+            (
+                "decoders.setEnabled",
+                json!({"instance": "aprs", "enabled": true}),
+                false,
+            ),
+            (
+                "decoders.setEnabled",
+                json!({"instance": "aprs", "enabled": false}),
+                true,
+            ),
+            (
+                "decoders.setEnabled",
+                json!({"instance": "nope", "enabled": false}),
+                false,
+            ),
+            ("decoders.activate", json!({"module": "cw"}), false),
+            ("aprs.igate.getStatus", null.clone(), true),
+            ("aprs.igate.configure", json!({"enabled": false}), true),
+            ("aprs.igate.configure", json!({"enabled": true}), false),
+            ("aprs.igate.configure", json!({"passcode": 12345}), false),
+        ];
+        for (method, params, works) in cases {
+            let outcome = rpc(&mut st, method, params.clone());
+            assert_eq!(outcome.is_ok(), works, "{method} {params}: {outcome:?}");
+            if let Ok(result) = outcome {
+                assert_eq!(result["simulated"], true, "{method} must be labelled");
+            }
+        }
+        // Nothing that failed left a trace.
+        let snap = rpc(&mut st, "engine.getState", Value::Null).expect("state");
         assert_eq!(snap["centerFreq"], json!(145_500_000.0));
-        assert_eq!(snap["sampleRate"], json!(2_400_000.0));
-        assert_eq!(snap["radio"]["deemphasisUs"], 75);
-        assert_eq!(snap["radio"]["nbEnabled"], true);
-        assert_eq!(snap["sigmf"]["metaPath"], "/tmp/capture.sigmf-meta");
-        assert!(snap["lastSigmf"]["metaPath"].is_string());
-        assert_eq!(snap["rigctl"]["listening"], false);
-        assert_eq!(snap["hardwareSchema"]["source"], "sim:0");
+        assert_eq!(snap["radio"]["mode"], "NFM");
+        assert_eq!(snap["radio"]["nbEnabled"], false);
+        assert_eq!(snap["rigctl"]["listening"], true);
+        assert_eq!(snap["vfos"].as_array().map(Vec::len), Some(1));
+        assert_eq!(snap["recorder"]["active"], false);
+        assert_eq!(snap["sigmf"]["active"], false);
+        assert_eq!(snap["replay"]["enabled"], false);
+        assert!(snap["decoders"]
+            .as_array()
+            .expect("decoders")
+            .iter()
+            .all(|d| d["enabled"] == false));
+        assert_eq!(files_in(&dir.0.join("out")), 0);
+    }
+
+    #[test]
+    fn vfo_and_radio_settings_stay_consistent() {
+        let dir = TempDir::new();
+        let mut st = sim_state(&dir);
+        // A mode change picks a usable bandwidth and both views agree on it.
+        let r = rpc(&mut st, "radio.setMode", json!({"mode": "wfm"})).expect("wfm");
+        assert_eq!(r["bandwidth"], json!(200_000.0));
+        assert_eq!(st.vfos[0].bandwidth, 200_000.0);
+        rpc(&mut st, "vfo.setBandwidth", json!({"bandwidth": 180_000.0})).expect("bandwidth");
+        assert_eq!(st.radio.bandwidth, Some(180_000.0));
+        rpc(
+            &mut st,
+            "radio.setSquelch",
+            json!({"enabled": true, "level": -48.0}),
+        )
+        .expect("sql");
+        rpc(&mut st, "radio.setDeemphasis", json!({"us": 75})).expect("deemphasis");
+
+        // Each VFO keeps its own radio settings.
+        rpc(
+            &mut st,
+            "vfo.create",
+            json!({"name": "SSB", "offset": 10_000.0, "mode": "USB"}),
+        )
+        .expect("create");
+        assert_eq!(st.vfos[1].bandwidth, 2_700.0);
+        rpc(&mut st, "vfo.select", json!({"name": "SSB"})).expect("select");
+        assert_eq!(st.radio.mode.as_deref(), Some("USB"));
+        assert_eq!(st.radio.instance.as_deref(), Some("SSB"));
+        assert_eq!(st.radio.squelch_enabled, Some(false));
+        rpc(
+            &mut st,
+            "vfo.setBandwidth",
+            json!({"vfo": "Radio", "bandwidth": 150_000.0}),
+        )
+        .expect("other VFO");
+        assert!(rpc(&mut st, "vfo.setOffset", json!({"offset": 900_000.0})).is_err());
+        assert_eq!(st.vfos[1].offset, 10_000.0);
+
+        // Removing the selected VFO falls back to the remaining one with its settings.
+        let r = rpc(&mut st, "vfo.remove", json!({"name": "SSB"})).expect("remove");
+        assert_eq!(r["selected"], "Radio");
+        assert_eq!(st.radio.mode.as_deref(), Some("WFM"));
+        assert_eq!(st.radio.bandwidth, Some(150_000.0));
+        assert_eq!(st.radio.squelch_level, Some(-48.0));
+        assert_eq!(st.radio.deemphasis_us, Some(75));
+    }
+
+    #[test]
+    fn recordings_and_replay_dumps_match_the_files_on_disk() {
+        let dir = TempDir::new();
+        let mut st = sim_state(&dir);
+        rpc(
+            &mut st,
+            "source.setParams",
+            json!({"key": "sampleRate", "value": 1_024_000}),
+        )
+        .expect("rate");
+        rpc(
+            &mut st,
+            "replay.configure",
+            json!({"enabled": true, "seconds": 15}),
+        )
+        .expect("replay");
+        let started = rpc(&mut st, "recorder.start", Value::Null).expect("recorder.start");
+        assert!(rpc(&mut st, "recorder.start", Value::Null).is_err());
+        rpc(&mut st, "sigmf.start", Value::Null).expect("sigmf.start");
+        thread::sleep(Duration::from_millis(1_300));
+        let snap = rpc(&mut st, "engine.getState", Value::Null).expect("state");
+        assert_eq!(snap["recorder"]["active"], true);
+        assert_eq!(snap["sigmf"]["active"], true);
+        assert_eq!(snap["replay"]["enabled"], true);
+
+        let size = |v: &Value| {
+            fs::metadata(v.as_str().expect("path"))
+                .expect("reported file exists")
+                .len()
+        };
+        let wav = rpc(&mut st, "recorder.stop", Value::Null).expect("recorder.stop");
+        assert_eq!(wav["dataPath"], started["dataPath"]);
+        let frames = wav["samples"].as_u64().expect("samples");
+        assert!(frames > 30_000, "{wav}");
+        assert_eq!(size(&wav["dataPath"]), 44 + 2 * frames);
+
+        let iq = rpc(&mut st, "sigmf.stop", Value::Null).expect("sigmf.stop");
+        let samples = iq["samples"].as_u64().expect("samples");
+        assert!(samples > 500_000, "{iq}");
+        assert_eq!(size(&iq["dataPath"]), 8 * samples);
+        assert!(size(&iq["metaPath"]) > 0);
+
+        let dump = rpc(&mut st, "replay.dumpLast", json!({"seconds": 1})).expect("dump");
+        assert_eq!(dump["samples"], json!(1_024_000));
+        assert_eq!(dump["durationSec"], json!(1.0));
+        assert_eq!(size(&dump["dataPath"]), 4 * 1_024_000);
+        let snap = rpc(&mut st, "engine.getState", Value::Null).expect("state");
+        assert_eq!(snap["lastSigmf"]["dataPath"], dump["dataPath"]);
+        assert_eq!(snap["live"]["lastAudioRecording"]["samples"], json!(frames));
+
+        // Everything went to the data directory under server-chosen names.
+        assert_eq!(files_in(&dir.0.join("out")), 5);
+        rpc(&mut st, "source.stop", Value::Null).expect("stop");
+        assert!(rpc(&mut st, "recorder.start", Value::Null).is_err());
+        assert!(rpc(&mut st, "sigmf.start", Value::Null).is_err());
+        assert_eq!(files_in(&dir.0.join("out")), 5);
+    }
+
+    #[test]
+    fn a_loaded_recording_replaces_the_source_and_replays_after_its_end() {
+        let dir = TempDir::new();
+        let stem = dir.0.join("tone");
+        let mut sim = SimDevice::multi_carrier_preset(433_500_000, 256_000, 3);
+        let mut sink =
+            cq_hw::SigMfSink::create(&stem, cq_hw::SigMfDataType::Ci16Le, 256_000, 433_500_000)
+                .expect("sink");
+        sink.write_block(&sim.read_block(128_000).expect("samples"))
+            .expect("write");
+        sink.finish().expect("finish");
+
+        let mut st = sim_state(&dir);
+        let factory: SourceFactory = Arc::new(|center, rate| {
+            let sim = SimDevice::multi_carrier_preset(center, rate, 1);
+            Ok(LiveSource::new(Box::new(sim), center, rate))
+        });
+        st.sources[0].factory = Some(factory);
+        rpc(
+            &mut st,
+            "tuner.setFrequency",
+            json!({"freq": 144_800_000.0}),
+        )
+        .expect("tune");
+
+        let path = stem.display().to_string();
+        let loaded = rpc(
+            &mut st,
+            "sigmf.load",
+            json!({"path": path, "autoStart": true}),
+        )
+        .expect("sigmf.load");
+        assert_eq!(loaded["samples"], json!(128_000));
+        assert_eq!(loaded["running"], true);
+        assert_eq!(st.center_freq_hz, 433_500_000.0);
+        assert_eq!(st.sample_rate_hz, 256_000.0);
+        assert!(loaded.get("simulated").is_none());
+        let frame = st
+            .live
+            .latest_frame(None, Duration::from_secs(2))
+            .expect("frame from file");
+        assert_eq!(frame.center_freq_hz, 433_500_000);
+        for (method, params) in [
+            ("tuner.setFrequency", json!({"freq": 1.0e8})),
+            ("source.setParams", json!({"key": "gain", "value": 10})),
+            (
+                "source.setParams",
+                json!({"key": "sampleRate", "value": 1_024_000}),
+            ),
+        ] {
+            assert!(rpc(&mut st, method, params).is_err(), "{method}");
+        }
+
+        // Half a second of samples takes about half a second, then the source stops.
+        let waited = Instant::now();
+        while st.live.status().running && waited.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(waited.elapsed() < Duration::from_secs(3));
+        let snap = rpc(&mut st, "engine.getState", Value::Null).expect("state");
+        assert_eq!(snap["running"], false);
+        assert_eq!(snap["live"]["sourceError"], "end of IQ stream");
+        rpc(&mut st, "source.start", Value::Null).expect("replay from the beginning");
+        st.live
+            .latest_frame(None, Duration::from_secs(2))
+            .expect("frame after restart");
+
+        // Going back restores the receiver where it was tuned.
+        assert_eq!(snap["sources"].as_array().map(Vec::len), Some(2));
+        rpc(&mut st, "source.select", json!({"name": "sim:0"})).expect("select");
+        assert_eq!(st.center_freq_hz, 144_800_000.0);
+        assert_eq!(st.sample_rate_hz, 2_048_000.0);
+        assert!(st.arbiter.active_lease("sim:0").is_some());
+
+        // A broken file leaves the running receiver alone.
+        fs::write(dir.0.join("bad.sigmf-meta"), "{").expect("write");
+        let bad = dir.0.join("bad").display().to_string();
+        assert!(rpc(&mut st, "sigmf.load", json!({"path": bad})).is_err());
+        assert!(st.live.status().running);
     }
 
     #[test]
@@ -3206,12 +3973,11 @@ mod tests {
     #[test]
     fn graceful_teardown_disarms_tx_and_releases_lease() {
         use cq_protocol::{TxSetArmedParams, TxSetPttParams};
-
-        let mut st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, true);
+        let dir = TempDir::new();
+        let mut st = sim_state(&dir);
         st.safety_mode = McpSafetyMode::LoopbackTx;
         st.audio_streaming = true;
-        st.recorder.active = true;
-        st.sigmf.active = true;
+        st.start_recorder().expect("recorder");
         assert!(st.active_lease_id.is_some());
         assert!(st.arbiter.active_lease("sim:0").is_some());
 
@@ -3245,8 +4011,13 @@ mod tests {
         assert_eq!(st.tx.elapsed_sec, 0.0);
         assert!(!st.running);
         assert!(!st.audio_streaming);
-        assert!(!st.recorder.active);
-        assert!(!st.sigmf.active);
+        let disk = st.live.disk_status();
+        assert!(disk.audio.is_none());
+        let wav = disk.last_audio.expect("recording was finalized");
+        assert_eq!(
+            fs::metadata(&wav.data_path).expect("wav").len(),
+            44 + 2 * wav.samples
+        );
         assert!(!st.rigctl.listening);
         assert_eq!(st.rigctl.client_connected, Some(false));
         assert!(st.active_lease_id.is_none());
@@ -3825,11 +4596,78 @@ mod tests {
         (opcode, payload)
     }
 
+    fn healthy() -> MockSourceBehavior {
+        MockSourceBehavior::Healthy(SimDevice::multi_carrier_preset(145_775_000, 256_000, 1))
+    }
+
+    fn mock_state() -> (ServeState, Arc<Mutex<MockSourceBehavior>>) {
+        let behavior = Arc::new(Mutex::new(healthy()));
+        let source = MockSdrSource::new(Arc::clone(&behavior));
+        let st = ServeState::new_with_source(
+            0,
+            "127.0.0.1".to_string(),
+            0,
+            false,
+            Box::new(source),
+            145_775_000,
+            256_000,
+        );
+        (st, behavior)
+    }
+
+    fn wait_until_stopped(st: &ServeState) {
+        let since = Instant::now();
+        while st.live.status().running {
+            assert!(since.elapsed() < Duration::from_secs(3), "still running");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Serve `clients` connections on an ephemeral port until they disconnect.
+    fn serve_clients(
+        state: &Arc<Mutex<ServeState>>,
+        clients: usize,
+        thin: bool,
+    ) -> (u16, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let state = Arc::clone(state);
+        let server = thread::spawn(move || {
+            let mut handles = Vec::new();
+            for _ in 0..clients {
+                let (stream, _) = listener.accept().expect("accept");
+                let st = Arc::clone(&state);
+                handles.push(thread::spawn(move || {
+                    let limit = Duration::from_secs(2);
+                    handle_ws_client_with_timeouts(stream, &st, thin, limit, limit);
+                }));
+            }
+            for h in handles {
+                h.join().expect("client thread exited cleanly");
+            }
+        });
+        (port, server)
+    }
+
+    fn read_json(rx: &mut BufReader<TcpStream>) -> Value {
+        let (op, body) = ws_test_read_frame(rx);
+        assert_eq!(op, 0x1, "expected a text frame");
+        serde_json::from_slice(&body).expect("json")
+    }
+
+    /// Read frames until one starts with `tag`.
+    fn read_tagged(rx: &mut BufReader<TcpStream>, tag: &[u8]) -> Vec<u8> {
+        loop {
+            let (_, body) = ws_test_read_frame(rx);
+            if body.starts_with(tag) {
+                return body;
+            }
+        }
+    }
+
     #[test]
     #[allow(clippy::too_many_lines)]
     fn source_error_classification_and_fail_safe_state_transitions() {
-        use cq_protocol::{TxSetArmedParams, TxSetPttParams};
-
         assert_eq!(source_error_kind(&HwError::EndOfStream), "eof");
         assert_eq!(
             source_error_kind(&HwError::Io("connection timed out".to_string())),
@@ -3864,173 +4702,100 @@ mod tests {
             "invalid_sample_rate"
         );
 
-        let behavior = Arc::new(Mutex::new(MockSourceBehavior::Healthy(
-            SimDevice::multi_carrier_preset(145_775_000, 2_048_000, cq_hw::DEFAULT_SIM_SEED),
-        )));
-        let mut st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, true);
-        st.set_source(Box::new(MockSdrSource::new(Arc::clone(&behavior))));
+        let (mut st, behavior) = mock_state();
         st.safety_mode = McpSafetyMode::LoopbackTx;
-        st.audio_streaming = true;
-        assert!(
-            call(
-                &mut st,
-                1,
-                BridgeRpcCall::TxSetArmed(TxSetArmedParams { armed: true })
-            )
-            .ok
-        );
-        assert!(
-            call(
-                &mut st,
-                2,
-                BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: true })
-            )
-            .ok
-        );
+        for (method, params) in [
+            ("tx.setArmed", json!({"armed": true})),
+            ("tx.setPtt", json!({"ptt": true})),
+        ] {
+            rpc(&mut st, method, params).expect(method);
+        }
 
-        // Inject mid-stream EOF error: must fail cleanly, disarm TX, and clear running.
+        // A failure on the capture thread disarms TX without any client asking for data.
         *behavior.lock().unwrap() = MockSourceBehavior::FailRead(HwError::EndOfStream);
-        assert_eq!(
-            st.try_sample_sfft_and_smtr().unwrap_err(),
-            HwError::EndOfStream
-        );
+        wait_until_stopped(&st);
+        st.sync_live();
         assert!(!st.running);
-        assert!(!st.audio_streaming);
         assert!(!st.tx.armed);
         assert!(!st.tx.transmitting);
         assert_eq!(st.tx_pipeline.state(), TxPipelineState::Disarmed);
-        assert!(st
-            .last_source_error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("end of IQ stream"));
-        assert!(st
-            .tx
-            .last_error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("end of IQ stream"));
+        for message in [&st.last_source_error, &st.tx.last_error] {
+            assert!(message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("end of IQ stream"));
+        }
 
-        // SCON read failure also returns Err cleanly.
-        *behavior.lock().unwrap() =
-            MockSourceBehavior::FailRead(HwError::Io("read timed out".to_string()));
-        assert!(st.try_build_scon_frame().is_err());
-        assert!(st
-            .last_source_error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("timed out"));
+        // Restarting a source that works again resumes live data and clears the error.
+        *behavior.lock().unwrap() = healthy();
+        rpc(&mut st, "source.start", Value::Null).expect("start");
+        st.live
+            .latest_frame(None, Duration::from_secs(2))
+            .expect("live frame");
+        assert!(st.last_source_error.is_none());
 
-        // Tune failures reject RPC and rigctl without mutating center_freq_hz.
-        let orig_freq = st.center_freq_hz;
+        // Refused commands are reported and change nothing.
+        let before = st.center_freq_hz;
         *behavior.lock().unwrap() =
-            MockSourceBehavior::FailTune(HwError::DeviceError("USB disconnect".to_string()));
-        let rpc_err = call(
+            MockSourceBehavior::FailTune(HwError::DeviceError("PLL not locked".to_string()));
+        let err = rpc(
             &mut st,
-            3,
-            BridgeRpcCall::TunerSetFrequency(cq_protocol::TunerSetFrequencyParams {
-                freq: 145_500_000.0,
-                vfo: None,
-                mode: None,
-            }),
-        );
-        assert!(!rpc_err.ok);
-        assert!(rpc_err.error.unwrap_or_default().contains("USB disconnect"));
-        assert_eq!(st.center_freq_hz, orig_freq);
+            "tuner.setFrequency",
+            json!({"freq": 145_500_000.0}),
+        )
+        .expect_err("tune must fail");
+        assert!(err.contains("PLL not locked"), "{err}");
         assert_eq!(
             handle_rigctl_line(&mut st, "F 145500000"),
             ("RPRT -1\n".to_string(), false)
         );
-        assert_eq!(st.center_freq_hz, orig_freq);
-
-        // Recovery clears last_source_error and restores normal streaming.
-        *behavior.lock().unwrap() = MockSourceBehavior::Healthy(SimDevice::multi_carrier_preset(
-            145_775_000,
-            2_048_000,
-            cq_hw::DEFAULT_SIM_SEED,
-        ));
-        let (sfft, _smtr) = st
-            .try_sample_sfft_and_smtr()
-            .expect("source recovered cleanly");
-        assert_eq!(sfft.bins.len(), st.thin_stream.fft_bins as usize);
-        assert!(st.last_source_error.is_none());
+        let err = rpc(
+            &mut st,
+            "source.setParams",
+            json!({"key": "sampleRate", "value": 999_999}),
+        )
+        .expect_err("rate must fail");
+        assert!(err.contains("PLL not locked"), "{err}");
+        assert!(rpc(
+            &mut st,
+            "source.setParams",
+            json!({"key": "gain", "value": 1})
+        )
+        .is_err());
+        assert!(st.source_params.is_empty());
+        assert_eq!(st.center_freq_hz, before);
+        assert_eq!(st.sample_rate_hz, 256_000.0);
     }
 
     #[test]
-    fn ws_client_emits_structured_source_error_without_poisoning_mutex() {
-        let behavior = Arc::new(Mutex::new(MockSourceBehavior::FailRead(
-            HwError::EndOfStream,
-        )));
-        let state = Arc::new(Mutex::new(ServeState::new(
-            0,
-            "127.0.0.1".to_string(),
-            0,
-            false,
-        )));
-        state
-            .lock()
-            .unwrap()
-            .set_source(Box::new(MockSdrSource::new(Arc::clone(&behavior))));
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ws test");
-        let port = listener.local_addr().unwrap().port();
-        let st_clone = Arc::clone(&state);
-        let server_thread = thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            handle_ws_client_with_timeouts(
-                stream,
-                &st_clone,
-                false,
-                Duration::from_secs(2),
-                Duration::from_secs(2),
-            );
-        });
-
+    fn ws_clients_hear_about_source_errors_once_and_can_recover() {
+        let (st, behavior) = mock_state();
+        let state = Arc::new(Mutex::new(st));
+        let (port, server) = serve_clients(&state, 1, false);
         let (mut tx, mut rx) = ws_test_connect(port);
+        ws_test_send_masked(&mut tx, 0x2, b"SYNC");
+        assert!(ws_test_read_frame(&mut rx).1.starts_with(b"SFFT"));
+        assert!(ws_test_read_frame(&mut rx).1.starts_with(b"SMTR"));
 
-        // 1. source.start hits EndOfStream -> returns RPC ok then structured source.error event.
-        ws_test_send_masked(&mut tx, 0x1, br#"{"id":1,"method":"source.start"}"#);
-        let (op1, body1) = ws_test_read_frame(&mut rx);
-        assert_eq!(op1, 0x1);
-        let rpc_resp: Value = serde_json::from_slice(&body1).expect("rpc json");
-        assert_eq!(rpc_resp["ok"], true);
-        let (op2, body2) = ws_test_read_frame(&mut rx);
-        assert_eq!(op2, 0x1);
-        let evt1: Value = serde_json::from_slice(&body2).expect("event json");
-        assert_eq!(evt1["event"], "source.error");
-        assert_eq!(evt1["data"]["kind"], "eof");
-        assert_eq!(evt1["data"]["running"], false);
-
-        // 2. b"SYNC" hits timeout -> emits structured timeout source.error event.
+        // The failure is pushed without the client asking.
         *behavior.lock().unwrap() =
             MockSourceBehavior::FailRead(HwError::Io("connection timed out".to_string()));
-        ws_test_send_masked(&mut tx, 0x2, b"SYNC");
-        let (op3, body3) = ws_test_read_frame(&mut rx);
-        assert_eq!(op3, 0x1);
-        let evt2: Value = serde_json::from_slice(&body3).expect("timeout event json");
-        assert_eq!(evt2["event"], "source.error");
-        assert_eq!(evt2["data"]["kind"], "timeout");
-        assert_eq!(evt2["data"]["running"], false);
+        let event = read_json(&mut rx);
+        assert_eq!(event["event"], "source.error");
+        assert_eq!(event["data"]["kind"], "timeout");
+        assert_eq!(event["data"]["running"], false);
 
-        // 3. Recovery on the same live connection works without mutex poisoning.
-        *behavior.lock().unwrap() = MockSourceBehavior::Healthy(SimDevice::multi_carrier_preset(
-            145_775_000,
-            2_048_000,
-            cq_hw::DEFAULT_SIM_SEED,
-        ));
+        // SYNC explains why there is no frame instead of serving a stale one.
         ws_test_send_masked(&mut tx, 0x2, b"SYNC");
-        let (sfft_op, sfft_bytes) = ws_test_read_frame(&mut rx);
-        assert_eq!(sfft_op, 0x2);
-        assert!(sfft_bytes.starts_with(b"SFFT"));
-        let (smtr_op, smtr_bytes) = ws_test_read_frame(&mut rx);
-        assert_eq!(smtr_op, 0x2);
-        assert!(smtr_bytes.starts_with(b"SMTR"));
+        assert_eq!(read_json(&mut rx)["event"], "source.error");
+
+        *behavior.lock().unwrap() = healthy();
+        ws_test_send_masked(&mut tx, 0x1, br#"{"id":1,"method":"source.start"}"#);
+        assert_eq!(read_json(&mut rx)["ok"], true);
+        assert!(ws_test_read_frame(&mut rx).1.starts_with(b"SFFT"));
 
         ws_test_send_masked(&mut tx, 0x8, &[]);
-        server_thread
-            .join()
-            .expect("ws server thread exited cleanly");
-        assert!(!state.is_poisoned());
+        server.join().expect("server");
         assert_eq!(state.lock().unwrap().clients, 0);
     }
 
@@ -4077,47 +4842,9 @@ mod tests {
             0,
             false,
         )));
-        // Compute exact byte budget for one Thin-Stream SFFT+SMTR SYNC burst.
-        let one_burst_bytes = {
-            let mut st = state.lock().unwrap();
-            let (sfft, smtr) = st.try_sample_sfft_and_smtr().expect("sample");
-            let sfft_len =
-                ThinStreamPacket::new(BinaryFrameTag::Fft, 0, sfft.encode().expect("encode sfft"))
-                    .expect("wrap sfft")
-                    .encode()
-                    .len();
-            let smtr_len = ThinStreamPacket::new(BinaryFrameTag::Meter, 1, smtr.encode().to_vec())
-                .expect("wrap smtr")
-                .encode()
-                .len();
-            let budget_bytes = (sfft_len + smtr_len) as u32;
-            st.thin_stream_budget = ThinStreamBudget::new(budget_bytes);
-            budget_bytes
-        };
-        assert!(one_burst_bytes > 0);
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind isolation listener");
-        let port = listener.local_addr().unwrap().port();
-        let st_clone = Arc::clone(&state);
-        let server_thread = thread::spawn(move || {
-            let mut handles = Vec::new();
-            for _ in 0..2 {
-                let (stream, _) = listener.accept().expect("accept");
-                let st = Arc::clone(&st_clone);
-                handles.push(thread::spawn(move || {
-                    handle_ws_client_with_timeouts(
-                        stream,
-                        &st,
-                        true,
-                        Duration::from_secs(2),
-                        Duration::from_secs(2),
-                    );
-                }));
-            }
-            for h in handles {
-                h.join().expect("client thread exited cleanly");
-            }
-        });
+        // One SYNC reply: SFFT (32 + 1024 * 4) and SMTR (20), each in a 16-byte envelope.
+        state.lock().unwrap().thin_stream_budget = ThinStreamBudget::new(4128 + 20 + 2 * 16);
+        let (port, server_thread) = serve_clients(&state, 2, true);
 
         let (mut a_tx, mut a_rx) = ws_test_connect(port);
         let (mut b_tx, mut b_rx) = ws_test_connect(port);
@@ -4319,417 +5046,278 @@ mod tests {
         assert!(st.arbiter.active_lease(dev_id).is_none());
     }
 
-    #[test]
-    fn source_set_params_propagates_sample_rate_errors_without_mutating_state() {
-        struct RejectRateSource {
-            inner: SimDevice,
-        }
-        impl SdrBackend for RejectRateSource {
-            fn info(&self) -> &cq_protocol::DeviceInfo {
-                self.inner.info()
-            }
-            fn tune(&mut self, hz: u64) -> Result<(), HwError> {
-                self.inner.tune(hz)
-            }
-            fn set_sample_rate(&mut self, rate: u32) -> Result<(), HwError> {
-                Err(HwError::InvalidSampleRate(rate))
-            }
-            fn set_gain(&mut self, g: Option<f32>) -> Result<(), HwError> {
-                self.inner.set_gain(g)
-            }
-            fn read_block(&mut self, n: usize) -> Result<cq_dsp::IqBlock, HwError> {
-                self.inner.read_block(n)
-            }
-        }
-
-        let sim = SimDevice::multi_carrier_preset(145_775_000, 1_024_000, 9)
-            .with_device_id("mock:reject-rate");
-        let mut st = ServeState::new_with_source(
-            5259,
-            "127.0.0.1".to_string(),
-            4532,
-            false,
-            Box::new(RejectRateSource { inner: sim }),
-            145_775_000,
-            1_024_000,
-        );
-        let resp = handle_bridge_rpc(
-            &mut st,
-            BridgeRpcRequest {
-                id: 1,
-                call: BridgeRpcCall::SourceSetParams(cq_protocol::SourceSetParams {
-                    source: None,
-                    key: Some("sampleRate".to_string()),
-                    value: Some(json!(999_999)),
-                    params: None,
-                }),
-            },
-        );
-        assert!(!resp.ok);
-        assert_eq!(st.sample_rate_hz, 1_024_000.0);
-        assert_eq!(st.view_bandwidth, 1_024_000.0);
-        assert!(!st.running);
-        assert!(st.last_source_error.is_some());
-    }
-
-    struct DynamicToneSource {
+    /// Receiver double: delivers a tone in real time and logs the commands it gets.
+    struct TestRadio {
         info: cq_protocol::DeviceInfo,
-        tone_bin_frac: Arc<Mutex<f32>>,
-        amp: Arc<Mutex<f32>>,
-        clip_half: Arc<AtomicBool>,
-        inject_nan: Arc<AtomicBool>,
-        center_freq_hz: u64,
-        sample_rate_hz: u32,
-        phase_cursor: u64,
-        seq: u64,
+        tone: Arc<Mutex<(f64, f32)>>,
+        log: Arc<Mutex<Vec<String>>>,
+        center: u64,
+        rate: u32,
+        phase: f64,
+        due: Instant,
     }
 
-    impl DynamicToneSource {
-        #[allow(clippy::too_many_arguments)]
-        fn new(
-            id: &str,
-            driver: &str,
-            center_freq_hz: u64,
-            sample_rate_hz: u32,
-            tone_bin_frac: Arc<Mutex<f32>>,
-            amp: Arc<Mutex<f32>>,
-            clip_half: Arc<AtomicBool>,
-            inject_nan: Arc<AtomicBool>,
-        ) -> Self {
-            Self {
-                info: cq_protocol::DeviceInfo {
-                    id: id.to_string(),
-                    label: format!("{driver} mock"),
-                    driver: driver.to_string(),
-                    min_freq_hz: 24_000_000,
-                    max_freq_hz: 1_766_000_000,
-                    max_sample_rate_hz: 3_200_000,
-                    role: cq_protocol::DeviceRole::Shared,
-                    can_tx: false,
-                },
-                tone_bin_frac,
-                amp,
-                clip_half,
-                inject_nan,
-                center_freq_hz,
-                sample_rate_hz,
-                phase_cursor: 0,
-                seq: 0,
-            }
-        }
-    }
-
-    impl SdrBackend for DynamicToneSource {
+    impl SdrBackend for TestRadio {
         fn info(&self) -> &cq_protocol::DeviceInfo {
             &self.info
         }
-
-        fn tune(&mut self, center_freq_hz: u64) -> Result<(), HwError> {
-            self.center_freq_hz = center_freq_hz;
+        fn tune(&mut self, hz: u64) -> Result<(), HwError> {
+            self.log.lock().unwrap().push(format!("tune {hz}"));
+            self.center = hz;
             Ok(())
         }
-
-        fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), HwError> {
-            self.sample_rate_hz = sample_rate_hz;
+        fn set_sample_rate(&mut self, rate: u32) -> Result<(), HwError> {
+            self.log.lock().unwrap().push(format!("rate {rate}"));
+            self.rate = rate;
             Ok(())
         }
-
-        fn set_gain(&mut self, _gain_db: Option<f32>) -> Result<(), HwError> {
+        fn set_gain(&mut self, gain: Option<f32>) -> Result<(), HwError> {
+            self.log.lock().unwrap().push(format!("gain {gain:?}"));
             Ok(())
         }
-
-        fn read_block(&mut self, num_samples: usize) -> Result<cq_dsp::IqBlock, HwError> {
-            let frac = *self.tone_bin_frac.lock().unwrap();
-            let amp = *self.amp.lock().unwrap();
-            let clip_half = self.clip_half.load(Ordering::Relaxed);
-            let inject_nan = self.inject_nan.load(Ordering::Relaxed);
-            let mut samples = Vec::with_capacity(num_samples);
-            for i in 0..num_samples {
-                if inject_nan && i == 0 {
+        fn read_block(&mut self, n: usize) -> Result<cq_dsp::IqBlock, HwError> {
+            self.due += Duration::from_secs_f64(n as f64 / f64::from(self.rate));
+            thread::sleep(self.due.saturating_duration_since(Instant::now()));
+            let (offset_hz, amp) = *self.tone.lock().unwrap();
+            let step = std::f64::consts::TAU * offset_hz / f64::from(self.rate);
+            let samples = (0..n)
+                .map(|_| {
+                    self.phase = (self.phase + step) % std::f64::consts::TAU;
                     let mut s = cq_hw::cu8_to_complex(128, 128);
-                    s.re = f32::NAN;
-                    samples.push(s);
-                    self.phase_cursor = self.phase_cursor.wrapping_add(1);
-                    continue;
-                }
-                if clip_half && i % 2 == 0 {
-                    samples.push(cq_hw::cu8_to_complex(255, 128));
-                    self.phase_cursor = self.phase_cursor.wrapping_add(1);
-                    continue;
-                }
-                let phase = std::f32::consts::TAU * frac * (self.phase_cursor as f32);
-                let mut s = cq_hw::cu8_to_complex(128, 128);
-                s.re = amp * phase.cos();
-                s.im = amp * phase.sin();
-                samples.push(s);
-                self.phase_cursor = self.phase_cursor.wrapping_add(1);
-            }
-            let seq = self.seq;
-            self.seq = self.seq.wrapping_add(1);
+                    s.re = amp * self.phase.cos() as f32;
+                    s.im = amp * self.phase.sin() as f32;
+                    s
+                })
+                .collect();
             Ok(cq_dsp::IqBlock::new(
                 samples,
-                self.center_freq_hz,
-                self.sample_rate_hz,
+                self.center,
+                self.rate,
                 0,
-                seq,
+                0,
                 false,
             ))
         }
     }
 
-    fn peak_bin_of(bins: &[f32]) -> (usize, f32) {
-        bins.iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .map(|(i, &v)| (i, v))
-            .expect("non-empty bins")
-    }
+    const RADIO_ID: &str = "rtl_tcp:127.0.0.1:1234";
 
-    #[test]
-    fn try_sample_sfft_and_smtr_tracks_live_iq_clip_ratio_window_and_scon_snr() {
-        let tone_frac = Arc::new(Mutex::new(-0.25_f32)); // -fs/4 -> FFT-shifted bin 256
-        let amp = Arc::new(Mutex::new(0.2_f32));
-        let clip_half = Arc::new(AtomicBool::new(false));
-        let inject_nan = Arc::new(AtomicBool::new(false));
+    type SharedTone = Arc<Mutex<(f64, f32)>>;
 
-        let src = DynamicToneSource::new(
-            "rtl_tcp:127.0.0.1:1234",
-            "rtl_tcp",
-            100_000_000,
-            2_048_000,
-            Arc::clone(&tone_frac),
-            Arc::clone(&amp),
-            Arc::clone(&clip_half),
-            Arc::clone(&inject_nan),
-        );
-        let mut st = ServeState::new_with_source(
+    fn radio_state(offset_hz: f64, amp: f32) -> (ServeState, SharedTone, Arc<Mutex<Vec<String>>>) {
+        let tone = Arc::new(Mutex::new((offset_hz, amp)));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let radio = TestRadio {
+            info: cq_protocol::DeviceInfo {
+                id: RADIO_ID.to_string(),
+                label: "test radio".to_string(),
+                driver: "rtl_tcp".to_string(),
+                min_freq_hz: 24_000_000,
+                max_freq_hz: 1_766_000_000,
+                max_sample_rate_hz: 3_200_000,
+                role: cq_protocol::DeviceRole::Shared,
+                can_tx: false,
+            },
+            tone: Arc::clone(&tone),
+            log: Arc::clone(&log),
+            center: 100_000_000,
+            rate: 256_000,
+            phase: 0.0,
+            due: Instant::now(),
+        };
+        let st = ServeState::new_with_source(
             0,
             "127.0.0.1".to_string(),
             0,
             false,
-            Box::new(src),
+            Box::new(radio),
             100_000_000,
-            2_048_000,
+            256_000,
         );
-
-        // 1. Low-amplitude tone at -fs/4 (bin 256).
-        let (sfft1, smtr1) = st.try_sample_sfft_and_smtr().expect("sample 1");
-        let (peak1, _) = peak_bin_of(&sfft1.bins);
-        assert!(peak1.abs_diff(256) <= 1, "expected ~256, got {peak1}");
-        assert!((smtr1.peak_mag - 0.2).abs() < 0.01);
-        assert_eq!(smtr1.clip_ratio, 0.0);
-        let scon1 = st.try_build_scon_frame().expect("scon 1");
-        assert_eq!(scon1.snr_db, smtr1.vfo_snr_db);
-
-        // 2. Shift input IQ to stronger tone at +fs/8 (bin 640).
-        *tone_frac.lock().unwrap() = 0.125;
-        *amp.lock().unwrap() = 0.6;
-        let (sfft2, smtr2) = st.try_sample_sfft_and_smtr().expect("sample 2");
-        let (peak2, _) = peak_bin_of(&sfft2.bins);
-        assert!(peak2.abs_diff(640) <= 1, "expected ~640, got {peak2}");
-        assert!(smtr2.peak_mag > smtr1.peak_mag + 0.35);
-        assert!(smtr2.rms_dbfs > smtr1.rms_dbfs + 8.0);
-        assert!(smtr2.vfo_snr_db > 15.0);
-        assert_eq!(smtr2.clip_ratio, 0.0);
-        let scon2 = st.try_build_scon_frame().expect("scon 2");
-        assert_eq!(scon2.snr_db, smtr2.vfo_snr_db);
-
-        // 3. Window selection in frontend.configure affects sidelobe leakage on non-bin tone.
-        *tone_frac.lock().unwrap() = 0.125 + 0.5 / 1024.0;
-        st.frontend.fft_window = Some(FftWindow::Blackman);
-        let (sfft_bh, _) = st.try_sample_sfft_and_smtr().expect("sample blackman");
-        st.frontend.fft_window = Some(FftWindow::Rectangular);
-        let (sfft_rect, _) = st.try_sample_sfft_and_smtr().expect("sample rect");
-        assert!(
-            sfft_rect.bins[200] > sfft_bh.bins[200] + 15.0,
-            "expected higher spectral leakage with Rectangular window than BlackmanHarris: rect={}, bh={}",
-            sfft_rect.bins[200],
-            sfft_bh.bins[200]
-        );
-
-        // 4. Clipped samples report accurate clip_ratio.
-        *tone_frac.lock().unwrap() = 0.125;
-        *amp.lock().unwrap() = 0.4;
-        clip_half.store(true, Ordering::Relaxed);
-        let (_, smtr_clip) = st.try_sample_sfft_and_smtr().expect("sample clipped");
-        assert!(
-            (smtr_clip.clip_ratio - 0.5).abs() < 0.01,
-            "expected clip_ratio ~0.5, got {}",
-            smtr_clip.clip_ratio
-        );
-        assert!(smtr_clip.peak_mag >= 0.999);
-
-        // 5. Non-finite sample yields finite peak_mag/clip_ratio and valid encoded SMTR frame.
-        clip_half.store(false, Ordering::Relaxed);
-        inject_nan.store(true, Ordering::Relaxed);
-        let (_, smtr_nan) = st.try_sample_sfft_and_smtr().expect("sample nan");
-        assert!(smtr_nan.peak_mag.is_finite());
-        assert!(smtr_nan.rms_dbfs.is_finite());
-        assert!(smtr_nan.clip_ratio.is_finite());
-        assert!(smtr_nan.vfo_snr_db.is_finite());
-        assert!(smtr_nan.clip_ratio > 0.0);
-        assert!(SmtrFrame::decode(&smtr_nan.encode()).is_ok());
-
-        // 6. set_source updates selected_source, swaps arbiter lease, and clears last_vfo_snr_db.
-        let replacement = SimDevice::multi_carrier_preset(100_000_000, 2_048_000, 42)
-            .with_device_id("mock:swapped");
-        st.set_source(Box::new(replacement));
-        assert_eq!(st.selected_source, "mock:swapped");
-        assert_eq!(st.last_vfo_snr_db, 0.0);
-        assert!(st.arbiter.active_lease("rtl_tcp:127.0.0.1:1234").is_none());
-        assert!(st.arbiter.active_lease("mock:swapped").is_some());
+        (st, tone, log)
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
-    fn ws_source_start_stream_stop_lifecycle_and_device_exposure() {
-        let tone_frac = Arc::new(Mutex::new(-0.25_f32));
-        let amp = Arc::new(Mutex::new(0.25_f32));
-        let clip_half = Arc::new(AtomicBool::new(false));
-        let inject_nan = Arc::new(AtomicBool::new(false));
-        let dev_id = "rtl_tcp:127.0.0.1:1234";
-
-        let src = DynamicToneSource::new(
-            dev_id,
-            "rtl_tcp",
-            100_000_000,
-            2_048_000,
-            Arc::clone(&tone_frac),
-            Arc::clone(&amp),
-            Arc::clone(&clip_half),
-            Arc::clone(&inject_nan),
+    fn source_params_reach_the_device() {
+        let (mut st, _, log) = radio_state(0.0, 0.1);
+        let r = rpc(
+            &mut st,
+            "source.setParams",
+            json!({"key": "gain", "value": 28.0}),
+        )
+        .expect("gain");
+        assert_eq!(r["params"], json!({"agc": false, "gain": 28.0}));
+        assert!(r.get("simulated").is_none());
+        rpc(
+            &mut st,
+            "source.setParams",
+            json!({"params": {"agc": true}}),
+        )
+        .expect("agc on");
+        rpc(
+            &mut st,
+            "source.setParams",
+            json!({"key": "agc", "value": false}),
+        )
+        .expect("agc off");
+        rpc(
+            &mut st,
+            "source.setParams",
+            json!({"key": "sampleRate", "value": 1_024_000}),
+        )
+        .expect("rate");
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "gain Some(28.0)",
+                "gain None",
+                "gain Some(28.0)",
+                "rate 1024000"
+            ]
         );
-        let state = Arc::new(Mutex::new(ServeState::new_with_source(
-            0,
-            "127.0.0.1".to_string(),
-            0,
-            false,
-            Box::new(src),
-            100_000_000,
-            2_048_000,
-        )));
+        assert_eq!(st.view_bandwidth, 1_024_000.0);
+        let schema = rpc(&mut st, "source.getSchema", json!({})).expect("schema");
+        assert_eq!(schema["controls"][0]["value"], json!(28.0));
+        assert_eq!(schema["sampleRate"], json!(1_024_000));
+    }
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind lifecycle listener");
-        let port = listener.local_addr().unwrap().port();
-        let st_clone = Arc::clone(&state);
-        let server_thread = thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            handle_ws_client_with_timeouts(
-                stream,
-                &st_clone,
-                false,
-                Duration::from_secs(2),
-                Duration::from_secs(2),
-            );
-        });
+    #[test]
+    fn rigctl_reports_the_measured_level_and_controls_the_real_recorder() {
+        let dir = TempDir::new();
+        let (mut st, tone, _) = radio_state(1_000.0, 0.1);
+        st.data_dir = Some(dir.0.clone());
+        let strength = |st: &mut ServeState| -> f64 {
+            thread::sleep(Duration::from_millis(100));
+            let (reply, _) = handle_rigctl_line(st, "l STRENGTH");
+            reply.trim().parse().unwrap_or_else(|_| panic!("{reply}"))
+        };
+        assert!((strength(&mut st) + 20.0).abs() < 0.5);
+        tone.lock().unwrap().1 = 0.01;
+        assert!((strength(&mut st) + 40.0).abs() < 0.5);
+        // A strong station outside the VFO bandwidth does not count.
+        *tone.lock().unwrap() = (60_000.0, 0.5);
+        assert!(strength(&mut st) < -70.0);
 
+        let mut line = |cmd: &str| handle_rigctl_line(&mut st, cmd).0;
+        assert_eq!(line("LOS"), "RPRT -1\n");
+        assert_eq!(line("AOS"), "RPRT 0\n");
+        assert_eq!(line("AOS"), "RPRT -1\n");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(line("LOS"), "RPRT 0\n");
+        assert_eq!(files_in(&dir.0), 1);
+        assert_eq!(line("M USB 2400"), "RPRT 0\n");
+        assert_eq!(line("m"), "USB\n2400\n");
+        assert_eq!(line("M DRM 0"), "RPRT -1\n");
+        assert_eq!(line("V nope"), "RPRT -1\n");
+        assert_eq!(line("l AF"), "RPRT -1\n");
+        assert_eq!(line("\\stop"), "RPRT 0\n");
+        assert_eq!(line("l STRENGTH"), "RPRT -1\n");
+        assert!(!st.running);
+    }
+
+    #[test]
+    fn ws_stream_follows_the_live_signal_and_stops_with_the_source() {
+        let (st, tone, _) = radio_state(-64_000.0, 0.25);
+        let state = Arc::new(Mutex::new(st));
+        let (port, server) = serve_clients(&state, 1, false);
         let (mut tx, mut rx) = ws_test_connect(port);
+        let peak_hz = |frame: &SfftFrame| {
+            let (bin, _) = frame
+                .bins
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .expect("bins");
+            (bin as f64 - 512.0) * 250.0
+        };
 
-        // engine.getState exposes active rtl_tcp device URI cleanly.
-        ws_test_send_masked(&mut tx, 0x1, br#"{"id":1,"method":"engine.getState"}"#);
-        let (op, body) = ws_test_read_frame(&mut rx);
-        assert_eq!(op, 0x1);
-        let st_json: Value = serde_json::from_slice(&body).expect("state json");
-        assert_eq!(st_json["result"]["selectedSource"], dev_id);
-        assert_eq!(st_json["result"]["sources"], json!([dev_id]));
-        assert_eq!(st_json["result"]["hardwareSchema"]["source"], dev_id);
-        assert_eq!(
-            st_json["result"]["hardwareSchema"]["selectedDevice"],
-            dev_id
-        );
-        assert_eq!(
-            st_json["result"]["hardwareSchema"]["devices"],
-            json!([dev_id])
-        );
+        ws_test_send_masked(&mut tx, 0x1, br#"{"id":1,"method":"source.start"}"#);
+        assert_eq!(read_json(&mut rx)["result"]["running"], true);
+        // The burst carries real measurements only: no silent audio, no made-up image.
+        let sfft = SfftFrame::decode(&ws_test_read_frame(&mut rx).1).expect("SFFT");
+        let smtr = SmtrFrame::decode(&ws_test_read_frame(&mut rx).1).expect("SMTR");
+        let scon = SconFrame::decode(&ws_test_read_frame(&mut rx).1).expect("SCON");
+        assert_eq!(peak_hz(&sfft), -64_000.0);
+        assert!((smtr.peak_mag - 0.25).abs() < 0.01);
+        assert_eq!(scon.points.len(), 64);
 
-        // source.start emits RPC ok + 5 binary frames reflecting live IQ.
-        ws_test_send_masked(&mut tx, 0x1, br#"{"id":2,"method":"source.start"}"#);
-        let (op, body) = ws_test_read_frame(&mut rx);
-        assert_eq!(op, 0x1);
-        let start_json: Value = serde_json::from_slice(&body).expect("start json");
-        assert_eq!(start_json["result"]["running"], true);
-
-        let (op1, f1) = ws_test_read_frame(&mut rx);
-        let (op2, f2) = ws_test_read_frame(&mut rx);
-        let (op3, f3) = ws_test_read_frame(&mut rx);
-        let (op4, f4) = ws_test_read_frame(&mut rx);
-        let (op5, f5) = ws_test_read_frame(&mut rx);
-        assert_eq!([op1, op2, op3, op4, op5], [0x2; 5]);
-        assert_eq!(
-            [f1.len(), f2.len(), f3.len(), f4.len(), f5.len()],
-            [4128, 20, 144, 144, 40]
-        );
-
-        let sfft1 = SfftFrame::decode(&f1).expect("sfft1");
-        let smtr1 = SmtrFrame::decode(&f2).expect("smtr1");
-        let scon1 = SconFrame::decode(&f4).expect("scon1");
-        let (peak1, _) = peak_bin_of(&sfft1.bins);
-        assert!(
-            peak1.abs_diff(256) <= 1,
-            "expected peak near 256, got {peak1}"
-        );
-        assert_eq!(scon1.snr_db, smtr1.vfo_snr_db);
-
-        // Mutate live IQ input and pull SYNC snapshot: spectrum and power must update.
-        *tone_frac.lock().unwrap() = 0.25; // +fs/4 -> bin 768
-        *amp.lock().unwrap() = 0.7;
+        *tone.lock().unwrap() = (32_000.0, 0.7);
+        thread::sleep(Duration::from_millis(100));
         ws_test_send_masked(&mut tx, 0x2, b"SYNC");
-        let (sop1, sf1) = ws_test_read_frame(&mut rx);
-        let (sop2, sf2) = ws_test_read_frame(&mut rx);
-        assert_eq!([sop1, sop2], [0x2, 0x2]);
-        let sfft2 = SfftFrame::decode(&sf1).expect("sfft2");
-        let smtr2 = SmtrFrame::decode(&sf2).expect("smtr2");
-        let (peak2, _) = peak_bin_of(&sfft2.bins);
-        assert!(
-            peak2.abs_diff(768) <= 1,
-            "expected peak near 768, got {peak2}"
-        );
-        assert!(smtr2.peak_mag > smtr1.peak_mag + 0.3);
-        assert!(smtr2.rms_dbfs > smtr1.rms_dbfs + 6.0);
+        let sfft = SfftFrame::decode(&ws_test_read_frame(&mut rx).1).expect("SFFT");
+        let smtr = SmtrFrame::decode(&ws_test_read_frame(&mut rx).1).expect("SMTR");
+        assert_eq!(peak_hz(&sfft), 32_000.0);
+        assert!((smtr.peak_mag - 0.7).abs() < 0.01);
+        assert!((smtr.rms_dbfs + 3.1).abs() < 0.2);
 
-        // source.stop halts further emission while keeping RPC immediately responsive.
-        ws_test_send_masked(&mut tx, 0x1, br#"{"id":3,"method":"source.stop"}"#);
-        let (stop_op, stop_body) = ws_test_read_frame(&mut rx);
-        assert_eq!(stop_op, 0x1);
-        let stop_json: Value = serde_json::from_slice(&stop_body).expect("stop json");
-        assert_eq!(stop_json["ok"], true);
-        assert_eq!(stop_json["result"]["running"], false);
-
-        ws_test_send_masked(&mut tx, 0x1, br#"{"id":4,"method":"bridge.ping"}"#);
-        let (ping_op, ping_body) = ws_test_read_frame(&mut rx);
-        assert_eq!(
-            ping_op, 0x1,
-            "RPC after source.stop must not be preceded by stray binary frames"
-        );
-        let ping_json: Value = serde_json::from_slice(&ping_body).expect("ping json");
-        assert_eq!(ping_json["result"]["pong"], true);
-
-        ws_test_send_masked(&mut tx, 0x1, br#"{"id":5,"method":"engine.getState"}"#);
-        let (gs_op, gs_body) = ws_test_read_frame(&mut rx);
-        assert_eq!(gs_op, 0x1);
-        let gs_json: Value = serde_json::from_slice(&gs_body).expect("getState after stop");
-        assert_eq!(gs_json["result"]["running"], false);
-        assert_eq!(gs_json["result"]["hardwareSchema"]["running"], false);
-
-        // Clean restart via source.start resumes fresh frames with advancing seq.
-        let seq_before = SimgFrame::decode(&f5).expect("simg1").seq;
-        ws_test_send_masked(&mut tx, 0x1, br#"{"id":6,"method":"source.start"}"#);
-        let (restart_op, restart_body) = ws_test_read_frame(&mut rx);
-        assert_eq!(restart_op, 0x1);
-        let restart_json: Value = serde_json::from_slice(&restart_body).expect("restart json");
-        assert_eq!(restart_json["result"]["running"], true);
-        for _ in 0..4 {
-            assert_eq!(ws_test_read_frame(&mut rx).0, 0x2);
-        }
-        let (r5_op, r5) = ws_test_read_frame(&mut rx);
-        assert_eq!(r5_op, 0x2);
-        assert!(SimgFrame::decode(&r5).expect("simg2").seq > seq_before);
+        ws_test_send_masked(&mut tx, 0x1, br#"{"id":2,"method":"source.stop"}"#);
+        assert_eq!(read_json(&mut rx)["result"]["running"], false);
+        ws_test_send_masked(&mut tx, 0x2, b"SYNC");
+        assert_eq!(read_json(&mut rx)["event"], "source.stopped");
 
         ws_test_send_masked(&mut tx, 0x8, &[]);
-        server_thread.join().expect("lifecycle server joined");
-        let st = state.lock().unwrap();
-        assert_eq!(st.clients, 0);
-        assert!(st.last_source_error.is_none());
-        assert!(st.arbiter.active_lease(dev_id).is_some());
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn audio_goes_only_to_clients_that_enabled_it() {
+        // A carrier 1 kHz above the VFO is a 1 kHz tone in USB.
+        let (mut st, _, _) = radio_state(1_000.0, 0.1);
+        rpc(&mut st, "radio.setMode", json!({"mode": "USB"})).expect("usb");
+        let state = Arc::new(Mutex::new(st));
+        let (port, server) = serve_clients(&state, 2, false);
+        let (mut a_tx, mut a_rx) = ws_test_connect(port);
+        let (mut b_tx, mut b_rx) = ws_test_connect(port);
+        let enable = br#"{"id":1,"method":"audio.configure","params":{"enabled":true}}"#;
+        ws_test_send_masked(&mut a_tx, 0x1, enable);
+        assert_eq!(read_json(&mut a_rx)["ok"], true);
+
+        let mut seq = None;
+        let mut crossings = 0;
+        let mut last = 0_i16;
+        let mut peak = 0;
+        for i in 0..60 {
+            let frame = SaudFrame::decode(&read_tagged(&mut a_rx, b"SAUD")).expect("SAUD");
+            assert_eq!(
+                (frame.sample_rate_hz, frame.channels, frame.frames),
+                (48_000, 1, 960)
+            );
+            if let Some(prev) = seq.replace(frame.seq) {
+                assert_eq!(frame.seq, prev + 1);
+            }
+            if i >= 10 {
+                for x in frame.pcm {
+                    crossings += u32::from(last < 0 && x >= 0);
+                    last = x;
+                    peak = peak.max(x.unsigned_abs());
+                }
+            }
+        }
+        // 50 chunks are one second.
+        assert!((990..=1_010).contains(&crossings), "{crossings} Hz");
+        assert!(peak > 8_000, "{peak}");
+
+        // The other client got nothing but its own reply.
+        ws_test_send_masked(&mut b_tx, 0x1, br#"{"id":9,"method":"engine.getState"}"#);
+        let snap = read_json(&mut b_rx);
+        assert_eq!(snap["result"]["audioStreaming"], true);
+        assert_eq!(snap["result"]["live"]["audioClients"], 1);
+
+        // Disabling stops the stream (one frame may already be on its way).
+        let disable = br#"{"id":2,"method":"audio.configure","params":{"enabled":false}}"#;
+        ws_test_send_masked(&mut a_tx, 0x1, disable);
+        let reply = read_tagged(&mut a_rx, b"{");
+        assert!(String::from_utf8_lossy(&reply).contains("\"ok\":true"));
+        thread::sleep(Duration::from_millis(150));
+        ws_test_send_masked(&mut a_tx, 0x9, b"x");
+        let extra = (0..3)
+            .take_while(|_| ws_test_read_frame(&mut a_rx).0 == 0x2)
+            .count();
+        assert!(extra <= 1, "{extra} audio frames after disabling");
+
+        ws_test_send_masked(&mut a_tx, 0x8, &[]);
+        ws_test_send_masked(&mut b_tx, 0x8, &[]);
+        server.join().expect("server");
+        assert!(!state.lock().unwrap().audio_streaming);
     }
 }
