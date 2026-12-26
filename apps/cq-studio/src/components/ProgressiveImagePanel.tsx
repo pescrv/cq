@@ -15,6 +15,7 @@ import {
 export interface ProgressiveImagePanelProps {
   tile: SIMG | null;
   connected: boolean;
+  onHistoryChange?: (stats: { count: number; bytes: number }) => void;
 }
 
 function formatCaptureTime(timestampMs: number): string {
@@ -37,7 +38,11 @@ function inferDecoderLabel(channels: number): string {
  * and 4-channel RGBA frames without generating any placeholder pixels, plus
  * a bounded in-memory capture history strip for previewing and exporting passes.
  */
-export default function ProgressiveImagePanel({ tile, connected }: ProgressiveImagePanelProps) {
+export default function ProgressiveImagePanel({
+  tile,
+  connected,
+  onHistoryChange,
+}: ProgressiveImagePanelProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bufferRef = useRef<SimgRowBuffer>(
     new SimgRowBuffer({ allowOverwrite: true, resetOnFormatChange: true }),
@@ -48,6 +53,10 @@ export default function ProgressiveImagePanel({ tile, connected }: ProgressiveIm
 
   const selectedCapture = selectedId ? history.find((item) => item.id === selectedId) ?? null : null;
   const historyBytes = totalSimgHistoryBytes(history);
+
+  useEffect(() => {
+    onHistoryChange?.({ count: history.length, bytes: historyBytes });
+  }, [history.length, historyBytes, onHistoryChange]);
 
   const captureCurrentToHistory = useCallback((snapshot: SimgBufferStats, idPrefix: string) => {
     const canvas = canvasRef.current;

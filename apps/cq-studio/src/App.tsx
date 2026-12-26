@@ -14,6 +14,7 @@ import type {
 } from "./bridge/types";
 import BookmarksPanel from "./components/BookmarksPanel";
 import DecoderPanel from "./components/DecoderPanel";
+import DiagnosticsBar from "./components/DiagnosticsBar";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
 import SMeter from "./components/SMeter";
 import SpectrumWaterfall from "./components/SpectrumWaterfall";
@@ -29,6 +30,10 @@ import {
 } from "./lib/connectionHealth";
 import { formatByteRate } from "./lib/exportFormat";
 import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
+import {
+  buildDiagnosticsSnapshot,
+  type SimgHistoryDiagnostics,
+} from "./lib/sessionDiagnostics";
 import {
   getWsEndpointPresets,
   matchWsEndpointPreset,
@@ -109,6 +114,10 @@ export default function App() {
   const [lastSmtr, setLastSmtr] = useState<SMTR | null>(null);
   const [lastSimg, setLastSimg] = useState<SIMG | null>(null);
   const [decoderEvents, setDecoderEvents] = useState<DecoderEventRow[]>([]);
+  const [simgHistoryStats, setSimgHistoryStats] = useState<SimgHistoryDiagnostics>({
+    count: 0,
+    bytes: 0,
+  });
   const [frameCount, setFrameCount] = useState(0);
   const [thinStream, setThinStream] = useState(false);
   const [stepHz, setStepHz] = useState(25_000);
@@ -388,6 +397,70 @@ export default function App() {
   const activeVfo = engineState?.vfos.find((v) => v.name === engineState.selectedVfo);
   const centerFreq = engineState?.centerFreq;
   const activeMode = (engineState?.radio.mode?.toUpperCase() ?? "NFM") as DemodMode;
+  const totalDecoderCount = engineState?.decoders?.length ?? 0;
+  const activeDecoderCount = useMemo(
+    () => (engineState?.decoders ?? []).filter((d) => d.enabled).length,
+    [engineState?.decoders],
+  );
+  const handleSimgHistoryChange = useCallback((stats: SimgHistoryDiagnostics) => {
+    setSimgHistoryStats((prev) =>
+      prev.count === stats.count && prev.bytes === stats.bytes ? prev : stats,
+    );
+  }, []);
+  const diagnosticsSnapshot = useMemo(
+    () =>
+      buildDiagnosticsSnapshot({
+        endpointUrl: wsUrl,
+        connectionState: connState,
+        connectionDetail: connDetail,
+        pingRttMs,
+        bytesPerSec,
+        uptimeMs,
+        thinStream,
+        frameCount,
+        audio: {
+          enabled: audio.enabled,
+          muted: audio.muted,
+          sampleRateHz: audio.sampleRateHz,
+          queuedMs: audio.queuedMs,
+          underruns: audio.underruns,
+        },
+        centerFreqHz: centerFreq ?? null,
+        mode: engineState?.radio.mode ?? null,
+        selectedSource: engineState?.selectedSource ?? null,
+        running: engineState ? engineState.running : null,
+        activeDecoderCount,
+        totalDecoderCount,
+        decoderEventCount: decoderEvents.length,
+        simgHistory: simgHistoryStats,
+        userAgent: typeof navigator !== "undefined" ? navigator.userAgent : null,
+        viewport:
+          typeof window !== "undefined"
+            ? { width: window.innerWidth, height: window.innerHeight }
+            : null,
+      }),
+    [
+      activeDecoderCount,
+      audio.enabled,
+      audio.muted,
+      audio.queuedMs,
+      audio.sampleRateHz,
+      audio.underruns,
+      bytesPerSec,
+      centerFreq,
+      connDetail,
+      connState,
+      decoderEvents.length,
+      engineState,
+      frameCount,
+      pingRttMs,
+      simgHistoryStats,
+      thinStream,
+      totalDecoderCount,
+      uptimeMs,
+      wsUrl,
+    ],
+  );
 
   useEffect(() => {
     const onKeyDown = (ev: globalThis.KeyboardEvent) => {
@@ -652,9 +725,15 @@ export default function App() {
             onClearEvents={() => setDecoderEvents([])}
           />
 
-          <ProgressiveImagePanel tile={lastSimg} connected={isConnected} />
+          <ProgressiveImagePanel
+            tile={lastSimg}
+            connected={isConnected}
+            onHistoryChange={handleSimgHistoryChange}
+          />
         </div>
       </main>
+
+      <DiagnosticsBar snapshot={diagnosticsSnapshot} />
 
       <footer className="shortcut-bar mono muted" aria-label="Keyboard shortcuts">
         <span>
