@@ -438,6 +438,9 @@ pub struct FftSetRangeParams {
 pub struct DecoderSetEnabledParams {
     pub instance: String,
     pub enabled: bool,
+    /// Frequency to decode; the selected VFO when absent.
+    #[serde(default, alias = "freq", skip_serializing_if = "Option::is_none")]
+    pub freq_hz: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -448,6 +451,9 @@ pub struct DecoderActivateParams {
     pub instance: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// Frequency to decode; the selected VFO when absent.
+    #[serde(default, alias = "freq", skip_serializing_if = "Option::is_none")]
+    pub freq_hz: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -526,6 +532,18 @@ pub struct DecoderStatus {
     pub instance: String,
     pub module: String,
     pub enabled: bool,
+    /// Channels being decoded, or decoded last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frequencies: Vec<u64>,
+    /// Messages since the decoder was last enabled.
+    #[serde(default)]
+    pub message_count: u64,
+    /// IQ blocks lost since the decoder was last enabled because it was too slow.
+    #[serde(default)]
+    pub dropped_blocks: u64,
+    /// Why the decoder could not be enabled or stopped on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -993,6 +1011,7 @@ mod tests {
                 BridgeRpcCall::DecodersSetEnabled(DecoderSetEnabledParams {
                     instance: "aprs0".to_string(),
                     enabled: true,
+                    freq_hz: Some(144_800_000),
                 }),
             ),
             (
@@ -1001,6 +1020,7 @@ mod tests {
                     module: "aprs".to_string(),
                     instance: Some("aprs0".to_string()),
                     enabled: Some(true),
+                    freq_hz: None,
                 }),
             ),
             ("aprs.igate.getStatus", BridgeRpcCall::AprsIgateGetStatus),

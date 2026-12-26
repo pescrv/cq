@@ -6,6 +6,7 @@ mod frontend;
 mod input;
 mod mcp;
 mod serve;
+mod serve_decoders;
 mod ws;
 
 use std::io::Write;

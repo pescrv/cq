@@ -18,6 +18,10 @@ pub const IDLE_CODEWORD: u32 = 0x7A89_C197;
 pub const BCH_GEN_POLY: u32 = 0x769;
 const BATCH_CODEWORDS: usize = 16;
 const MAX_SYNC_DIST: u32 = 4;
+/// Codewords of a batch that must be valid with at most one corrected bit before any of it is
+/// believed. Noise passes the sync test every few seconds and about a quarter of random words
+/// survive 2-bit correction, but hardly ever with fewer (1.6 %).
+const MIN_CLEAN_CODEWORDS: usize = BATCH_CODEWORDS / 2;
 
 const NUMERIC_CHARSET: [char; 16] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '*', 'U', ' ', '-', ']', '[',
@@ -202,6 +206,16 @@ impl PolarityDecoder {
     }
 
     fn decode_batch(&mut self, out: &mut Vec<PocsagMessage>) {
+        let clean = self
+            .batch
+            .iter()
+            .filter(|&&raw| correct_codeword(raw).is_some_and(|cw| (raw ^ cw).count_ones() <= 1))
+            .count();
+        if clean < MIN_CLEAN_CODEWORDS {
+            self.flush_message(out);
+            self.has_addr = false;
+            return;
+        }
         let mut corrupt_streak = 0u8;
         for slot in 0..BATCH_CODEWORDS {
             let raw_cw = self.batch[slot];
@@ -446,5 +460,33 @@ impl StreamingDecoder for PocsagDecoder {
         }
         self.message_count = 0;
         self.elapsed_sec = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod noise_tests {
+    use super::*;
+    use crate::DecoderRegistry;
+
+    #[test]
+    fn five_minutes_of_random_slicer_input_give_no_pages() {
+        let spec = DecoderRegistry.get("pocsag").expect("pocsag").clone();
+        let mut decoder = PocsagDecoder::new(spec);
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut messages = 0;
+        for _ in 0..300 {
+            // One second at 24 kHz, white noise straight into the slicer.
+            let noise: Vec<f32> = (0..24_000)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    (state >> 40) as f32 / (1u32 << 23) as f32 - 1.0
+                })
+                .collect();
+            messages += decoder.process_discriminator(&noise, 24_000).len();
+        }
+        messages += decoder.flush().len();
+        assert_eq!(messages, 0);
     }
 }

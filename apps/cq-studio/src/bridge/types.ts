@@ -123,6 +123,10 @@ export interface DecoderStatus {
   instance: string;
   module: string;
   enabled: boolean;
+  frequencies?: number[];
+  messageCount?: number;
+  droppedBlocks?: number;
+  lastError?: string;
 }
 
 export interface ReplayState {
