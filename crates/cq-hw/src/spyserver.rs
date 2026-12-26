@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use cq_dsp::IqBlock;
@@ -13,7 +13,7 @@ use cq_protocol::{DeviceInfo, DeviceRole};
 use num_complex::Complex32;
 
 use crate::sigmf::{ci16_le_to_complex, cu8_to_complex};
-use crate::{HwError, SdrBackend};
+use crate::{connect_tcp_with_timeout, HwError, SdrBackend, DROP_SHUTDOWN_TIMEOUT};
 
 /// Standard `SpyServer` protocol version (`2.0.1700`).
 pub const SPYSERVER_PROTOCOL_VERSION: u32 = (2u32 << 24) | 0x06A4;
@@ -375,20 +375,7 @@ impl SpyServerSource {
         timeout: Duration,
         client_name: &str,
     ) -> Result<Self, HwError> {
-        let mut addrs = addr.to_socket_addrs().map_err(|err| {
-            HwError::Unavailable(format!("failed to resolve SpyServer address: {err}"))
-        })?;
-        let sock_addr = addrs.next().ok_or_else(|| {
-            HwError::Unavailable("SpyServer address resolved to no sockets".to_string())
-        })?;
-        let stream = TcpStream::connect_timeout(&sock_addr, timeout).map_err(|err| {
-            HwError::Unavailable(format!(
-                "failed to connect to SpyServer at {sock_addr}: {err}"
-            ))
-        })?;
-        let _ = stream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(timeout));
-        let _ = stream.set_nodelay(true);
+        let stream = connect_tcp_with_timeout("SpyServer", addr, timeout)?;
         Self::from_stream(stream, client_name)
     }
 
@@ -577,6 +564,18 @@ impl SdrBackend for SpyServerSource {
                 "SpyServer frequency {center_freq_hz} Hz exceeds u32 protocol range"
             ))
         })?;
+        if freq_u32 == 0 {
+            return Err(HwError::Protocol(
+                "SpyServer frequency must be greater than 0 Hz".to_string(),
+            ));
+        }
+        let min_f = self.server_info.minimum_frequency;
+        let max_f = self.server_info.maximum_frequency;
+        if max_f > 0 && min_f <= max_f && (freq_u32 < min_f || freq_u32 > max_f) {
+            return Err(HwError::Protocol(format!(
+                "SpyServer frequency {freq_u32} Hz outside server range {min_f}..={max_f} Hz"
+            )));
+        }
         self.set_setting(SETTING_IQ_FREQUENCY, freq_u32)?;
         self.center_freq_hz = center_freq_hz;
         Ok(())
@@ -664,7 +663,7 @@ impl SdrBackend for SpyServerSource {
             / u128::from(self.sample_rate_hz.max(1))) as u64;
         self.sample_cursor = self.sample_cursor.saturating_add(samples.len() as u64);
         let seq = self.sequence;
-        self.sequence += 1;
+        self.sequence = self.sequence.saturating_add(1);
 
         Ok(IqBlock::new(
             samples,
@@ -674,6 +673,18 @@ impl SdrBackend for SpyServerSource {
             seq,
             discontinuity,
         ))
+    }
+}
+
+impl Drop for SpyServerSource {
+    fn drop(&mut self) {
+        let _ = self.stream.set_write_timeout(Some(DROP_SHUTDOWN_TIMEOUT));
+        if self.streaming_enabled {
+            let pkt = encode_set_setting(SETTING_STREAMING_ENABLED, 0);
+            let _ = self.stream.write_all(&pkt);
+            self.streaming_enabled = false;
+        }
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 
@@ -1208,5 +1219,58 @@ mod tests {
         assert_eq!(empty.samples.len(), 0);
         assert!(matches!(client.read_block(1), Err(HwError::Protocol(_))));
         spin_srv.join().expect("join");
+    }
+
+    #[test]
+    fn enforces_timeout_freq_bounds_and_disables_streaming_on_drop() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let _ = read_cmd(&mut sock);
+            let dev = SpyServerDeviceInfo {
+                device_type: SpyServerDeviceType::AirspyOne,
+                device_serial: 99,
+                maximum_sample_rate: 10_000_000,
+                maximum_bandwidth: 8_000_000,
+                decimation_stage_count: 5,
+                gain_stage_count: 1,
+                maximum_gain_index: 21,
+                minimum_frequency: 24_000_000,
+                maximum_frequency: 1_800_000_000,
+                resolution: 12,
+                minimum_iq_decimation: 0,
+                forced_iq_format: STREAM_FORMAT_INT16,
+            };
+            write_frame(&mut sock, MSG_TYPE_DEVICE_INFO, 0, 0, &dev.encode());
+            let mut settings = Vec::new();
+            for _ in 0..4 {
+                let (cmd_type, cmd_body) = read_cmd(&mut sock);
+                assert_eq!(cmd_type, CMD_SET_SETTING);
+                settings.push((read_u32_le(&cmd_body, 0), read_u32_le(&cmd_body, 4)));
+            }
+            settings
+        });
+
+        assert!(matches!(
+            SpyServerSource::connect_timeout(addr, Duration::ZERO, "cq-hw"),
+            Err(HwError::Unavailable(_))
+        ));
+
+        let mut client =
+            SpyServerSource::connect_timeout(addr, Duration::from_millis(500), "cq-hw")
+                .expect("connect");
+        assert!(matches!(client.tune(0), Err(HwError::Protocol(_))));
+        assert!(matches!(client.tune(1_000_000), Err(HwError::Protocol(_))));
+        assert!(matches!(
+            client.tune(2_000_000_000),
+            Err(HwError::Protocol(_))
+        ));
+        client.set_streaming_enabled(true).expect("enable stream");
+        drop(client);
+
+        let settings = srv.join().expect("join");
+        assert_eq!(settings[2], (SETTING_STREAMING_ENABLED, 1));
+        assert_eq!(settings[3], (SETTING_STREAMING_ENABLED, 0));
     }
 }

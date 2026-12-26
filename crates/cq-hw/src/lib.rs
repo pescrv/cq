@@ -25,6 +25,9 @@ pub mod airspyhf_c;
 #[cfg(feature = "hw-soapy-dlopen")]
 pub mod soapy_dlopen;
 
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
 use cq_dsp::IqBlock;
 use cq_protocol::{DeviceInfo, ItuRegion};
 use thiserror::Error;
@@ -89,6 +92,105 @@ pub enum HwError {
     EndOfStream,
     #[error("hardware device error: {0}")]
     DeviceError(String),
+}
+
+/// Short write timeout used during best-effort socket teardown in `Drop`.
+pub(crate) const DROP_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// Connect to a TCP SDR endpoint with a non-zero connect/read/write timeout,
+/// trying each resolved address until one succeeds.
+pub(crate) fn connect_tcp_with_timeout(
+    driver: &str,
+    addr: impl ToSocketAddrs,
+    timeout: Duration,
+) -> Result<TcpStream, HwError> {
+    if timeout.is_zero() {
+        return Err(HwError::Unavailable(format!(
+            "{driver} timeout must be greater than zero"
+        )));
+    }
+    let addrs: Vec<_> = addr
+        .to_socket_addrs()
+        .map_err(|err| HwError::Unavailable(format!("failed to resolve {driver} address: {err}")))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(HwError::Unavailable(format!(
+            "{driver} address resolved to no sockets"
+        )));
+    }
+    let mut last_err = None;
+    let mut connected = None;
+    for sock_addr in addrs {
+        match TcpStream::connect_timeout(&sock_addr, timeout) {
+            Ok(stream) => {
+                connected = Some(stream);
+                break;
+            }
+            Err(err) => {
+                last_err = Some((sock_addr, err));
+            }
+        }
+    }
+    let Some(stream) = connected else {
+        let (sock_addr, err) = last_err.expect("addrs is non-empty");
+        return Err(HwError::Unavailable(format!(
+            "failed to connect to {driver} at {sock_addr}: {err}"
+        )));
+    };
+    stream.set_read_timeout(Some(timeout)).map_err(|err| {
+        HwError::Unavailable(format!("failed to set {driver} read timeout: {err}"))
+    })?;
+    stream.set_write_timeout(Some(timeout)).map_err(|err| {
+        HwError::Unavailable(format!("failed to set {driver} write timeout: {err}"))
+    })?;
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
+/// Validate sample rate against RTL2832U / `librtlsdr` supported windows
+/// (`225_001..=300_000` Hz and `900_001..=3_200_000` Hz).
+pub(crate) fn validate_rtlsdr_sample_rate(sample_rate_hz: u32) -> Result<(), HwError> {
+    if (225_001..=300_000).contains(&sample_rate_hz)
+        || (900_001..=3_200_000).contains(&sample_rate_hz)
+    {
+        Ok(())
+    } else {
+        Err(HwError::InvalidSampleRate(sample_rate_hz))
+    }
+}
+
+/// Typical `(min_freq_hz, max_freq_hz)` bounds for standard RTL-SDR tuner IC codes.
+pub(crate) const fn rtlsdr_tuner_freq_bounds(tuner_code: u32) -> (u64, u64) {
+    match tuner_code {
+        1 => (52_000_000, 2_200_000_000), // E4000
+        2 => (22_000_000, 948_600_000),   // FC0012
+        3 => (22_000_000, 1_100_000_000), // FC0013
+        4 => (146_000_000, 924_000_000),  // FC2580
+        6 => (500_000, 1_766_000_000),    // R828D (Blog V4 HF upconverter capable)
+        _ => (24_000_000, 1_766_000_000), // R820T / unknown
+    }
+}
+
+/// Maximum DDC frequency supported in RTL2832U direct sampling mode (28.8 MHz crystal).
+pub(crate) const RTLSDR_DIRECT_SAMPLING_MAX_HZ: u64 = 28_800_000;
+
+/// Snap/clamp a requested gain in dB to the nearest supported tuner gain in tenths of a dB.
+///
+/// Returns `None` if `gain_db` is non-finite, overflows `i32` tenth-dB range, or `gains_tenth_db` is empty.
+#[cfg_attr(not(any(feature = "hw-rtlsdr-c", test)), allow(dead_code))]
+pub(crate) fn nearest_supported_gain_tenth_db(gain_db: f32, gains_tenth_db: &[i32]) -> Option<i32> {
+    if !gain_db.is_finite() || gains_tenth_db.is_empty() {
+        return None;
+    }
+    let scaled = (f64::from(gain_db) * 10.0).round();
+    if !scaled.is_finite() {
+        return None;
+    }
+    let target = scaled.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    gains_tenth_db
+        .iter()
+        .copied()
+        .min_by_key(|&candidate| candidate.abs_diff(target))
 }
 
 /// Unified trait isolating hardware drivers (including GPL `rtl-sdr-blog` behind `hw-rtlsdr-c`
@@ -403,5 +505,92 @@ mod tests {
                 timeout_ms: u64::MAX,
             })
         );
+    }
+
+    #[test]
+    fn rtlsdr_shared_rate_freq_and_gain_helpers_enforce_bounds() {
+        for bad in [0, 100_000, 225_000, 300_001, 500_000, 900_000, 3_200_001] {
+            assert_eq!(
+                validate_rtlsdr_sample_rate(bad),
+                Err(HwError::InvalidSampleRate(bad)),
+                "expected invalid sample rate {bad}"
+            );
+        }
+        for good in [
+            225_001, 250_000, 300_000, 900_001, 1_024_000, 2_048_000, 3_200_000,
+        ] {
+            assert!(
+                validate_rtlsdr_sample_rate(good).is_ok(),
+                "expected valid sample rate {good}"
+            );
+        }
+
+        assert_eq!(rtlsdr_tuner_freq_bounds(1), (52_000_000, 2_200_000_000));
+        assert_eq!(rtlsdr_tuner_freq_bounds(2), (22_000_000, 948_600_000));
+        assert_eq!(rtlsdr_tuner_freq_bounds(3), (22_000_000, 1_100_000_000));
+        assert_eq!(rtlsdr_tuner_freq_bounds(4), (146_000_000, 924_000_000));
+        assert_eq!(rtlsdr_tuner_freq_bounds(5), (24_000_000, 1_766_000_000));
+        assert_eq!(rtlsdr_tuner_freq_bounds(6), (500_000, 1_766_000_000));
+
+        // Representative R820T / R828D tenth-dB gain table.
+        let r820t_gains = [
+            0, 9, 14, 27, 37, 77, 87, 125, 144, 157, 166, 197, 207, 229, 254, 280, 297, 328, 338,
+            364, 372, 386, 402, 421, 434, 439, 445, 480, 496,
+        ];
+        assert_eq!(
+            nearest_supported_gain_tenth_db(42.1, &r820t_gains),
+            Some(421)
+        );
+        assert_eq!(
+            nearest_supported_gain_tenth_db(42.5, &r820t_gains),
+            Some(421)
+        );
+        assert_eq!(
+            nearest_supported_gain_tenth_db(-20.0, &r820t_gains),
+            Some(0)
+        );
+        assert_eq!(
+            nearest_supported_gain_tenth_db(99.0, &r820t_gains),
+            Some(496)
+        );
+        assert_eq!(
+            nearest_supported_gain_tenth_db(f32::MAX, &r820t_gains),
+            Some(496)
+        );
+        assert_eq!(
+            nearest_supported_gain_tenth_db(f32::MIN, &r820t_gains),
+            Some(0)
+        );
+        assert_eq!(
+            nearest_supported_gain_tenth_db(f32::NAN, &r820t_gains),
+            None
+        );
+        assert_eq!(
+            nearest_supported_gain_tenth_db(f32::INFINITY, &r820t_gains),
+            None
+        );
+        assert_eq!(nearest_supported_gain_tenth_db(10.0, &[]), None);
+
+        // Negative E4000 gains and unsorted table input.
+        let e4000_sample = [490, -10, 15, 115];
+        assert_eq!(
+            nearest_supported_gain_tenth_db(-5.0, &e4000_sample),
+            Some(-10)
+        );
+        assert_eq!(
+            nearest_supported_gain_tenth_db(0.0, &e4000_sample),
+            Some(-10)
+        );
+        assert_eq!(
+            nearest_supported_gain_tenth_db(1.0, &e4000_sample),
+            Some(15)
+        );
+    }
+
+    #[test]
+    fn connect_tcp_with_timeout_rejects_zero_timeout() {
+        let err = connect_tcp_with_timeout("test", "127.0.0.1:1", Duration::ZERO)
+            .expect_err("zero timeout must fail");
+        assert!(matches!(err, HwError::Unavailable(_)));
     }
 }
