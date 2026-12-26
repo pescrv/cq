@@ -469,3 +469,65 @@ fn recordings_gain_and_reconnection_work_over_the_wire() {
     assert_eq!(stopped["running"], false);
     assert!(c.rpc("recorder.start", Value::Null).is_err());
 }
+
+/// Sends a signal the way systemd (`TERM`) or a terminal's Ctrl-C (`INT`) does.
+fn signal(child: &Child, name: &str) {
+    let sent = Command::new("kill")
+        .args([&format!("-{name}"), &child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(sent.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_and_ctrl_c_finalize_recordings_and_remove_the_session_file() {
+    for name in ["TERM", "INT"] {
+        let radio = MockRtlTcp::start();
+        let mut server = Server::start(&radio);
+        let mut c = Client::connect(&server);
+        c.rpc("source.start", Value::Null).expect("start");
+        c.rpc("recorder.start", Value::Null).expect("recorder");
+        c.rpc("sigmf.start", Value::Null).expect("sigmf");
+        let started = Instant::now();
+        thread::sleep(Duration::from_millis(1_500));
+        let state = c.rpc("engine.getState", Value::Null).expect("state");
+        let path = |key: &str| {
+            PathBuf::from(state["live"][key]["dataPath"].as_str().unwrap_or_else(|| {
+                panic!("no {key} in {state}");
+            }))
+        };
+        let (wav, iq) = (path("audioRecording"), path("sigmfRecording"));
+        let session = server.dir.join("session.json");
+        assert!(session.exists());
+        let recorded_s = started.elapsed().as_secs_f64();
+
+        signal(&server.child, name);
+        let status = server.child.wait().expect("wait");
+        assert!(status.success(), "SIG{name}: {status}");
+        assert!(!session.exists(), "SIG{name} left session.json behind");
+
+        let bytes = std::fs::read(&wav).expect("wav");
+        let data_len = u32::from_le_bytes(bytes[40..44].try_into().expect("length")) as usize;
+        assert_eq!(data_len, bytes.len() - 44, "WAV header not finalized");
+        let pcm: Vec<i16> = bytes[44..]
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(dominant_hz(&pcm[pcm.len() - 24_000..]).0, 1_000.0);
+        let seconds = data_len as f64 / 2.0 / 48_000.0;
+        assert!(
+            seconds > recorded_s - 0.3,
+            "only {seconds} s of {recorded_s} s of audio"
+        );
+        let iq_seconds = std::fs::metadata(&iq).expect("iq").len() as f64 / 2.0 / RATE as f64;
+        assert!(
+            iq_seconds > recorded_s - 0.3,
+            "only {iq_seconds} s of {recorded_s} s of IQ"
+        );
+        let meta = iq.with_extension("sigmf-meta");
+        let meta: Value =
+            serde_json::from_slice(&std::fs::read(meta).expect("meta")).expect("json");
+        assert_eq!(meta["global"]["core:datatype"], "cu8", "{meta}");
+    }
+}

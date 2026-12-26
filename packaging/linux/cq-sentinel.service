@@ -8,6 +8,10 @@ Type=simple
 ExecStart=/usr/bin/cq-sentinel watch --config /etc/cq/sentinel.toml
 Restart=on-failure
 RestartSec=5
+# 78 (EX_CONFIG): the config cannot work, so restarting would not help.
+RestartPreventExitStatus=78
+# Writable /var/log/cq for `event_log`, despite ProtectSystem=strict.
+LogsDirectory=cq
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
