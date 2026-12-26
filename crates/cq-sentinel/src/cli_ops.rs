@@ -15,7 +15,7 @@ use cq_engine::{
     InstantReplayBuffer, InstantReplayConfig, JsonlEventLog, MemoryEventLog, MultiVfoChannelizer,
     ObserverLocation, Tle, VfoChannelConfig, VfoDemodKind, WatchConfig, WatchMachine, WavWriter,
 };
-use cq_hw::{SdrBackend, SigMfDataType, SigMfSink, TxSafetyInterlock};
+use cq_hw::{HwError, SdrBackend, SigMfDataType, SigMfSink, TxSafetyInterlock};
 use cq_protocol::{ItuRegion, LeasePriority};
 use serde_json::{json, Map, Value};
 
@@ -435,7 +435,12 @@ pub fn cmd_tune(
         let take = remaining.min(block_len);
         let block = match source.read_block(take) {
             Ok(b) => b,
-            Err(err) => return emit_err("tune", &err.to_string(), json_out),
+            Err(err) => {
+                if let Some(w) = wav_writer {
+                    let _ = w.finalize();
+                }
+                return emit_err("tune", &err.to_string(), json_out);
+            }
         };
         remaining -= block.samples.len();
         let outputs = ch.process_block(&block);
@@ -534,9 +539,13 @@ pub fn cmd_scan(
     let mut hops = 0u32;
     let mut hits = Vec::new();
     while freq <= end_hz && hops < 16 {
-        let _ = source.tune(freq);
-        let Ok(block) = source.read_block(fft_size) else {
-            break;
+        if let Err(err) = source.tune(freq) {
+            return emit_err("scan", &err.to_string(), json_out);
+        }
+        let block = match source.read_block(fft_size) {
+            Ok(b) => b,
+            Err(HwError::EndOfStream) => break,
+            Err(err) => return emit_err("scan", &err.to_string(), json_out),
         };
         let report = identify_with_spectrum(&block.samples, sample_rate_hz as f32, &mut engine);
         let floor = engine.noise_floor_dbfs();
@@ -1391,5 +1400,87 @@ mod tests {
         });
         let _ = std::fs::remove_file(&trunc_wav);
         assert_eq!(code, ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn cli_scan_and_tune_handle_mid_stream_sigmf_errors_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "cq-sentinel-sigmf-err-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let meta_path = dir.join("trunc.sigmf-meta");
+        let data_path = dir.join("trunc.sigmf-data");
+        // Write 3 bytes (not a multiple of 8 bytes/sample for cf32_le) so SigMfSource returns InvalidSigMf.
+        std::fs::write(
+            &meta_path,
+            r#"{
+                "global": { "core:datatype": "cf32_le", "core:version": "1.0.0", "core:sample_rate": 2048000 },
+                "captures": [{ "core:sample_start": 0, "core:frequency": 145775000 }]
+            }"#,
+        )
+        .expect("write sigmf meta");
+        std::fs::write(&data_path, b"\x01\x02\x03").expect("write truncated sigmf data");
+
+        let sigmf_arg = meta_path.to_str().expect("utf8");
+        assert_eq!(
+            cmd_scan(
+                144_000_000,
+                146_000_000,
+                2_048_000,
+                6.0,
+                None,
+                Some(sigmf_arg),
+                true,
+            ),
+            ExitCode::FAILURE,
+            "non-EOF SigMF error in scan must not silently exit SUCCESS"
+        );
+
+        let wav_path = dir.join("partial.wav");
+        assert_eq!(
+            cmd_tune(
+                145_775_000,
+                "nfm",
+                2_048_000,
+                0.1,
+                Some(wav_path.to_str().expect("utf8")),
+                None,
+                Some(sigmf_arg),
+                true,
+            ),
+            ExitCode::FAILURE
+        );
+
+        // Clean EOF after 1 valid block (< 16 hops): scan exits SUCCESS cleanly.
+        let eof_meta = dir.join("short.sigmf-meta");
+        let eof_data = dir.join("short.sigmf-data");
+        std::fs::write(
+            &eof_meta,
+            r#"{
+                "global": { "core:datatype": "cf32_le", "core:version": "1.0.0", "core:sample_rate": 2048000 },
+                "captures": [{ "core:sample_start": 0, "core:frequency": 145775000 }]
+            }"#,
+        )
+        .expect("write eof sigmf meta");
+        std::fs::write(&eof_data, vec![0u8; 1024 * 8]).expect("write single block");
+        assert_eq!(
+            cmd_scan(
+                144_000_000,
+                150_000_000,
+                2_048_000,
+                6.0,
+                None,
+                Some(eof_meta.to_str().expect("utf8")),
+                true,
+            ),
+            ExitCode::SUCCESS
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
