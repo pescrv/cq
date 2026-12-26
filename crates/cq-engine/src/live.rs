@@ -34,8 +34,12 @@ use crate::{
 /// Audio samples per [`AudioChunk`] (20 ms at 48 kHz).
 pub const AUDIO_CHUNK_SAMPLES: usize = 960;
 
-/// IQ blocks buffered between capture and DSP (~80 ms).
-const DSP_QUEUE_BLOCKS: usize = 8;
+/// IQ blocks buffered between capture and DSP (~1.3 s).
+///
+/// Empty while the DSP keeps up, so it adds no latency. It has to hold a backlog: after a
+/// stall of the host or the network, samples arrive back to back, much faster than real time,
+/// and a paced source catches up on up to [`MAX_PACING_SLIP`] the same way.
+const DSP_QUEUE_BLOCKS: usize = 128;
 
 /// Blocks buffered for the disk thread (~1.3 s, enough to ride out a replay dump).
 const DISK_QUEUE_BLOCKS: usize = 128;
@@ -1888,6 +1892,24 @@ mod tests {
         ));
         live.start(WAIT).expect("start");
         live.latest_frame(None, WAIT).expect("frame after restart");
+    }
+
+    #[test]
+    fn a_backlog_delivered_at_once_reaches_the_dsp_whole() {
+        const BURST: usize = 100;
+        let (mut radio, _) = Radio::new(None);
+        // One second of samples is already waiting, as after a stall of the host or network.
+        radio.due = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("uptime");
+        let live = LivePipeline::spawn(LiveSource::new(Box::new(radio), CENTER, RATE), false)
+            .expect("spawn");
+        live.set_channel(Some(nfm(0.0, None)));
+        let audio = live.subscribe_audio(4 * BURST);
+        live.start(WAIT).expect("start");
+        let samples = collect(&audio, BURST);
+        assert_eq!(samples.len(), BURST * AUDIO_CHUNK_SAMPLES);
+        assert_eq!(live.stats().dsp_dropped_blocks, 0);
     }
 
     #[test]
