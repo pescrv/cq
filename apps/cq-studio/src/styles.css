@@ -926,6 +926,90 @@ th {
   margin: 4px 0;
 }
 
+.simg-history {
+  border-top: 1px solid var(--border);
+  background: var(--panel-alt);
+  padding: 6px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.simg-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+}
+
+.simg-history-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.simg-history-item {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--bg);
+  max-width: 100%;
+}
+
+.simg-history-item-active {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.simg-history-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.simg-history-thumb {
+  width: 28px;
+  height: 20px;
+  object-fit: cover;
+  image-rendering: pixelated;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.simg-history-meta {
+  display: flex;
+  flex-direction: column;
+  font-size: 10px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.simg-history-remove {
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 6px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.simg-history-remove:hover {
+  color: var(--danger);
+}
+
 @media (max-width: 900px) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
