@@ -4,10 +4,17 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Wave 12–14 Status (Current — `224` Workspace Tests + `15` Studio Tests Passing)
-- **Local CI (`B-06`)**: `224` workspace tests passing, `0` failed, without hardware (`b80a561` / `f69af4d`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 31, `cq-protocol` 26, `cq-sentinel` 48 [24 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification). CQ Studio Bridge WS verification: `15/15` `apps/cq-studio` `npm test` tests passing (zero new npm deps).
-- **Wave 14 Studio Bridge WS Verification**:
+### Wave 12–16a Status (Current — `249` Rust Workspace Tests + `31` Studio Tests Passing)
+- **Local CI (`B-06`)**: `249` Rust workspace tests passing, `0` failed, without hardware (`29f5a79`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 45 [27 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 31, `cq-protocol` 41, `cq-sentinel` 53 [29 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification). CQ Studio verification: `31/31` `apps/cq-studio` `npm test` tests passing (`15` Bridge WS protocol + `16` pure signal/waterfall/SIMG/audio helper tests, zero new npm deps).
+- **Wave 16a Protocol Overflow & Edge-Case Hardening**:
+  - **W16-1 (`2058903` → `29f5a79`)**: Fixed `ThinStreamBudget` overflow, added `SaudFrame::encode` `checked_mul` guards, and added boundary/wraparound/RPC serde edge tests in `crates/cq-protocol/` (`cq-protocol` 26 → 41).
+- **Wave 15 Studio Helper Tests, Engine Hardening & Docs Sync**:
+  - **W15-1 (`43e74e9` → `f4b71bf`)**: Extracted pure signal, waterfall, `SIMG`, and audio helpers ([`signal.ts`](apps/cq-studio/src/lib/signal.ts), [`simgBuffer.ts`](apps/cq-studio/src/lib/simgBuffer.ts), [`audio.ts`](apps/cq-studio/src/lib/audio.ts)) with `16` unit tests in [`apps/cq-studio/tests/signal-helpers.test.mjs`](apps/cq-studio/tests/signal-helpers.test.mjs) (`apps/cq-studio` `npm test`: `15` → `31`, zero new npm deps).
+  - **W15-2 (`4b6a3b1` → `2eabba1`)**: Synced test counts (`224` Rust + `15` Studio) and Bridge vector cross-references across READMEs and `ROADMAP.md`.
+  - **W15-3 (`53ea2f5` → `91695be`)**: Hardened atomic TLE cache writes (`sgp4.rs`) and bandplan overflow/non-ASCII/NaN guards (`bandplan.rs`) in `crates/cq-engine/` (`cq-engine` 40 → 45: 27 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`).
+- **Wave 14 Studio Bridge WS Verification & Sentinel Hardening**:
   - **W14-1 (`8f66074` → `f69af4d`)**: Added `15/15` `apps/cq-studio` `npm test` Bridge WS binary frame parser & vector parity tests ([`apps/cq-studio/tests/bridge-protocol.test.mjs`](apps/cq-studio/tests/bridge-protocol.test.mjs), `node:test` + existing `esbuild`, zero new npm deps) and fixed the `decodeSimg` zero-pixel guard to match `cq-protocol`.
+  - **W14-3 (`c0b5527` → `2dddb6e`)**: Hardened atomic `0o600` `session.json` lifecycle with stale-PID/FIFO guards and `rigctl` edge cases in `crates/cq-sentinel/` (`cq-sentinel` 48 → 53: 29 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`).
 - **Wave 13 Build Lockfile, Sentinel E2E & Operator Docs**:
   - **W13-1 (`699ef5d` → `8cd8ec0`)**: Committed `apps/cq-studio/package-lock.json` after clean `npx tsc --noEmit` and Vite build verification (`npm run build`). Native Tauri desktop bundling (`tauri:build`) and hardware-in-the-loop UI checks remain pending.
   - **W13-2 (`0af035f` → `b80a561`)**: Added multi-client `serve` E2E, Thin-Stream `SIMG` parity, and live-client shutdown tests in `crates/cq-sentinel/` (`cq-sentinel` 44 → 48: 24 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`).
