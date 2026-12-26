@@ -68,6 +68,7 @@ describe("buildDiagnosticsSnapshot", () => {
       mode: "nfm",
       selectedSource: "rtlsdr",
       running: true,
+      simulated: false,
       activeDecoderCount: 2,
       totalDecoderCount: 5,
       decoderEventCount: 14,
@@ -96,6 +97,7 @@ describe("buildDiagnosticsSnapshot", () => {
       mode: "NFM",
       source: "rtlsdr",
       running: true,
+      simulated: false,
     });
     assert.equal(snap.audio.statusLabel, "AUDIO 48 kHz · 62 ms");
     assert.equal(snap.audio.tier, "good");
@@ -196,6 +198,21 @@ describe("formatDiagnosticsText", () => {
     assert.match(text, /Decoders:\s+1\/4 active, 7 events/);
     assert.match(text, /SIMG Hist:\s+1 item \(1\.0 KB\)/);
     assert.match(text, /Client:\s+1280×720 · Mozilla\/5\.0/);
+  });
+
+  it("labels simulated radio state explicitly in diagnostics output", () => {
+    const snap = buildDiagnosticsSnapshot({
+      capturedAtMs: Date.UTC(2026, 11, 26, 8, 30, 0),
+      endpointUrl: "ws://127.0.0.1:5259",
+      connectionState: "connected",
+      audio: { enabled: false, muted: false, sampleRateHz: null },
+      centerFreqHz: 145_775_000,
+      selectedSource: "sim:0",
+      running: true,
+      simulated: true,
+    });
+    assert.equal(snap.radio.simulated, true);
+    assert.match(formatDiagnosticsText(snap), /SIMULATED/);
   });
 
   it("omits the client line when viewport and userAgent are absent and formats kHz/Hz frequencies", () => {

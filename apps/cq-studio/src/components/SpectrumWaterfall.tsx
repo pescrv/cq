@@ -35,6 +35,7 @@ export interface SpectrumWaterfallProps {
   sfft: SFFT | null;
   connectionState: ConnectionState;
   frameCount: number;
+  simulated?: boolean;
   vfoOffsetHz?: number;
   vfoBandwidthHz?: number;
   syncRateHz?: SyncRateHz;
@@ -53,6 +54,7 @@ export default function SpectrumWaterfall({
   sfft,
   connectionState,
   frameCount,
+  simulated = false,
   vfoOffsetHz = 0,
   vfoBandwidthHz = 0,
   syncRateHz,
@@ -405,7 +407,7 @@ export default function SpectrumWaterfall({
   };
 
   const spectrumAriaLabel = displaySfft
-    ? `${isFrozen ? "Frozen" : "Live"} RF spectrum and waterfall centered at ${formatAxisFreqMhz(displaySfft.centerFreqHz)}, span ${(displaySfft.sampleRateHz / 1_000_000).toFixed(3)} MHz, ${displaySfft.binCount} FFT bins, ${frameCount} frames${vfoBandwidthHz > 0 ? `, VFO offset ${Math.round(vfoOffsetHz)} Hz with ${Math.round(vfoBandwidthHz)} Hz bandwidth` : ""}. Click to tune.`
+    ? `${simulated ? "SIMULATED " : ""}${isFrozen ? "Frozen" : "Live"} RF spectrum and waterfall centered at ${formatAxisFreqMhz(displaySfft.centerFreqHz)}, span ${(displaySfft.sampleRateHz / 1_000_000).toFixed(3)} MHz, ${displaySfft.binCount} FFT bins, ${frameCount} frames${vfoBandwidthHz > 0 ? `, VFO offset ${Math.round(vfoOffsetHz)} Hz with ${Math.round(vfoBandwidthHz)} Hz bandwidth` : ""}. Click to tune.`
     : isConnected
       ? "RF spectrum and waterfall connected, awaiting live SFFT frames"
       : "RF spectrum and waterfall offline, awaiting connection to cq-sentinel serve";
@@ -419,7 +421,10 @@ export default function SpectrumWaterfall({
   return (
     <section className="panel panel-spectrum">
       <div className="panel-header">
-        <span>Spectrum / Waterfall</span>
+        <span className="panel-header-title">
+          <span>Spectrum / Waterfall</span>
+          {simulated && <span className="badge badge-simulated">SIMULATED</span>}
+        </span>
         <div className="panel-header-actions">
           <div className="spectrum-controls">
             <button
@@ -538,7 +543,7 @@ export default function SpectrumWaterfall({
             </p>
             <p className="muted mono">
               cq-sentinel serve --host 127.0.0.1 --port 5259 --rigctl-host 127.0.0.1
-              --rigctl-port 4532 --json
+              --rigctl-port 4532 --device rtl_tcp://127.0.0.1:1234 --json
             </p>
           </div>
         )}

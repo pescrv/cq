@@ -42,6 +42,7 @@ export interface DiagnosticsSnapshotInput {
   mode?: string | null;
   selectedSource?: string | null;
   running?: boolean | null;
+  simulated?: boolean;
   activeDecoderCount?: number | null;
   totalDecoderCount?: number | null;
   decoderEventCount?: number | null;
@@ -68,6 +69,7 @@ export interface DiagnosticsSnapshot {
     mode: string | null;
     source: string | null;
     running: boolean | null;
+    simulated: boolean;
   };
   audio: {
     enabled: boolean;
@@ -194,6 +196,7 @@ export function buildDiagnosticsSnapshot(input: DiagnosticsSnapshotInput): Diagn
       mode,
       source,
       running: typeof input.running === "boolean" ? input.running : null,
+      simulated: Boolean(input.simulated),
     },
     audio: {
       enabled: Boolean(input.audio.enabled),
@@ -260,6 +263,9 @@ export function formatDiagnosticsText(snapshot: DiagnosticsSnapshot): string {
   }
   if (snapshot.radio.running !== null) {
     radioMeta.push(snapshot.radio.running ? "running" : "stopped");
+  }
+  if (snapshot.radio.simulated) {
+    radioMeta.push("SIMULATED");
   }
   const radioLine =
     radioMeta.length > 0 ? `${radioParts.join(" ")} (${radioMeta.join(", ")})` : radioParts.join(" ");

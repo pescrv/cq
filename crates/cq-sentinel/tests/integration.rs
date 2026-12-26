@@ -262,6 +262,8 @@ fn serve_ws_handshake_frames_and_rigctl_tcp_round_trip() {
     let mut child = Command::new(bin_path())
         .args([
             "serve",
+            "--device",
+            "sim",
             "--port",
             "0",
             "--rigctl-port",
@@ -1442,7 +1444,7 @@ fn read_burst(reader: &mut BufReader<TcpStream>, thin: bool) -> DecodedBurst {
 #[test]
 fn serve_multiclient_concurrent_ws_and_shared_state() {
     let session_file = temp_path("multiclient-session.json");
-    let (_guard, ws_port, _rigctl_port) = spawn_serve(&session_file, &[]);
+    let (_guard, ws_port, _rigctl_port) = spawn_serve(&session_file, &["--device", "sim"]);
     assert!(session_file.exists(), "session.json should exist");
 
     // Simulate CQ Studio Desktop and CQ Studio Web connected simultaneously.
@@ -1525,7 +1527,8 @@ fn serve_multiclient_concurrent_ws_and_shared_state() {
 #[test]
 fn serve_multiclient_thin_stream_burst_parity() {
     let session_file = temp_path("thin-stream-session.json");
-    let (_guard, ws_port, _rigctl_port) = spawn_serve(&session_file, &["--thin-stream"]);
+    let (_guard, ws_port, _rigctl_port) =
+        spawn_serve(&session_file, &["--device", "sim", "--thin-stream"]);
 
     let (mut desktop_tx, mut desktop_rx) = ws_connect(ws_port);
     let (mut web_tx, mut web_rx) = ws_connect(ws_port);
@@ -1561,7 +1564,7 @@ fn serve_multiclient_thin_stream_burst_parity() {
 #[test]
 fn serve_multiclient_mid_stream_disconnect_and_reconnect() {
     let session_file = temp_path("disconnect-session.json");
-    let (_guard, ws_port, _rigctl_port) = spawn_serve(&session_file, &[]);
+    let (_guard, ws_port, _rigctl_port) = spawn_serve(&session_file, &["--device", "sim"]);
 
     let (mut client_a_tx, mut client_a_rx) = ws_connect(ws_port);
     let (mut client_b_tx, mut client_b_rx) = ws_connect(ws_port);
@@ -1647,6 +1650,8 @@ fn serve_device_sim_with_freq_and_rate_roundtrip() {
     assert_eq!(state["result"]["sampleRate"], json!(1_024_000.0));
     assert_eq!(state["result"]["viewBandwidth"], json!(1_024_000.0));
     assert_eq!(state["result"]["selectedSource"], "sim:0");
+    assert_eq!(state["result"]["simulated"], json!(true));
+    assert_eq!(state["result"]["live"]["simulated"], json!(true));
     assert_eq!(state["result"]["sources"], json!(["sim:0"]));
     assert_eq!(
         state["result"]["hardwareSchema"]["sampleRate"],
@@ -1744,6 +1749,11 @@ fn serve_device_sigmf_streams_real_sfft_smtr_and_reports_eof() {
         "expected sigmf:* selectedSource, got {selected}"
     );
     assert_eq!(state["result"]["hardwareSchema"]["isSigmf"], json!(true));
+    assert!(
+        state["result"].get("simulated").is_none(),
+        "SigMF replay must not set simulated: true"
+    );
+    assert_eq!(state["result"]["live"]["simulated"], json!(false));
 
     let start_resp = ws_rpc(&mut tx, &mut rx, r#"{"id":2,"method":"source.start"}"#);
     assert_eq!(start_resp["ok"], true);
@@ -1859,4 +1869,46 @@ fn serve_device_invalid_uri_and_bad_rate_fail_cleanly_with_json_error() {
         .expect("run serve human mode invalid URI");
     assert!(!human_err.status.success());
     assert!(String::from_utf8_lossy(&human_err.stderr).contains("bad://"));
+}
+
+#[test]
+fn serve_without_device_fails_cleanly_instead_of_defaulting_to_sim() {
+    let session_file = temp_path("serve-no-device-session.json");
+    let json_out = Command::new(bin_path())
+        .args([
+            "serve",
+            "--port",
+            "0",
+            "--no-rigctl",
+            "--json",
+            "--session",
+            session_file.to_str().expect("utf8 session path"),
+        ])
+        .output()
+        .expect("run serve without --device (json)");
+
+    assert!(!json_out.status.success(), "expected non-zero exit status");
+    assert!(
+        !session_file.exists(),
+        "session.json must not be created when --device is omitted"
+    );
+    let err_json: Value = serde_json::from_slice(&json_out.stdout).expect("structured JSON error");
+    assert_eq!(err_json["command"], "serve");
+    assert!(
+        err_json["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("--device")),
+        "expected actionable error mentioning --device, got {err_json}"
+    );
+
+    let human_out = Command::new(bin_path())
+        .args(["serve", "--port", "0", "--no-rigctl"])
+        .output()
+        .expect("run serve without --device (human)");
+    assert!(!human_out.status.success());
+    let stderr = String::from_utf8_lossy(&human_out.stderr);
+    assert!(
+        stderr.contains("--device"),
+        "expected stderr mentioning --device, got {stderr}"
+    );
 }

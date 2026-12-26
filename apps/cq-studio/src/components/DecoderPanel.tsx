@@ -15,6 +15,7 @@ export interface DecoderPanelProps {
   decoders: DecoderStatus[];
   events: DecoderEventRow[];
   connected: boolean;
+  simulated?: boolean;
   onToggleDecoder: (decoder: DecoderStatus) => void;
   onClearEvents: () => void;
 }
@@ -39,6 +40,7 @@ export default function DecoderPanel({
   decoders,
   events,
   connected,
+  simulated = false,
   onToggleDecoder,
   onClearEvents,
 }: DecoderPanelProps) {
@@ -108,7 +110,10 @@ export default function DecoderPanel({
   return (
     <section className="panel panel-decoders">
       <div className="panel-header">
-        <span>Decoders &amp; Live Events</span>
+        <span className="panel-header-title">
+          <span>Decoders &amp; Live Events</span>
+          {simulated && <span className="badge badge-simulated">SIMULATED</span>}
+        </span>
         <div className="panel-header-actions">
           <span className="badge badge-metric" aria-live="polite">
             {isFiltered
@@ -231,6 +236,11 @@ export default function DecoderPanel({
                     <span className={`pill ${ev.source === "scon" ? "pill-scon" : "pill-on"}`}>
                       {ev.decoderId.toUpperCase()}
                     </span>
+                    {ev.simulated && (
+                      <span className="pill pill-sim" title="Simulated IQ event">
+                        SIM
+                      </span>
+                    )}
                   </td>
                   <td className="mono">{formatFreqMhz(ev.freqHz)}</td>
                   <td className="mono">{ev.message}</td>
