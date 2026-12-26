@@ -78,8 +78,18 @@ pub fn parse_sysfs_usb_entry(
     manufacturer: Option<&str>,
     serial: Option<&str>,
 ) -> Option<UsbSdrDevice> {
-    let vid = u16::from_str_radix(vendor.trim().trim_start_matches("0x"), 16).ok()?;
-    let pid = u16::from_str_radix(product.trim().trim_start_matches("0x"), 16).ok()?;
+    let v_trim = vendor.trim();
+    let v_hex = v_trim
+        .strip_prefix("0x")
+        .or_else(|| v_trim.strip_prefix("0X"))
+        .unwrap_or(v_trim);
+    let p_trim = product.trim();
+    let p_hex = p_trim
+        .strip_prefix("0x")
+        .or_else(|| p_trim.strip_prefix("0X"))
+        .unwrap_or(p_trim);
+    let vid = u16::from_str_radix(v_hex, 16).ok()?;
+    let pid = u16::from_str_radix(p_hex, 16).ok()?;
     let kind = classify_usb_sdr(vid, pid, product_name, manufacturer)?;
     Some(UsbSdrDevice {
         kind,
@@ -441,6 +451,13 @@ mod tests {
         assert_eq!(pluto.kind, UsbSdrKind::PlutoSdr);
 
         assert!(parse_sysfs_usb_entry("1234", "5678", Some("Keyboard"), None, None).is_none());
+        assert!(parse_sysfs_usb_entry("0x0x0bda", "2838", None, None, None).is_none());
+        assert_eq!(
+            parse_sysfs_usb_entry("0X0BDA", "0x2838", None, None, None)
+                .expect("uppercase prefix")
+                .kind,
+            UsbSdrKind::RtlSdrGeneric
+        );
     }
 
     #[test]

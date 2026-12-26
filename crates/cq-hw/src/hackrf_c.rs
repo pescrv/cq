@@ -20,6 +20,7 @@ use num_complex::Complex32;
 use crate::{HwError, SdrBackend};
 
 const MAX_CALLBACK_SAMPLES: usize = 2 * 1024 * 1024;
+const MAX_READ_BLOCK_SAMPLES: usize = 16 * 1024 * 1024;
 const DEFAULT_HACKRF_RATE_HZ: u32 = 8_000_000;
 const DEFAULT_HACKRF_FREQ_HZ: u64 = 145_775_000;
 
@@ -315,6 +316,13 @@ impl SdrBackend for HackRfDevice {
     }
 
     fn set_gain(&mut self, gain_db: Option<f32>) -> Result<(), HwError> {
+        if let Some(db) = gain_db {
+            if !db.is_finite() {
+                return Err(HwError::DeviceError(format!(
+                    "HackRF gain must be finite, got {db}"
+                )));
+            }
+        }
         let total = gain_db.unwrap_or(24.0).clamp(0.0, 102.0).round() as u32;
         let lna = total.min(40);
         let vga = total.saturating_sub(lna).min(62);
@@ -323,6 +331,11 @@ impl SdrBackend for HackRfDevice {
     }
 
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
+        if num_samples > MAX_READ_BLOCK_SAMPLES {
+            return Err(HwError::DeviceError(format!(
+                "HackRF read_block size {num_samples} exceeds limit {MAX_READ_BLOCK_SAMPLES}"
+            )));
+        }
         self.ensure_streaming()?;
         let mut samples = Vec::with_capacity(num_samples);
         while samples.len() < num_samples {
