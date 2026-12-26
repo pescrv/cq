@@ -1,27 +1,34 @@
-//! Native stdio JSON-RPC 2.0 MCP server exposing CQ's curated tool surface, ~4 KB response budgeting, `$XDG_RUNTIME_DIR/cq-sentinel/session.json`
-//! auto-attach discovery, and strict RX-only safety enforcement.
+//! Native stdio JSON-RPC 2.0 MCP server exposing CQ's curated tool surface, ~4 KB response
+//! budgeting, `$XDG_RUNTIME_DIR/cq-sentinel/session.json` auto-attach discovery, real `--device`
+//! IQ pipeline integration, and strict RX-only safety enforcement.
 
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use cq_decoders::DecoderRegistry;
-use cq_dsp::{identify_with_spectrum, SpectrumConfig, SpectrumEngine, WindowType};
-use cq_engine::{predict_passes, DeviceArbiter, ObserverLocation};
-use cq_hw::{run_host_diagnostics, SdrBackend, SimDevice, TxSafetyInterlock};
+use cq_decoders::{DecoderRegistry, DecoderStatus};
+use cq_dsp::{bin_to_freq_hz, identify_with_spectrum, SpectrumConfig, SpectrumEngine, WindowType};
+use cq_engine::{predict_passes, AudioFormat, DeviceArbiter, ObserverLocation, WavWriter};
+use cq_hw::{run_host_diagnostics, HwError, SdrBackend, SigMfSource, SimDevice, TxSafetyInterlock};
 use cq_protocol::{
     curated_mcp_resources, curated_mcp_tools, enforce_response_budget, ItuRegion, LeasePriority,
     McpSafetyMode, MCP_RESPONSE_BUDGET_BYTES, UI_PANEL_MIME, UI_PANEL_URI,
 };
+use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::cli_ops::{
-    auto_id_to_json, bandplan_annotation_for_freq, check_tle_age, find_top_peaks, now_unix_s,
+    auto_id_to_json, bandplan_annotation_for_freq, check_tle_age, describe_event, now_unix_s,
     parse_itu_region_value, passes_to_json, select_tle,
 };
-use crate::frontend::format_utc;
+use crate::frontend::{
+    format_utc, parse_utc, plan_lo_hz, AudioReceiver, DecodeSession, ReceiveMode, TimeBase,
+    AUDIO_RATE_HZ,
+};
+use crate::input::{open_decode_input, open_device, DecodedInput, DeviceUri};
 
 /// Discovery record written by `cq-sentinel serve` and auto-attached by `cq-sentinel mcp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +54,42 @@ const MAX_MCP_LINE_BYTES: usize = 1024 * 1024;
 /// Maximum accepted finite frequency parameter (100 GHz) for MCP RF tools.
 const MAX_MCP_FREQ_HZ: f64 = 100_000_000_000.0;
 
+/// Default initial center frequency when tuning a live device or simulator.
+const DEFAULT_CENTER_FREQ_HZ: u64 = 145_775_000;
+
+/// Default sample rate when none is supplied or embedded in a recording.
+const DEFAULT_SAMPLE_RATE_HZ: u32 = 2_048_000;
+
+/// Chunk size for streaming IQ reads.
+const STREAM_CHUNK_SAMPLES: usize = 65_536;
+
+/// Capture discarded after tuning a live receiver so old samples/PLL settling clear out.
+const SETTLE_SECONDS: f64 = 0.1;
+
+/// FFT size and frame count per hop for `rf_survey_band`.
+const SURVEY_FFT_SIZE: usize = 1024;
+const SURVEY_FRAMES: usize = 8;
+
+/// Maximum hop count allowed in a single synchronous `rf_survey_band` call.
+const MAX_MCP_SURVEY_HOPS: u64 = 64;
+
+/// Maximum samples read in one `rf_identify_signal` call.
+const MAX_IDENTIFY_SAMPLES: usize = 131_072;
+
+/// Maximum duration capped for a `SigMF` `rf_decode` call when `durationMs` is omitted.
+const MAX_SIGMF_DECODE_MS: u64 = 60_000;
+
+/// Attached to every result computed from the built-in simulator.
+const SIMULATED_WARNING: &str =
+    "SIMULATED: synthetic signals from the built-in simulator, not a real receiver";
+
+/// Returned when an RF tool is called without `--device`.
+const NO_DEVICE_ERROR: &str =
+    "no device configured: start `cq-sentinel mcp` with --device <uri> \
+     (e.g. rtl_tcp://host:port, pluto://host:port, spyserver://host:port, sigmf://path, or explicit sim)";
+
+static CLIP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
 fn validate_freq_hz(raw: f64, field: &str) -> Result<f64, String> {
     if !raw.is_finite() || !(0.0..=MAX_MCP_FREQ_HZ).contains(&raw) {
         return Err(format!(
@@ -56,11 +99,15 @@ fn validate_freq_hz(raw: f64, field: &str) -> Result<f64, String> {
     Ok(raw)
 }
 
-/// Attached to every result computed from the built-in simulator.
-const SIMULATED_WARNING: &str =
-    "SIMULATED: synthetic signals from the built-in simulator, not a real receiver";
+fn round_to(v: f32, scale: f64) -> f64 {
+    if v.is_finite() {
+        (f64::from(v) * scale).round() / scale
+    } else {
+        0.0
+    }
+}
 
-/// Error result for a tool that is listed but does nothing yet.
+/// Error result for a tool that is listed but not implemented yet.
 fn not_implemented(tool: &str, detail: &str, context: &Value) -> (Value, bool) {
     let mut payload = json!({
         "error": format!("not implemented: {tool}: {detail}"),
@@ -81,6 +128,109 @@ fn freq_arg(args: &Value, default: f64) -> Result<f64, String> {
             "freqHz",
         ),
     }
+}
+
+fn optional_freq_arg(args: &Value, field: &str) -> Result<Option<f64>, String> {
+    match args.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let raw = v
+                .as_f64()
+                .ok_or_else(|| format!("invalid {field}: expected number"))?;
+            validate_freq_hz(raw, field).map(Some)
+        }
+    }
+}
+
+fn power_of_two_fft_size(sample_len: usize, max_fft: usize) -> Result<usize, String> {
+    if sample_len < 64 {
+        return Err(format!(
+            "insufficient samples ({sample_len}) for spectrum analysis (need at least 64)"
+        ));
+    }
+    let capped = sample_len.min(max_fft);
+    let mut size = 64usize;
+    while size * 2 <= capped {
+        size *= 2;
+    }
+    Ok(size)
+}
+
+fn default_clips_dir() -> PathBuf {
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        PathBuf::from(runtime).join("cq-sentinel").join("clips")
+    } else {
+        std::env::temp_dir().join("cq-sentinel").join("clips")
+    }
+}
+
+fn read_exact_from_backend(
+    backend: &mut dyn SdrBackend,
+    count: usize,
+) -> Result<Vec<Complex32>, String> {
+    let mut out = Vec::with_capacity(count);
+    while out.len() < count {
+        let want = (count - out.len()).min(STREAM_CHUNK_SAMPLES);
+        match backend.read_block(want) {
+            Ok(block) => {
+                if block.samples.is_empty() {
+                    break;
+                }
+                let take = block.samples.len().min(count - out.len());
+                out.extend_from_slice(&block.samples[..take]);
+            }
+            Err(HwError::EndOfStream) => break,
+            Err(err) => return Err(format!("failed to read IQ samples: {err}")),
+        }
+    }
+    if out.is_empty() {
+        return Err("the receiver delivered no samples".to_string());
+    }
+    Ok(out)
+}
+
+fn read_exact_from_sigmf(
+    path: &str,
+    fallback_sr: u32,
+    count: usize,
+) -> Result<(Vec<Complex32>, u32, Option<u64>), String> {
+    let DecodedInput::Iq(mut reader) = open_decode_input(path, None, fallback_sr)? else {
+        return Err(format!("'{path}' is not a SigMF recording"));
+    };
+    let sr = reader.sample_rate_hz();
+    let center = reader.center_freq_hz();
+    let mut out = Vec::with_capacity(count.min(STREAM_CHUNK_SAMPLES * 4));
+    while out.len() < count {
+        let want = (count - out.len()).min(STREAM_CHUNK_SAMPLES);
+        let chunk = reader.read_iq(want)?;
+        if chunk.is_empty() {
+            break;
+        }
+        out.extend_from_slice(&chunk);
+    }
+    if out.is_empty() {
+        return Err(format!("SigMF recording '{path}' delivered no samples"));
+    }
+    Ok((out, sr, center))
+}
+
+fn sigmf_bounds_check(
+    center: Option<u64>,
+    sample_rate_hz: u32,
+    start_hz: f64,
+    end_hz: f64,
+) -> Result<(), String> {
+    if let Some(c) = center {
+        let half = f64::from(sample_rate_hz) * 0.5;
+        let low = (c as f64 - half).max(0.0);
+        let high = c as f64 + half;
+        if start_hz < low || end_hz > high {
+            return Err(format!(
+                "SigMF recording only covers {low:.0}..={high:.0} Hz, not requested {start_hz:.0}..={end_hz:.0} Hz"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Pass prediction for the satellite asked for, from element text supplied by the caller.
@@ -203,8 +353,6 @@ fn is_pid_alive(pid: u32) -> bool {
 /// directory or FIFO), oversized, unreadable, corrupted, structurally invalid,
 /// or points to a dead PID.
 pub fn load_session_info(path: &Path) -> Option<SessionInfo> {
-    // Reject directories, FIFOs, sockets, and device nodes before opening so
-    // discovery cannot block or hang.
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_SESSION_FILE_BYTES as u64 {
         return None;
@@ -234,12 +382,63 @@ fn jsonrpc_error(id: &Value, code: i64, message: &str) -> String {
     .to_string()
 }
 
-/// Stateful in-process MCP handler backed by `SimDevice` and `DeviceArbiter`.
+/// Configured IQ source for the MCP server.
+enum McpSource {
+    None,
+    Sim {
+        device_id: String,
+    },
+    SigMf {
+        path: String,
+        device_id: String,
+        sample_rate_hz: u32,
+        center_freq_hz: Option<u64>,
+    },
+    Live {
+        uri: DeviceUri,
+        device_id: String,
+        backend: Box<dyn SdrBackend>,
+        sample_rate_hz: u32,
+        tuned_freq_hz: Option<u64>,
+    },
+}
+
+impl McpSource {
+    fn is_configured(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    fn is_simulated(&self) -> bool {
+        matches!(self, Self::Sim { .. })
+    }
+
+    fn device_id(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Sim { device_id }
+            | Self::SigMf { device_id, .. }
+            | Self::Live { device_id, .. } => Some(device_id.as_str()),
+        }
+    }
+
+    fn uri_label(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Sim { .. } => Some("sim".to_string()),
+            Self::SigMf { path, .. } => Some(format!("sigmf://{path}")),
+            Self::Live { uri, .. } => Some(uri.to_string()),
+        }
+    }
+}
+
+/// Stateful in-process MCP handler backed by an explicit `--device` backend (or unconfigured)
+/// and `DeviceArbiter`. Never silently falls back to the built-in simulator.
 pub struct McpServer {
     safety_mode: McpSafetyMode,
     session_path: PathBuf,
     attached_session: Option<SessionInfo>,
     arbiter: DeviceArbiter,
+    source: McpSource,
     center_freq_hz: u64,
     sample_rate_hz: u32,
     mode: String,
@@ -248,25 +447,123 @@ pub struct McpServer {
 }
 
 impl McpServer {
+    /// Construct an MCP server with no RF device configured.
+    /// Non-RF tools remain available; RF tools return an explicit error until `--device` is set.
+    #[allow(dead_code)]
     pub fn new(safety_mode: McpSafetyMode, session_path: Option<PathBuf>) -> Self {
+        Self::with_device(safety_mode, session_path, None, DEFAULT_SAMPLE_RATE_HZ)
+            .expect("unconfigured MCP server initialization cannot fail")
+    }
+
+    /// Construct an MCP server wired to an explicit `--device` URI (`sim`, `rtl_tcp://...`,
+    /// `pluto://...`, `spyserver://...`, `sigmf://...`), or `None` to leave RF tools disabled.
+    pub fn with_device(
+        safety_mode: McpSafetyMode,
+        session_path: Option<PathBuf>,
+        device: Option<&str>,
+        sample_rate_hz: u32,
+    ) -> Result<Self, String> {
+        if sample_rate_hz == 0 {
+            return Err("invalid --sample-rate: must be greater than 0".to_string());
+        }
         let path = session_path.unwrap_or_else(default_session_path);
         let attached_session = load_session_info(&path);
-        let sim = SimDevice::new(145_775_000, 2_048_000);
         let mut arbiter = DeviceArbiter::new();
-        arbiter.register_device(sim.info().clone());
-        let _ = arbiter.acquire_lease("sim:0", "mcp", LeasePriority::Mcp, 145_775_000, 2_048_000);
+        let mut center_freq_hz = DEFAULT_CENTER_FREQ_HZ;
+        let mut effective_sr = sample_rate_hz;
 
-        Self {
+        let source = match device {
+            None => McpSource::None,
+            Some(raw) => {
+                let uri = DeviceUri::parse(raw)?;
+                match uri {
+                    DeviceUri::Sim => {
+                        let sim = SimDevice::new(center_freq_hz, effective_sr);
+                        let info = sim.info().clone();
+                        let device_id = info.id.clone();
+                        arbiter.register_device(info);
+                        let _ = arbiter.acquire_lease(
+                            &device_id,
+                            "mcp",
+                            LeasePriority::Mcp,
+                            center_freq_hz,
+                            effective_sr,
+                        );
+                        McpSource::Sim { device_id }
+                    }
+                    DeviceUri::SigMf { path } => {
+                        let src = SigMfSource::open(&path)
+                            .map_err(|e| format!("failed to open SigMF '{path}': {e}"))?;
+                        let info = src.info().clone();
+                        let device_id = info.id.clone();
+                        let meta_sr = src
+                            .meta()
+                            .global
+                            .sample_rate
+                            .filter(|r| r.is_finite() && *r > 0.0)
+                            .map_or(effective_sr, |r| r.round() as u32);
+                        let meta_center = src
+                            .meta()
+                            .captures
+                            .first()
+                            .and_then(|c| c.frequency)
+                            .filter(|f| f.is_finite() && *f >= 0.0)
+                            .map(|f| f.round() as u64);
+                        effective_sr = meta_sr;
+                        if let Some(c) = meta_center {
+                            center_freq_hz = c;
+                        }
+                        arbiter.register_device(info);
+                        let _ = arbiter.acquire_lease(
+                            &device_id,
+                            "mcp",
+                            LeasePriority::Mcp,
+                            center_freq_hz,
+                            effective_sr,
+                        );
+                        McpSource::SigMf {
+                            path,
+                            device_id,
+                            sample_rate_hz: meta_sr,
+                            center_freq_hz: meta_center,
+                        }
+                    }
+                    live_uri => {
+                        let backend = open_device(&live_uri, center_freq_hz, effective_sr)?;
+                        let info = backend.info().clone();
+                        let device_id = info.id.clone();
+                        arbiter.register_device(info);
+                        let _ = arbiter.acquire_lease(
+                            &device_id,
+                            "mcp",
+                            LeasePriority::Mcp,
+                            center_freq_hz,
+                            effective_sr,
+                        );
+                        McpSource::Live {
+                            uri: live_uri,
+                            device_id,
+                            backend,
+                            sample_rate_hz: effective_sr,
+                            tuned_freq_hz: None,
+                        }
+                    }
+                }
+            }
+        };
+
+        Ok(Self {
             safety_mode,
             session_path: path,
             attached_session,
             arbiter,
-            center_freq_hz: 145_775_000,
-            sample_rate_hz: 2_048_000,
+            source,
+            center_freq_hz,
+            sample_rate_hz: effective_sr,
             mode: "nfm".to_string(),
-            bandwidth_hz: 12_500,
+            bandwidth_hz: 16_000,
             region: ItuRegion::ItuR1Es,
-        }
+        })
     }
 
     #[allow(dead_code)]
@@ -277,6 +574,43 @@ impl McpServer {
     #[allow(dead_code)]
     pub fn session_path(&self) -> &PathBuf {
         &self.session_path
+    }
+
+    fn require_device(&self) -> Result<(), String> {
+        if self.source.is_configured() {
+            Ok(())
+        } else {
+            Err(NO_DEVICE_ERROR.to_string())
+        }
+    }
+
+    fn attach_source_meta(&self, obj: &mut Map<String, Value>) {
+        if let Some(id) = self.source.device_id() {
+            obj.insert("source".to_string(), json!(id));
+        }
+        let simulated = self.source.is_simulated();
+        obj.insert("simulated".to_string(), json!(simulated));
+        if simulated {
+            obj.insert("warning".to_string(), json!(SIMULATED_WARNING));
+        }
+    }
+
+    fn ensure_live_tuned(
+        backend: &mut dyn SdrBackend,
+        tuned_freq_hz: &mut Option<u64>,
+        sample_rate_hz: u32,
+        target_center_hz: u64,
+    ) -> Result<(), String> {
+        if *tuned_freq_hz != Some(target_center_hz) {
+            backend
+                .tune(target_center_hz)
+                .map_err(|e| format!("failed to tune receiver to {target_center_hz} Hz: {e}"))?;
+            *tuned_freq_hz = Some(target_center_hz);
+            let settle_samples =
+                ((SETTLE_SECONDS * f64::from(sample_rate_hz)).round() as usize).max(256);
+            let _ = read_exact_from_backend(backend, settle_samples)?;
+        }
+        Ok(())
     }
 
     /// Handle a single JSON-RPC 2.0 request line. Returns `None` for notifications.
@@ -314,7 +648,6 @@ impl McpServer {
         };
         let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
-        // Notifications have no id and require no response.
         if id.is_none() && method.starts_with("notifications/") {
             return None;
         }
@@ -335,6 +668,9 @@ impl McpServer {
                         "version": env!("CARGO_PKG_VERSION"),
                         "safetyMode": self.safety_mode,
                         "attached": self.attached_session.is_some(),
+                        "deviceConfigured": self.source.is_configured(),
+                        "device": self.source.uri_label(),
+                        "simulated": self.source.is_simulated(),
                     }
                 }
             }),
@@ -383,6 +719,1054 @@ impl McpServer {
     }
 
     #[allow(clippy::too_many_lines)]
+    fn handle_survey_band(&mut self, args: &Value) -> Result<Value, String> {
+        self.require_device()?;
+        let start = match args.get("startHz") {
+            Some(v) => validate_freq_hz(
+                v.as_f64().ok_or("invalid startHz: expected number")?,
+                "startHz",
+            )?,
+            None => 144_000_000.0,
+        };
+        let end = match args.get("endHz") {
+            Some(v) => {
+                validate_freq_hz(v.as_f64().ok_or("invalid endHz: expected number")?, "endHz")?
+            }
+            None => 146_000_000.0,
+        };
+        if end <= start {
+            return Err("invalid band range: endHz must be greater than startHz".to_string());
+        }
+        let top_k = args
+            .get("topK")
+            .and_then(Value::as_u64)
+            .unwrap_or(8)
+            .clamp(1, 20) as usize;
+        let region = parse_itu_region_value(
+            args.get("region").or_else(|| args.get("ituRegion")),
+            self.region,
+        );
+
+        let sr = self.sample_rate_hz;
+        let fs = f64::from(sr);
+        let live = matches!(self.source, McpSource::Live { .. });
+        let mid_center = ((start + end) * 0.5).round() as u64;
+
+        let mut all_peaks: Vec<(f32, f32, Value)> = Vec::new();
+        let mut floor_sum = 0.0_f64;
+        let mut hops_run = 0usize;
+        let mut best_report = None;
+        let mut best_peak_snr = f32::NEG_INFINITY;
+
+        if let McpSource::SigMf {
+            path,
+            sample_rate_hz: meta_sr,
+            center_freq_hz: meta_center,
+            ..
+        } = &self.source
+        {
+            sigmf_bounds_check(*meta_center, *meta_sr, start, end)?;
+            let want = SURVEY_FFT_SIZE * SURVEY_FRAMES;
+            let (samples, actual_sr, actual_center) = read_exact_from_sigmf(path, *meta_sr, want)?;
+            let center = actual_center.unwrap_or(mid_center);
+            let fft_size = power_of_two_fft_size(samples.len(), SURVEY_FFT_SIZE)?;
+            let mut eng = SpectrumEngine::new(SpectrumConfig {
+                fft_size,
+                window: WindowType::Hann,
+                avg_alpha: 0.0,
+                offset_db: 0.0,
+            });
+            let mut held = vec![f32::NEG_INFINITY; fft_size];
+            let mut hop_floor_sum = 0.0_f32;
+            let mut frames = 0u32;
+            let mut hop_report = None;
+            for frame in samples.chunks_exact(fft_size) {
+                hop_report = Some(identify_with_spectrum(frame, actual_sr as f32, &mut eng));
+                for (h, &x) in held.iter_mut().zip(eng.last_dbfs()) {
+                    *h = h.max(x);
+                }
+                hop_floor_sum += eng.noise_floor_dbfs();
+                frames += 1;
+            }
+            let floor = hop_floor_sum / frames as f32;
+            floor_sum += f64::from(floor);
+            hops_run = 1;
+            best_report = hop_report;
+            for (i, &db) in held.iter().enumerate() {
+                let left = i.checked_sub(1).map_or(f32::NEG_INFINITY, |j| held[j]);
+                let right = held.get(i + 1).copied().unwrap_or(f32::NEG_INFINITY);
+                if db > floor + 6.0 && db >= left && db >= right {
+                    let freq = bin_to_freq_hz(i, fft_size, center as f64, f64::from(actual_sr));
+                    if freq >= start && freq <= end {
+                        let snr = db - floor;
+                        all_peaks.push((
+                            snr,
+                            db,
+                            json!({
+                                "bin": i,
+                                "freqHz": freq.round(),
+                                "powerDbfs": round_to(db, 100.0),
+                                "snrDb": round_to(snr, 100.0),
+                            }),
+                        ));
+                    }
+                }
+            }
+        } else {
+            let step = (u64::from(sr) * 4 / 5).max(1);
+            let span = (end - start).max(1.0).ceil() as u64;
+            let hops = span.div_ceil(step).max(1);
+            if hops > MAX_MCP_SURVEY_HOPS {
+                return Err(format!(
+                    "{start:.0}..={end:.0} Hz needs {hops} hops at {sr} Hz sample rate \
+                     (MCP limit {MAX_MCP_SURVEY_HOPS}); narrow the range or use `cq-sentinel scan`"
+                ));
+            }
+            let half_span = step as f64 * 0.5;
+            let start_u64 = start.round() as u64;
+            let want = SURVEY_FFT_SIZE * SURVEY_FRAMES;
+
+            for hop_idx in 0..hops {
+                let center = start_u64
+                    .saturating_add(step / 2)
+                    .saturating_add(hop_idx * step);
+                let samples = match &mut self.source {
+                    McpSource::Sim { .. } => {
+                        let mut sim =
+                            SimDevice::multi_carrier_preset(center, sr, cq_hw::DEFAULT_SIM_SEED);
+                        read_exact_from_backend(&mut sim, want)?
+                    }
+                    McpSource::Live {
+                        backend,
+                        tuned_freq_hz,
+                        sample_rate_hz: live_sr,
+                        ..
+                    } => {
+                        Self::ensure_live_tuned(backend.as_mut(), tuned_freq_hz, *live_sr, center)?;
+                        self.center_freq_hz = center;
+                        read_exact_from_backend(backend.as_mut(), want)?
+                    }
+                    McpSource::None | McpSource::SigMf { .. } => unreachable!(),
+                };
+                let fft_size = power_of_two_fft_size(samples.len(), SURVEY_FFT_SIZE)?;
+                let mut eng = SpectrumEngine::new(SpectrumConfig {
+                    fft_size,
+                    window: WindowType::Hann,
+                    avg_alpha: 0.0,
+                    offset_db: 0.0,
+                });
+                let mut held = vec![f32::NEG_INFINITY; fft_size];
+                let mut hop_floor_sum = 0.0_f32;
+                let mut frames = 0u32;
+                let mut hop_report = None;
+                for frame in samples.chunks_exact(fft_size) {
+                    hop_report = Some(identify_with_spectrum(frame, sr as f32, &mut eng));
+                    for (h, &x) in held.iter_mut().zip(eng.last_dbfs()) {
+                        *h = h.max(x);
+                    }
+                    hop_floor_sum += eng.noise_floor_dbfs();
+                    frames += 1;
+                }
+                let floor = hop_floor_sum / frames as f32;
+                floor_sum += f64::from(floor);
+                hops_run += 1;
+
+                let mut hop_best_snr = f32::NEG_INFINITY;
+                for (i, &db) in held.iter().enumerate() {
+                    let left = i.checked_sub(1).map_or(f32::NEG_INFINITY, |j| held[j]);
+                    let right = held.get(i + 1).copied().unwrap_or(f32::NEG_INFINITY);
+                    if db > floor + 6.0 && db >= left && db >= right {
+                        let freq = bin_to_freq_hz(i, fft_size, center as f64, fs);
+                        if freq >= start && freq <= end && (freq - center as f64).abs() <= half_span
+                        {
+                            let snr = db - floor;
+                            hop_best_snr = hop_best_snr.max(snr);
+                            let mut peak = json!({
+                                "bin": i,
+                                "freqHz": freq.round(),
+                                "powerDbfs": round_to(db, 100.0),
+                                "snrDb": round_to(snr, 100.0),
+                            });
+                            if live && i.abs_diff(fft_size / 2) <= 2 {
+                                peak["dcSpikeSuspect"] = json!(true);
+                            }
+                            all_peaks.push((snr, db, peak));
+                        }
+                    }
+                }
+                if hop_best_snr > best_peak_snr || best_report.is_none() {
+                    best_peak_snr = hop_best_snr;
+                    best_report = hop_report;
+                }
+            }
+        }
+
+        all_peaks.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+        let peaks: Vec<Value> = all_peaks
+            .into_iter()
+            .take(top_k)
+            .map(|(_, _, p)| p)
+            .collect();
+        let noise_floor = (floor_sum / hops_run.max(1) as f64) as f32;
+        let auto_id = best_report
+            .as_ref()
+            .map_or_else(|| json!({}), auto_id_to_json);
+
+        let mut obj = Map::new();
+        obj.insert("startHz".to_string(), json!(start));
+        obj.insert("endHz".to_string(), json!(end));
+        obj.insert("sampleRateHz".to_string(), json!(self.sample_rate_hz));
+        obj.insert("hops".to_string(), json!(hops_run));
+        obj.insert(
+            "noiseFloorDbfs".to_string(),
+            json!(round_to(noise_floor, 100.0)),
+        );
+        obj.insert("peaks".to_string(), json!(peaks));
+        obj.insert("autoId".to_string(), auto_id);
+        if let Some(bp) = bandplan_annotation_for_freq(mid_center, region) {
+            obj.insert("bandplan".to_string(), bp);
+        }
+        self.attach_source_meta(&mut obj);
+        Ok(Value::Object(obj))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn handle_identify_signal(&mut self, args: &Value) -> Result<Value, String> {
+        self.require_device()?;
+        let freq = match optional_freq_arg(args, "freqHz")? {
+            Some(f) => f,
+            None => self.center_freq_hz as f64,
+        };
+        let dwell_ms = match args.get("dwellMs") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let d = v
+                    .as_f64()
+                    .filter(|x| x.is_finite() && (200.0..=10_000.0).contains(x))
+                    .ok_or("invalid dwellMs: expected number in 200..=10000")?;
+                Some(d)
+            }
+        };
+        let region = parse_itu_region_value(
+            args.get("region").or_else(|| args.get("ituRegion")),
+            self.region,
+        );
+        let requested_center = freq.round().max(0.0) as u64;
+        let sr = self.sample_rate_hz;
+        let want_samples = match dwell_ms {
+            Some(ms) => ((ms / 1_000.0) * f64::from(sr))
+                .round()
+                .clamp(SURVEY_FFT_SIZE as f64, MAX_IDENTIFY_SAMPLES as f64)
+                as usize,
+            None => SURVEY_FFT_SIZE,
+        };
+
+        let (samples, actual_sr, actual_center) = match &mut self.source {
+            McpSource::None => return Err(NO_DEVICE_ERROR.to_string()),
+            McpSource::Sim { .. } => {
+                let mut sim =
+                    SimDevice::multi_carrier_preset(requested_center, sr, cq_hw::DEFAULT_SIM_SEED);
+                let iq = read_exact_from_backend(&mut sim, want_samples)?;
+                (iq, sr, requested_center)
+            }
+            McpSource::SigMf {
+                path,
+                sample_rate_hz: meta_sr,
+                center_freq_hz: meta_center,
+                ..
+            } => {
+                if args.get("freqHz").is_some() {
+                    sigmf_bounds_check(*meta_center, *meta_sr, freq, freq)?;
+                }
+                let (iq, rec_sr, rec_center) = read_exact_from_sigmf(path, *meta_sr, want_samples)?;
+                (iq, rec_sr, rec_center.unwrap_or(requested_center))
+            }
+            McpSource::Live {
+                backend,
+                tuned_freq_hz,
+                sample_rate_hz: live_sr,
+                ..
+            } => {
+                Self::ensure_live_tuned(
+                    backend.as_mut(),
+                    tuned_freq_hz,
+                    *live_sr,
+                    requested_center,
+                )?;
+                self.center_freq_hz = requested_center;
+                let iq = read_exact_from_backend(backend.as_mut(), want_samples)?;
+                (iq, *live_sr, requested_center)
+            }
+        };
+
+        let fft_size = power_of_two_fft_size(samples.len(), SURVEY_FFT_SIZE)?;
+        let mut eng = SpectrumEngine::new(SpectrumConfig {
+            fft_size,
+            window: WindowType::Hann,
+            avg_alpha: 0.0,
+            offset_db: 0.0,
+        });
+        let report = identify_with_spectrum(&samples, actual_sr as f32, &mut eng);
+        let auto_id = auto_id_to_json(&report);
+        let top = report.top_candidate();
+
+        let mut obj = Map::new();
+        obj.insert("freqHz".to_string(), json!(freq));
+        obj.insert("centerFreqHz".to_string(), json!(actual_center));
+        obj.insert("sampleRateHz".to_string(), json!(actual_sr));
+        obj.insert("samplesProcessed".to_string(), json!(samples.len()));
+        obj.insert("modulation".to_string(), json!(top.mode.as_str()));
+        obj.insert("confidence".to_string(), auto_id["confidence"].clone());
+        obj.insert("estimatedObwHz".to_string(), auto_id["obw99Hz"].clone());
+        obj.insert("obw99Hz".to_string(), auto_id["obw99Hz"].clone());
+        obj.insert("paprDb".to_string(), auto_id["paprDb"].clone());
+        obj.insert(
+            "spectralFlatness".to_string(),
+            auto_id["spectralFlatness"].clone(),
+        );
+        obj.insert(
+            "envelopeVariation".to_string(),
+            auto_id["envelopeVariation"].clone(),
+        );
+        obj.insert(
+            "constantEnvelopeScore".to_string(),
+            auto_id["constantEnvelopeScore"].clone(),
+        );
+        obj.insert(
+            "carrierPresent".to_string(),
+            json!(report.features.carrier_present),
+        );
+        obj.insert("carrierScore".to_string(), auto_id["carrierScore"].clone());
+        obj.insert("snrDb".to_string(), auto_id["snrDb"].clone());
+        obj.insert(
+            "centerOffsetHz".to_string(),
+            auto_id["centerOffsetHz"].clone(),
+        );
+        obj.insert("peakOffsetHz".to_string(), auto_id["peakOffsetHz"].clone());
+        obj.insert(
+            "spectralSymmetry".to_string(),
+            auto_id["spectralSymmetry"].clone(),
+        );
+        obj.insert("freqDevRmsHz".to_string(), auto_id["freqDevRmsHz"].clone());
+        obj.insert(
+            "fskBimodalityScore".to_string(),
+            auto_id["fskBimodalityScore"].clone(),
+        );
+        obj.insert("decoderHints".to_string(), json!(top.decoders));
+        obj.insert("candidates".to_string(), auto_id["candidates"].clone());
+        if let Some(bp) = bandplan_annotation_for_freq(requested_center, region) {
+            obj.insert("bandplan".to_string(), bp);
+        }
+        self.attach_source_meta(&mut obj);
+        Ok(Value::Object(obj))
+    }
+
+    fn handle_decode(&mut self, args: &Value) -> (Value, bool) {
+        let protocol = args.get("protocol").and_then(Value::as_str).unwrap_or("");
+        let Some(spec) = DecoderRegistry.get(protocol) else {
+            return (
+                json!({ "error": format!("unknown protocol: {protocol}") }),
+                true,
+            );
+        };
+        let requested_freq = match optional_freq_arg(args, "freqHz") {
+            Ok(f) => f,
+            Err(err) => return (json!({ "error": err }), true),
+        };
+        if spec.status == DecoderStatus::Planned {
+            return not_implemented(
+                "rf_decode",
+                &format!("decoder '{}' is planned and not yet implemented", spec.id),
+                &json!({ "protocol": spec.id }),
+            );
+        }
+        if spec.id == "meteor-lrpt" {
+            return not_implemented(
+                "rf_decode",
+                "meteor-lrpt demodulator is unfinished and does not recover frames yet",
+                &json!({ "protocol": spec.id }),
+            );
+        }
+        if let Err(err) = self.require_device() {
+            return (json!({ "error": err, "protocol": spec.id }), true);
+        }
+
+        let duration_ms = match args.get("durationMs") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_u64() {
+                Some(ms) if (200..=30_000).contains(&ms) => Some(ms),
+                _ => {
+                    return (
+                        json!({ "error": "invalid durationMs: expected integer in 200..=30000" }),
+                        true,
+                    );
+                }
+            },
+        };
+
+        let result = self.run_decode_on_source(spec, requested_freq, duration_ms);
+        match result {
+            Ok(payload) => (payload, false),
+            Err(err) => (json!({ "error": err, "protocol": spec.id }), true),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run_decode_on_source(
+        &mut self,
+        spec: &cq_decoders::DecoderSpec,
+        requested_freq: Option<f64>,
+        duration_ms: Option<u64>,
+    ) -> Result<Value, String> {
+        let default_ms = match spec.id {
+            "ft8" | "ft4" => 15_000,
+            _ => 2_000,
+        };
+        let mut warnings = Vec::new();
+        let mut events = Vec::new();
+        let mut samples_processed = 0u64;
+        let actual_sr;
+        let center_freq_hz;
+        let channels_hz;
+
+        let slots = match &mut self.source {
+            McpSource::None => return Err(NO_DEVICE_ERROR.to_string()),
+            McpSource::SigMf {
+                path,
+                sample_rate_hz: meta_sr,
+                center_freq_hz: meta_center,
+                ..
+            } => {
+                let DecodedInput::Iq(mut reader) = open_decode_input(path, None, *meta_sr)? else {
+                    return Err(format!("'{path}' is not a SigMF recording"));
+                };
+                actual_sr = reader.sample_rate_hz();
+                let target_hz = requested_freq.map(|f| f.round() as u64);
+                center_freq_hz = reader
+                    .center_freq_hz()
+                    .or(*meta_center)
+                    .or(target_hz)
+                    .unwrap_or_else(|| spec.default_freq_hz(self.region));
+                let time = reader
+                    .start_utc()
+                    .and_then(parse_utc)
+                    .map_or(TimeBase::Relative, TimeBase::Utc);
+                let mut session =
+                    DecodeSession::for_iq(spec, actual_sr, center_freq_hz, target_hz, time)
+                        .map_err(|e| e.to_string())?;
+                channels_hz = session.channel_freqs_hz();
+                let cap_ms = duration_ms.unwrap_or(MAX_SIGMF_DECODE_MS);
+                let mut remaining =
+                    ((cap_ms as f64 / 1_000.0) * f64::from(actual_sr)).round() as u64;
+                let mut hit_cap = false;
+                while remaining > 0 {
+                    let take = remaining.min(STREAM_CHUNK_SAMPLES as u64) as usize;
+                    let chunk = reader.read_iq(take)?;
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    remaining -= chunk.len() as u64;
+                    samples_processed += chunk.len() as u64;
+                    events.extend(session.push_iq(&chunk));
+                    if remaining == 0 && duration_ms.is_none() {
+                        hit_cap = true;
+                    }
+                }
+                if samples_processed == 0 {
+                    return Err(format!("SigMF recording '{path}' delivered no samples"));
+                }
+                if hit_cap {
+                    warnings.push(format!(
+                        "stopped after {MAX_SIGMF_DECODE_MS} ms cap on SigMF recording"
+                    ));
+                }
+                events.extend(session.finish());
+                session.slot_stats()
+            }
+            McpSource::Sim { .. } => {
+                actual_sr = self.sample_rate_hz;
+                let freq = requested_freq
+                    .map_or_else(|| spec.default_freq_hz(self.region), |f| f.round() as u64);
+                let (target, lo_center) = if spec.id == "ais" && requested_freq.is_none() {
+                    (None, 162_000_000)
+                } else {
+                    (Some(freq), freq)
+                };
+                center_freq_hz = lo_center;
+                let mut session = DecodeSession::for_iq(
+                    spec,
+                    actual_sr,
+                    center_freq_hz,
+                    target,
+                    TimeBase::Relative,
+                )
+                .map_err(|e| e.to_string())?;
+                channels_hz = session.channel_freqs_hz();
+                let mut sim = SimDevice::multi_carrier_preset(
+                    center_freq_hz,
+                    actual_sr,
+                    cq_hw::DEFAULT_SIM_SEED,
+                );
+                let ms = duration_ms.unwrap_or(default_ms);
+                let mut remaining = ((ms as f64 / 1_000.0) * f64::from(actual_sr)).round() as u64;
+                let block_len = u64::from((actual_sr / 50).max(256));
+                while remaining > 0 {
+                    let take = remaining.min(block_len) as usize;
+                    let block = sim
+                        .read_block(take)
+                        .map_err(|e| format!("failed to read simulated IQ: {e}"))?;
+                    if block.samples.is_empty() {
+                        break;
+                    }
+                    remaining -= block.samples.len() as u64;
+                    samples_processed += block.samples.len() as u64;
+                    events.extend(session.push_iq(&block.samples));
+                }
+                events.extend(session.finish());
+                session.slot_stats()
+            }
+            McpSource::Live {
+                backend,
+                tuned_freq_hz,
+                sample_rate_hz: live_sr,
+                ..
+            } => {
+                actual_sr = *live_sr;
+                let freq = requested_freq
+                    .map_or_else(|| spec.default_freq_hz(self.region), |f| f.round() as u64);
+                let (target, lo_target, bw) = if spec.id == "ais" && requested_freq.is_none() {
+                    (None, 162_000_000, 75_000.0)
+                } else {
+                    (Some(freq), freq, spec.input().rf_bandwidth_hz())
+                };
+                center_freq_hz = plan_lo_hz(lo_target, actual_sr, bw);
+                // Validate tuning/passband before settling or reading samples.
+                let mut session = DecodeSession::for_iq(
+                    spec,
+                    actual_sr,
+                    center_freq_hz,
+                    target,
+                    TimeBase::Utc(now_unix_s()),
+                )
+                .map_err(|e| e.to_string())?;
+                channels_hz = session.channel_freqs_hz();
+                Self::ensure_live_tuned(
+                    backend.as_mut(),
+                    tuned_freq_hz,
+                    actual_sr,
+                    center_freq_hz,
+                )?;
+                self.center_freq_hz = center_freq_hz;
+                // Rebuild with the actual capture start time for UTC-windowed decoders.
+                if let Ok(live_session) = DecodeSession::for_iq(
+                    spec,
+                    actual_sr,
+                    center_freq_hz,
+                    target,
+                    TimeBase::Utc(now_unix_s()),
+                ) {
+                    session = live_session;
+                }
+                let ms = duration_ms.unwrap_or(default_ms);
+                let mut remaining = ((ms as f64 / 1_000.0) * f64::from(actual_sr)).round() as u64;
+                let block_len = u64::from((actual_sr / 50).max(256));
+                while remaining > 0 {
+                    let take = remaining.min(block_len) as usize;
+                    match backend.read_block(take) {
+                        Ok(block) => {
+                            if block.samples.is_empty() {
+                                break;
+                            }
+                            remaining -= block.samples.len() as u64;
+                            samples_processed += block.samples.len() as u64;
+                            events.extend(session.push_iq(&block.samples));
+                        }
+                        Err(HwError::EndOfStream) => break,
+                        Err(err) => return Err(format!("failed to read IQ samples: {err}")),
+                    }
+                }
+                if samples_processed == 0 {
+                    return Err("the receiver delivered no samples".to_string());
+                }
+                events.extend(session.finish());
+                session.slot_stats()
+            }
+        };
+
+        if slots.is_some_and(|s| s.decoded == 0) {
+            warnings.push(format!(
+                "no complete {} slot was captured, so nothing could be decoded",
+                spec.id.to_uppercase()
+            ));
+        }
+
+        let formatted_events: Vec<Value> = events
+            .iter()
+            .map(|e| {
+                json!({
+                    "decoder": e.decoder_id,
+                    "freqHz": e.freq_hz,
+                    "timestampUtc": e.timestamp_utc,
+                    "snrDb": e.snr_db_x10.map(|x| f64::from(x) / 10.0),
+                    "summary": describe_event(e),
+                    "payload": e.payload,
+                })
+            })
+            .collect();
+
+        let mut obj = Map::new();
+        obj.insert("protocol".to_string(), json!(spec.id));
+        obj.insert("status".to_string(), json!(spec.status));
+        obj.insert("freqHz".to_string(), json!(channels_hz.first()));
+        obj.insert("channelsHz".to_string(), json!(channels_hz));
+        obj.insert("centerFreqHz".to_string(), json!(center_freq_hz));
+        obj.insert("sampleRateHz".to_string(), json!(actual_sr));
+        obj.insert("samplesProcessed".to_string(), json!(samples_processed));
+        obj.insert("decodedCount".to_string(), json!(events.len()));
+        if let Some(s) = slots {
+            obj.insert("slotsDecoded".to_string(), json!(s.decoded));
+            obj.insert("slotsPartial".to_string(), json!(s.partial));
+        }
+        if !warnings.is_empty() {
+            obj.insert("warnings".to_string(), json!(warnings));
+        }
+        obj.insert("events".to_string(), json!(formatted_events));
+        self.attach_source_meta(&mut obj);
+        Ok(Value::Object(obj))
+    }
+
+    fn handle_listen(&mut self, args: &Value) -> (Value, bool) {
+        let freq = match freq_arg(args, self.center_freq_hz as f64) {
+            Ok(f) => f,
+            Err(err) => return (json!({ "error": err }), true),
+        };
+        if let Err(err) = self.require_device() {
+            return (json!({ "error": err, "freqHz": freq }), true);
+        }
+        let format = args
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("wav")
+            .to_ascii_lowercase();
+        if format == "opus" {
+            return not_implemented(
+                "rf_listen",
+                "ogg-opus encoding requires a linked Opus encoder; use format 'wav'",
+                &json!({ "freqHz": freq, "format": "opus" }),
+            );
+        }
+        if format != "wav" {
+            return (
+                json!({ "error": format!("unsupported format '{format}': expected 'wav'") }),
+                true,
+            );
+        }
+        let mode_str = args
+            .get("mode")
+            .and_then(Value::as_str)
+            .map_or_else(|| self.mode.clone(), str::to_string);
+        if mode_str.eq_ignore_ascii_case("raw") || mode_str.eq_ignore_ascii_case("raw_iq") {
+            return (
+                json!({ "error": "raw mode has no audio; use `cq-sentinel record` to capture IQ" }),
+                true,
+            );
+        }
+        let Some(receive_mode) = ReceiveMode::parse(&mode_str) else {
+            return (
+                json!({ "error": format!("unknown mode '{mode_str}' (expected wfm, wfm_us, nfm, am, sam, usb, lsb, or cw)") }),
+                true,
+            );
+        };
+        let duration_s = match args.get("durationSec") {
+            None | Some(Value::Null) => 1.0,
+            Some(v) => match v.as_f64() {
+                Some(d) if d.is_finite() && (0.5..=60.0).contains(&d) => d,
+                _ => {
+                    return (
+                        json!({ "error": "invalid durationSec: expected finite value in 0.5..=60.0" }),
+                        true,
+                    );
+                }
+            },
+        };
+
+        match self.run_listen_on_source(freq.round() as u64, receive_mode, &mode_str, duration_s) {
+            Ok(payload) => (payload, false),
+            Err(err) => (json!({ "error": err, "freqHz": freq }), true),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run_listen_on_source(
+        &mut self,
+        target_freq_hz: u64,
+        receive_mode: ReceiveMode,
+        mode_str: &str,
+        duration_s: f64,
+    ) -> Result<Value, String> {
+        let clips_dir = default_clips_dir();
+        fs::create_dir_all(&clips_dir)
+            .map_err(|e| format!("failed to create clips dir '{}': {e}", clips_dir.display()))?;
+        let seq = CLIP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let wav_path = clips_dir.join(format!(
+            "cq-mcp-{}-{}-{target_freq_hz}-{seq}.wav",
+            std::process::id(),
+            (now_unix_s() * 1_000.0) as u64
+        ));
+
+        let mut writer = WavWriter::create(&wav_path, AUDIO_RATE_HZ, 1, AudioFormat::WavPcm16)
+            .map_err(|e| format!("failed to create WAV '{}': {e}", wav_path.display()))?;
+
+        let mut noise_floor_dbfs: Option<f32> = None;
+        let mut audio_buf = Vec::new();
+        let mut all_audio_stats_sq = 0.0_f64;
+        let mut all_audio_peak = 0.0_f32;
+        let mut audio_frames = 0u64;
+        let mut samples_processed = 0u64;
+
+        let mut measure_floor = |iq: &[Complex32]| {
+            if noise_floor_dbfs.is_none() && iq.len() >= 64 {
+                if let Ok(fft_size) = power_of_two_fft_size(iq.len(), SURVEY_FFT_SIZE) {
+                    let mut eng = SpectrumEngine::new(SpectrumConfig {
+                        fft_size,
+                        window: WindowType::Hann,
+                        avg_alpha: 0.0,
+                        offset_db: 0.0,
+                    });
+                    eng.process_block(&iq[..fft_size]);
+                    let nf = eng.noise_floor_dbfs();
+                    if nf.is_finite() {
+                        noise_floor_dbfs = Some(nf);
+                    }
+                }
+            }
+        };
+
+        let mut write_audio = |chunk: &[f32]| -> Result<(), String> {
+            for &s in chunk {
+                if s.is_finite() {
+                    all_audio_stats_sq += f64::from(s) * f64::from(s);
+                    all_audio_peak = all_audio_peak.max(s.abs());
+                }
+            }
+            audio_frames += chunk.len() as u64;
+            writer
+                .write_samples(chunk)
+                .map_err(|e| format!("failed to write WAV audio: {e}"))
+        };
+
+        let (actual_sr, center_freq_hz, ctcss_hz, power_dbfs) = match &mut self.source {
+            McpSource::None => {
+                let _ = fs::remove_file(&wav_path);
+                return Err(NO_DEVICE_ERROR.to_string());
+            }
+            McpSource::SigMf {
+                path,
+                sample_rate_hz: meta_sr,
+                center_freq_hz: meta_center,
+                ..
+            } => {
+                let mut reader = match open_decode_input(path, None, *meta_sr) {
+                    Ok(DecodedInput::Iq(r)) => r,
+                    Ok(DecodedInput::Audio { .. }) => {
+                        let _ = fs::remove_file(&wav_path);
+                        return Err(format!("'{path}' is not a SigMF recording"));
+                    }
+                    Err(e) => {
+                        let _ = fs::remove_file(&wav_path);
+                        return Err(e);
+                    }
+                };
+                let sr = reader.sample_rate_hz();
+                let center = reader
+                    .center_freq_hz()
+                    .or(*meta_center)
+                    .unwrap_or(target_freq_hz);
+                let mut receiver =
+                    match AudioReceiver::new(receive_mode, sr, center, target_freq_hz) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let _ = fs::remove_file(&wav_path);
+                            return Err(e.to_string());
+                        }
+                    };
+                let mut remaining = (duration_s * f64::from(sr)).round() as u64;
+                while remaining > 0 {
+                    let take = remaining.min(STREAM_CHUNK_SAMPLES as u64) as usize;
+                    let chunk = match reader.read_iq(take) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            let _ = fs::remove_file(&wav_path);
+                            return Err(e);
+                        }
+                    };
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    measure_floor(&chunk);
+                    remaining -= chunk.len() as u64;
+                    samples_processed += chunk.len() as u64;
+                    audio_buf.clear();
+                    receiver.process(&chunk, &mut audio_buf);
+                    if let Err(e) = write_audio(&audio_buf) {
+                        let _ = fs::remove_file(&wav_path);
+                        return Err(e);
+                    }
+                }
+                (sr, center, receiver.ctcss_hz(), receiver.mean_power_dbfs())
+            }
+            McpSource::Sim { .. } => {
+                let sr = self.sample_rate_hz;
+                let center = target_freq_hz;
+                let mut receiver =
+                    match AudioReceiver::new(receive_mode, sr, center, target_freq_hz) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let _ = fs::remove_file(&wav_path);
+                            return Err(e.to_string());
+                        }
+                    };
+                let mut sim = SimDevice::multi_carrier_preset(center, sr, cq_hw::DEFAULT_SIM_SEED);
+                let mut remaining = (duration_s * f64::from(sr)).round() as u64;
+                let block_len = u64::from((sr / 50).max(256));
+                while remaining > 0 {
+                    let take = remaining.min(block_len) as usize;
+                    let block = match sim.read_block(take) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            let _ = fs::remove_file(&wav_path);
+                            return Err(format!("failed to read simulated IQ: {e}"));
+                        }
+                    };
+                    if block.samples.is_empty() {
+                        break;
+                    }
+                    measure_floor(&block.samples);
+                    remaining -= block.samples.len() as u64;
+                    samples_processed += block.samples.len() as u64;
+                    audio_buf.clear();
+                    receiver.process(&block.samples, &mut audio_buf);
+                    if let Err(e) = write_audio(&audio_buf) {
+                        let _ = fs::remove_file(&wav_path);
+                        return Err(e);
+                    }
+                }
+                (sr, center, receiver.ctcss_hz(), receiver.mean_power_dbfs())
+            }
+            McpSource::Live {
+                backend,
+                tuned_freq_hz,
+                sample_rate_hz: live_sr,
+                ..
+            } => {
+                let sr = *live_sr;
+                let center = plan_lo_hz(target_freq_hz, sr, f64::from(receive_mode.bandwidth_hz()));
+                let mut receiver =
+                    match AudioReceiver::new(receive_mode, sr, center, target_freq_hz) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let _ = fs::remove_file(&wav_path);
+                            return Err(e.to_string());
+                        }
+                    };
+                if let Err(e) = Self::ensure_live_tuned(backend.as_mut(), tuned_freq_hz, sr, center)
+                {
+                    let _ = fs::remove_file(&wav_path);
+                    return Err(e);
+                }
+                self.center_freq_hz = center;
+                let mut remaining = (duration_s * f64::from(sr)).round() as u64;
+                let block_len = u64::from((sr / 50).max(256));
+                while remaining > 0 {
+                    let take = remaining.min(block_len) as usize;
+                    match backend.read_block(take) {
+                        Ok(block) => {
+                            if block.samples.is_empty() {
+                                break;
+                            }
+                            measure_floor(&block.samples);
+                            remaining -= block.samples.len() as u64;
+                            samples_processed += block.samples.len() as u64;
+                            audio_buf.clear();
+                            receiver.process(&block.samples, &mut audio_buf);
+                            if let Err(e) = write_audio(&audio_buf) {
+                                let _ = fs::remove_file(&wav_path);
+                                return Err(e);
+                            }
+                        }
+                        Err(HwError::EndOfStream) => break,
+                        Err(e) => {
+                            let _ = fs::remove_file(&wav_path);
+                            return Err(format!("failed to read IQ samples: {e}"));
+                        }
+                    }
+                }
+                (sr, center, receiver.ctcss_hz(), receiver.mean_power_dbfs())
+            }
+        };
+
+        if let Err(e) = writer.finalize() {
+            let _ = fs::remove_file(&wav_path);
+            return Err(format!(
+                "failed to finalize WAV '{}': {e}",
+                wav_path.display()
+            ));
+        }
+        if audio_frames == 0 || samples_processed == 0 {
+            let _ = fs::remove_file(&wav_path);
+            return Err("the source delivered no demodulated audio frames".to_string());
+        }
+
+        let rms = (all_audio_stats_sq / audio_frames as f64).sqrt() as f32;
+        let audio_rms_dbfs = if rms > 1.0e-12 {
+            20.0 * rms.log10()
+        } else {
+            cq_dsp::DBFS_FLOOR
+        };
+        let audio_peak_dbfs = if all_audio_peak > 1.0e-12 {
+            20.0 * all_audio_peak.log10()
+        } else {
+            cq_dsp::DBFS_FLOOR
+        };
+        let snr_db = noise_floor_dbfs.and_then(|nf| {
+            let diff = power_dbfs - nf;
+            diff.is_finite().then(|| round_to(diff, 100.0))
+        });
+
+        let mut obj = Map::new();
+        obj.insert("freqHz".to_string(), json!(target_freq_hz));
+        obj.insert("centerFreqHz".to_string(), json!(center_freq_hz));
+        obj.insert("mode".to_string(), json!(mode_str));
+        obj.insert(
+            "bandwidthHz".to_string(),
+            json!(receive_mode.bandwidth_hz()),
+        );
+        obj.insert("sampleRateHz".to_string(), json!(actual_sr));
+        obj.insert("audioRateHz".to_string(), json!(AUDIO_RATE_HZ));
+        obj.insert(
+            "durationSec".to_string(),
+            json!((audio_frames as f64 / f64::from(AUDIO_RATE_HZ) * 1000.0).round() / 1000.0),
+        );
+        obj.insert("audioFrames".to_string(), json!(audio_frames));
+        obj.insert("samplesProcessed".to_string(), json!(samples_processed));
+        obj.insert("wavPath".to_string(), json!(wav_path.display().to_string()));
+        obj.insert("format".to_string(), json!("wav"));
+        obj.insert("powerDbfs".to_string(), json!(round_to(power_dbfs, 100.0)));
+        obj.insert(
+            "noiseFloorDbfs".to_string(),
+            json!(noise_floor_dbfs.map(|nf| round_to(nf, 100.0))),
+        );
+        obj.insert("snrDb".to_string(), json!(snr_db));
+        obj.insert(
+            "audioRmsDbfs".to_string(),
+            json!(round_to(audio_rms_dbfs, 100.0)),
+        );
+        obj.insert(
+            "audioPeakDbfs".to_string(),
+            json!(round_to(audio_peak_dbfs, 100.0)),
+        );
+        obj.insert("ctcssHz".to_string(), json!(ctcss_hz));
+        self.attach_source_meta(&mut obj);
+        Ok(Value::Object(obj))
+    }
+
+    fn handle_tune(&mut self, args: &Value) -> (Value, bool) {
+        let freq = match optional_freq_arg(args, "freqHz") {
+            Ok(Some(f)) => f.round() as u64,
+            Ok(None) => self.center_freq_hz,
+            Err(err) => return (json!({ "error": err }), true),
+        };
+        if let Err(err) = self.require_device() {
+            return (json!({ "error": err }), true);
+        }
+
+        let mut next_mode = self.mode.clone();
+        let mut next_bw = self.bandwidth_hz;
+        if let Some(m) = args.get("mode").and_then(Value::as_str) {
+            if m.eq_ignore_ascii_case("raw") || m.eq_ignore_ascii_case("raw_iq") {
+                next_mode = "raw".to_string();
+            } else if let Some(rm) = ReceiveMode::parse(m) {
+                next_mode = m.to_ascii_lowercase();
+                next_bw = rm.bandwidth_hz();
+            } else {
+                return (
+                    json!({
+                        "error": format!("unknown mode '{m}' (expected wfm, wfm_us, nfm, am, sam, usb, lsb, cw, or raw)")
+                    }),
+                    true,
+                );
+            }
+        }
+        if let Some(bw_val) = args.get("bandwidthHz") {
+            let Some(bw) = bw_val.as_f64() else {
+                return (
+                    json!({ "error": "invalid bandwidthHz: expected number" }),
+                    true,
+                );
+            };
+            if !bw.is_finite() || !(1.0..=100_000_000.0).contains(&bw) {
+                return (
+                    json!({ "error": "invalid bandwidthHz: expected finite value in 1..=100000000 Hz" }),
+                    true,
+                );
+            }
+            next_bw = bw.round() as u32;
+        }
+
+        let (hardware_tuned, warning) = match &mut self.source {
+            McpSource::None => return (json!({ "error": NO_DEVICE_ERROR }), true),
+            McpSource::Sim { .. } => (false, Some(SIMULATED_WARNING.to_string())),
+            McpSource::SigMf {
+                sample_rate_hz: meta_sr,
+                center_freq_hz: meta_center,
+                ..
+            } => {
+                if let Err(err) =
+                    sigmf_bounds_check(*meta_center, *meta_sr, freq as f64, freq as f64)
+                {
+                    return (json!({ "error": err }), true);
+                }
+                (
+                    false,
+                    Some("SigMF recordings cannot be retuned; updated target frequency within capture passband".to_string()),
+                )
+            }
+            McpSource::Live {
+                backend,
+                tuned_freq_hz,
+                ..
+            } => {
+                if let Err(err) = backend.tune(freq) {
+                    return (
+                        json!({ "error": format!("failed to tune receiver to {freq} Hz: {err}") }),
+                        true,
+                    );
+                }
+                *tuned_freq_hz = Some(freq);
+                (true, None)
+            }
+        };
+
+        self.center_freq_hz = freq;
+        self.mode = next_mode;
+        self.bandwidth_hz = next_bw;
+
+        let mut obj = Map::new();
+        obj.insert("freqHz".to_string(), json!(self.center_freq_hz));
+        obj.insert("mode".to_string(), json!(self.mode));
+        obj.insert("bandwidthHz".to_string(), json!(self.bandwidth_hz));
+        obj.insert("hardwareTuned".to_string(), json!(hardware_tuned));
+        if let Some(id) = self.source.device_id() {
+            obj.insert("source".to_string(), json!(id));
+        }
+        obj.insert("simulated".to_string(), json!(self.source.is_simulated()));
+        if let Some(w) = warning {
+            obj.insert("warning".to_string(), json!(w));
+        }
+        (Value::Object(obj), false)
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn handle_tool_call(&mut self, id: &Value, params: &Value) -> Value {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let args = params
@@ -401,227 +1785,52 @@ impl McpServer {
                     .devices()
                     .map(|d| json!({ "id": d.id, "label": d.label, "driver": d.driver, "role": d.role, "canTx": false }))
                     .collect();
+                let active_lease = self
+                    .source
+                    .device_id()
+                    .and_then(|dev_id| self.arbiter.active_lease(dev_id));
                 let health = if include_health {
                     Some(run_host_diagnostics())
                 } else {
                     None
                 };
-                (
-                    json!({
-                        "safetyMode": self.safety_mode,
-                        "realRfTxAllowed": false,
-                        "ituRegion": self.region,
-                        "centerFreqHz": self.center_freq_hz,
-                        "sampleRateHz": self.sample_rate_hz,
-                        "mode": self.mode,
-                        "devices": devices,
-                        "activeLease": self.arbiter.active_lease("sim:0"),
-                        "attachedSession": self.attached_session,
-                        "sessionPath": self.session_path.display().to_string(),
-                        "health": health,
-                    }),
-                    false,
-                )
+                let mut obj = Map::new();
+                obj.insert("safetyMode".to_string(), json!(self.safety_mode));
+                obj.insert("realRfTxAllowed".to_string(), json!(false));
+                obj.insert("ituRegion".to_string(), json!(self.region));
+                obj.insert(
+                    "deviceConfigured".to_string(),
+                    json!(self.source.is_configured()),
+                );
+                obj.insert("device".to_string(), json!(self.source.uri_label()));
+                obj.insert("simulated".to_string(), json!(self.source.is_simulated()));
+                obj.insert("centerFreqHz".to_string(), json!(self.center_freq_hz));
+                obj.insert("sampleRateHz".to_string(), json!(self.sample_rate_hz));
+                obj.insert("mode".to_string(), json!(self.mode));
+                obj.insert("bandwidthHz".to_string(), json!(self.bandwidth_hz));
+                obj.insert("devices".to_string(), json!(devices));
+                obj.insert("activeLease".to_string(), json!(active_lease));
+                obj.insert("attachedSession".to_string(), json!(self.attached_session));
+                obj.insert(
+                    "sessionPath".to_string(),
+                    json!(self.session_path.display().to_string()),
+                );
+                obj.insert("health".to_string(), json!(health));
+                if self.source.is_simulated() {
+                    obj.insert("warning".to_string(), json!(SIMULATED_WARNING));
+                }
+                (Value::Object(obj), false)
             }
-            "rf_survey_band" => {
-                let start = match args.get("startHz").and_then(Value::as_f64) {
-                    Some(v) => match validate_freq_hz(v, "startHz") {
-                        Ok(f) => f,
-                        Err(err) => {
-                            return Self::wrap_tool_result(id, &json!({ "error": err }), true);
-                        }
-                    },
-                    None if args.get("startHz").is_some() => {
-                        return Self::wrap_tool_result(
-                            id,
-                            &json!({ "error": "invalid startHz: expected number" }),
-                            true,
-                        );
-                    }
-                    None => 144_000_000.0,
-                };
-                let end = match args.get("endHz").and_then(Value::as_f64) {
-                    Some(v) => match validate_freq_hz(v, "endHz") {
-                        Ok(f) => f,
-                        Err(err) => {
-                            return Self::wrap_tool_result(id, &json!({ "error": err }), true);
-                        }
-                    },
-                    None if args.get("endHz").is_some() => {
-                        return Self::wrap_tool_result(
-                            id,
-                            &json!({ "error": "invalid endHz: expected number" }),
-                            true,
-                        );
-                    }
-                    None => 146_000_000.0,
-                };
-                if end <= start {
-                    return Self::wrap_tool_result(
-                        id,
-                        &json!({ "error": "invalid band range: endHz must be greater than startHz" }),
-                        true,
-                    );
-                }
-                if end - start > f64::from(self.sample_rate_hz) {
-                    return Self::wrap_tool_result(
-                        id,
-                        &json!({
-                            "error": format!(
-                                "range is wider than one {} Hz window and rf_survey_band does not \
-                                 sweep yet; ask for a narrower range or use `cq-sentinel scan`",
-                                self.sample_rate_hz
-                            ),
-                        }),
-                        true,
-                    );
-                }
-                let top_k = args.get("topK").and_then(Value::as_u64).unwrap_or(8) as usize;
-                let region = parse_itu_region_value(
-                    args.get("region").or_else(|| args.get("ituRegion")),
-                    self.region,
-                );
-                let center = ((start + end) * 0.5).round() as u64;
-                let mut sim = SimDevice::multi_carrier_preset(
-                    center,
-                    self.sample_rate_hz,
-                    cq_hw::DEFAULT_SIM_SEED,
-                );
-                let fft_size = 1024usize;
-                let block = sim.read_block(fft_size).expect("sim block");
-                let mut eng = SpectrumEngine::new(SpectrumConfig {
-                    fft_size,
-                    window: WindowType::Hann,
-                    avg_alpha: 0.0,
-                    offset_db: 0.0,
-                });
-                let report =
-                    identify_with_spectrum(&block.samples, self.sample_rate_hz as f32, &mut eng);
-                let floor = eng.noise_floor_dbfs();
-                let peaks = find_top_peaks(
-                    eng.last_dbfs(),
-                    floor,
-                    center as f64,
-                    f64::from(self.sample_rate_hz),
-                    top_k.clamp(1, 20),
-                );
-                let auto_id = auto_id_to_json(&report);
-                let mut obj = json!({
-                    "startHz": start,
-                    "endHz": end,
-                    "noiseFloorDbfs": (floor * 100.0).round() / 100.0,
-                    "peaks": peaks,
-                    "autoId": auto_id,
-                    "source": "sim:0",
-                    "simulated": true,
-                    "warning": SIMULATED_WARNING,
-                });
-                if let Some(bp) = bandplan_annotation_for_freq(center, region) {
-                    if let Some(map) = obj.as_object_mut() {
-                        map.insert("bandplan".to_string(), bp);
-                    }
-                }
-                (obj, false)
-            }
-            "rf_identify_signal" => {
-                let freq = match args.get("freqHz").and_then(Value::as_f64) {
-                    Some(v) => match validate_freq_hz(v, "freqHz") {
-                        Ok(f) => f,
-                        Err(err) => {
-                            return Self::wrap_tool_result(id, &json!({ "error": err }), true);
-                        }
-                    },
-                    None if args.get("freqHz").is_some() => {
-                        return Self::wrap_tool_result(
-                            id,
-                            &json!({ "error": "invalid freqHz: expected number" }),
-                            true,
-                        );
-                    }
-                    None => self.center_freq_hz as f64,
-                };
-                let region = parse_itu_region_value(
-                    args.get("region").or_else(|| args.get("ituRegion")),
-                    self.region,
-                );
-                let center = freq.round().max(0.0) as u64;
-                let mut sim = SimDevice::multi_carrier_preset(
-                    center,
-                    self.sample_rate_hz,
-                    cq_hw::DEFAULT_SIM_SEED,
-                );
-                let fft_size = 1024usize;
-                let block = sim.read_block(fft_size).expect("sim block");
-                let mut eng = SpectrumEngine::new(SpectrumConfig {
-                    fft_size,
-                    window: WindowType::Hann,
-                    avg_alpha: 0.0,
-                    offset_db: 0.0,
-                });
-                let report =
-                    identify_with_spectrum(&block.samples, self.sample_rate_hz as f32, &mut eng);
-                let auto_id = auto_id_to_json(&report);
-                let top = report.top_candidate();
-                let mut obj = json!({
-                    "freqHz": freq,
-                    "sampleRateHz": self.sample_rate_hz,
-                    "modulation": top.mode.as_str(),
-                    "confidence": auto_id["confidence"],
-                    "estimatedObwHz": auto_id["obw99Hz"],
-                    "obw99Hz": auto_id["obw99Hz"],
-                    "paprDb": auto_id["paprDb"],
-                    "spectralFlatness": auto_id["spectralFlatness"],
-                    "envelopeVariation": auto_id["envelopeVariation"],
-                    "constantEnvelopeScore": auto_id["constantEnvelopeScore"],
-                    "carrierPresent": report.features.carrier_present,
-                    "carrierScore": auto_id["carrierScore"],
-                    "snrDb": auto_id["snrDb"],
-                    "centerOffsetHz": auto_id["centerOffsetHz"],
-                    "peakOffsetHz": auto_id["peakOffsetHz"],
-                    "spectralSymmetry": auto_id["spectralSymmetry"],
-                    "freqDevRmsHz": auto_id["freqDevRmsHz"],
-                    "fskBimodalityScore": auto_id["fskBimodalityScore"],
-                    "decoderHints": top.decoders,
-                    "candidates": auto_id["candidates"],
-                    "source": "sim:0",
-                    "simulated": true,
-                    "warning": SIMULATED_WARNING,
-                });
-                if let Some(bp) = bandplan_annotation_for_freq(center, region) {
-                    if let Some(map) = obj.as_object_mut() {
-                        map.insert("bandplan".to_string(), bp);
-                    }
-                }
-                (obj, false)
-            }
-            "rf_decode" => {
-                let protocol = args.get("protocol").and_then(Value::as_str).unwrap_or("");
-                let Some(spec) = DecoderRegistry.get(protocol) else {
-                    return Self::wrap_tool_result(
-                        id,
-                        &json!({ "error": format!("unknown protocol: {protocol}") }),
-                        true,
-                    );
-                };
-                match freq_arg(&args, spec.default_freq_hz(self.region) as f64) {
-                    Ok(freq) => not_implemented(
-                        "rf_decode",
-                        "it cannot receive or decode anything over MCP yet; use \
-                         `cq-sentinel decode --decoder <id> --input <file>` or `--device <uri>`",
-                        &json!({ "protocol": spec.id, "freqHz": freq }),
-                    ),
-                    Err(err) => (json!({ "error": err }), true),
-                }
-            }
-            "rf_listen" => match freq_arg(&args, self.center_freq_hz as f64) {
-                Ok(freq) => not_implemented(
-                    "rf_listen",
-                    "no receiver is attached to MCP, so there is no audio or SNR to report; use \
-                     `cq-sentinel tune`",
-                    &json!({ "freqHz": freq }),
-                ),
+            "rf_survey_band" => match self.handle_survey_band(&args) {
+                Ok(payload) => (payload, false),
                 Err(err) => (json!({ "error": err }), true),
             },
+            "rf_identify_signal" => match self.handle_identify_signal(&args) {
+                Ok(payload) => (payload, false),
+                Err(err) => (json!({ "error": err }), true),
+            },
+            "rf_decode" => self.handle_decode(&args),
+            "rf_listen" => self.handle_listen(&args),
             "rf_satellite" => {
                 let action = args
                     .get("action")
@@ -661,60 +1870,18 @@ impl McpServer {
                     true,
                 )
             }
-            "rf_tune" => {
-                let freq = match args.get("freqHz").and_then(Value::as_f64) {
-                    Some(v) => match validate_freq_hz(v, "freqHz") {
-                        Ok(f) => f.round() as u64,
-                        Err(err) => {
-                            return Self::wrap_tool_result(id, &json!({ "error": err }), true);
-                        }
-                    },
-                    None if args.get("freqHz").is_some() => {
-                        return Self::wrap_tool_result(
-                            id,
-                            &json!({ "error": "invalid freqHz: expected number" }),
-                            true,
-                        );
-                    }
-                    None => self.center_freq_hz,
-                };
-                if let Some(m) = args.get("mode").and_then(Value::as_str) {
-                    self.mode = m.to_string();
-                }
-                if let Some(bw_val) = args.get("bandwidthHz") {
-                    let Some(bw) = bw_val.as_f64() else {
-                        return Self::wrap_tool_result(
-                            id,
-                            &json!({ "error": "invalid bandwidthHz: expected number" }),
-                            true,
-                        );
-                    };
-                    if !bw.is_finite() || !(1.0..=100_000_000.0).contains(&bw) {
-                        return Self::wrap_tool_result(
-                            id,
-                            &json!({ "error": "invalid bandwidthHz: expected finite value in 1..=100000000 Hz" }),
-                            true,
-                        );
-                    }
-                    self.bandwidth_hz = bw.round() as u32;
-                }
-                self.center_freq_hz = freq;
-                (
-                    json!({
-                        "freqHz": self.center_freq_hz,
-                        "mode": self.mode,
-                        "bandwidthHz": self.bandwidth_hz,
-                        "hardwareTuned": false,
-                        "warning": "only the MCP session defaults changed; no receiver was tuned",
-                    }),
-                    false,
-                )
-            }
+            "rf_tune" => self.handle_tune(&args),
             "rf_vfo" => match args.get("action").and_then(Value::as_str) {
-                None | Some("list") => (
-                    json!({ "action": "list", "slices": self.arbiter.slices("sim:0"), "simulated": true }),
-                    false,
-                ),
+                None | Some("list") => match self.source.device_id() {
+                    Some(dev_id) => {
+                        let mut obj = Map::new();
+                        obj.insert("action".to_string(), json!("list"));
+                        obj.insert("slices".to_string(), json!(self.arbiter.slices(dev_id)));
+                        self.attach_source_meta(&mut obj);
+                        (Value::Object(obj), false)
+                    }
+                    None => (json!({ "error": NO_DEVICE_ERROR }), true),
+                },
                 Some(action) => not_implemented(
                     "rf_vfo",
                     "only action 'list' exists; no slice was changed",
@@ -723,7 +1890,7 @@ impl McpServer {
             },
             "rf_record_replay" => not_implemented(
                 "rf_record_replay",
-                "nothing was recorded or replayed; use `cq-sentinel record`",
+                "nothing was recorded or replayed; use `cq-sentinel record` or `cq-sentinel serve`",
                 &json!({ "action": args.get("action") }),
             ),
             "rf_sentinel" => not_implemented(
@@ -862,13 +2029,24 @@ pub fn serve_mcp_reader_writer(
 }
 
 /// Run the stdio JSON-RPC 2.0 MCP server loop until EOF.
-pub fn run_mcp_stdio(allow_loopback_tx: bool, session_path: Option<PathBuf>) -> ExitCode {
+pub fn run_mcp_stdio(
+    allow_loopback_tx: bool,
+    session_path: Option<PathBuf>,
+    device: Option<&str>,
+    sample_rate_hz: u32,
+) -> ExitCode {
     let safety = if allow_loopback_tx {
         McpSafetyMode::LoopbackTx
     } else {
         McpSafetyMode::RxOnly
     };
-    let mut server = McpServer::new(safety, session_path);
+    let mut server = match McpServer::with_device(safety, session_path, device, sample_rate_hz) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("cq-sentinel mcp: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut in_reader = stdin.lock();
@@ -885,6 +2063,11 @@ pub fn run_mcp_stdio(allow_loopback_tx: bool, session_path: Option<PathBuf>) -> 
 mod tests {
     use super::*;
     use crate::cli_ops::sample_tle_at;
+
+    fn sim_server(safety: McpSafetyMode) -> McpServer {
+        McpServer::with_device(safety, None, Some("sim"), DEFAULT_SAMPLE_RATE_HZ)
+            .expect("sim server")
+    }
 
     fn call_line(server: &mut McpServer, raw: &str) -> Value {
         let reply = server.handle_line(raw).expect("expected JSON-RPC reply");
@@ -921,26 +2104,22 @@ mod tests {
     fn handle_line_handles_malformed_invalid_unknown_and_notifications() {
         let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
 
-        // Blank lines and notifications produce no output.
         assert!(server.handle_line("").is_none());
         assert!(server.handle_line("   \t  ").is_none());
         assert!(server
             .handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .is_none());
 
-        // Malformed JSON -> -32700 Parse error.
         let parse_err = call_line(&mut server, "{not valid json");
         assert_eq!(parse_err["id"], Value::Null);
         assert_eq!(parse_err["error"]["code"], -32700);
 
-        // Valid JSON but not an object -> -32600 Invalid Request.
         for non_obj in ["[]", "42", "\"hello\"", "null"] {
             let err = call_line(&mut server, non_obj);
             assert_eq!(err["id"], Value::Null);
             assert_eq!(err["error"]["code"], -32600, "for input {non_obj}");
         }
 
-        // Missing or non-string method -> -32600 Invalid Request preserving id.
         let missing_method = call_line(&mut server, r#"{"jsonrpc":"2.0","id":7}"#);
         assert_eq!(missing_method["id"], 7);
         assert_eq!(missing_method["error"]["code"], -32600);
@@ -949,7 +2128,6 @@ mod tests {
         assert_eq!(non_str_method["id"], 8);
         assert_eq!(non_str_method["error"]["code"], -32600);
 
-        // Unknown string method -> -32601 Method not found.
         let unknown_method = call_line(
             &mut server,
             r#"{"jsonrpc":"2.0","id":9,"method":"no/suchMethod"}"#,
@@ -957,7 +2135,6 @@ mod tests {
         assert_eq!(unknown_method["id"], 9);
         assert_eq!(unknown_method["error"]["code"], -32601);
 
-        // Unknown resource -> -32002.
         let missing_res = call_line(
             &mut server,
             r#"{"jsonrpc":"2.0","id":10,"method":"resources/read","params":{"uri":"ui://missing"}}"#,
@@ -965,7 +2142,6 @@ mod tests {
         assert_eq!(missing_res["id"], 10);
         assert_eq!(missing_res["error"]["code"], -32002);
 
-        // Valid UI panel resource.
         let ok_res = call_line(
             &mut server,
             &json!({
@@ -981,10 +2157,58 @@ mod tests {
     }
 
     #[test]
-    fn handle_tool_call_rejects_unknown_tools_and_invalid_or_missing_arguments() {
+    fn no_device_never_silently_uses_simulator() {
         let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
 
-        // Completely missing params on tools/call.
+        let (_, status, is_err) = call_tool(&mut server, 1, "rf_status_and_hardware", &json!({}));
+        assert!(!is_err);
+        assert_eq!(status["deviceConfigured"], false);
+        assert_eq!(status["simulated"], false);
+        assert_eq!(status["devices"], json!([]));
+
+        for (tool, args) in [
+            (
+                "rf_survey_band",
+                json!({ "startHz": 144_000_000.0, "endHz": 146_000_000.0 }),
+            ),
+            ("rf_identify_signal", json!({ "freqHz": 145_775_000.0 })),
+            ("rf_decode", json!({ "protocol": "aprs" })),
+            (
+                "rf_listen",
+                json!({ "freqHz": 145_775_000.0, "mode": "nfm" }),
+            ),
+            ("rf_tune", json!({ "freqHz": 145_775_000.0 })),
+            ("rf_vfo", json!({ "action": "list" })),
+        ] {
+            let (_, payload, is_err) = call_tool(&mut server, 2, tool, &args);
+            assert!(is_err, "{tool} must error without --device: {payload}");
+            assert!(
+                payload["error"].as_str().unwrap_or("").contains("--device"),
+                "{tool}: {payload}"
+            );
+        }
+
+        // Invalid device URIs fail immediately.
+        assert!(McpServer::with_device(
+            McpSafetyMode::RxOnly,
+            None,
+            Some("bad://host"),
+            DEFAULT_SAMPLE_RATE_HZ
+        )
+        .is_err());
+        assert!(McpServer::with_device(
+            McpSafetyMode::RxOnly,
+            None,
+            Some("sigmf:///nonexistent-file-for-cq-test.sigmf-meta"),
+            DEFAULT_SAMPLE_RATE_HZ
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn handle_tool_call_rejects_unknown_tools_and_invalid_or_missing_arguments() {
+        let mut server = sim_server(McpSafetyMode::RxOnly);
+
         let no_params = call_line(
             &mut server,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call"}"#,
@@ -995,7 +2219,6 @@ mod tests {
             .expect("text");
         assert!(no_params_text.contains("unknown tool"));
 
-        // Unknown tool name.
         let (_, unknown_payload, is_err) = call_tool(&mut server, 2, "rf_nonexistent", &json!({}));
         assert!(is_err);
         assert!(unknown_payload["error"]
@@ -1003,7 +2226,6 @@ mod tests {
             .unwrap_or("")
             .contains("unknown tool"));
 
-        // Missing and unknown protocol on rf_decode.
         let (_, missing_proto, is_err) = call_tool(&mut server, 3, "rf_decode", &json!({}));
         assert!(is_err);
         assert!(missing_proto["error"]
@@ -1016,7 +2238,6 @@ mod tests {
         assert!(is_err);
         assert!(bad_proto["error"].as_str().unwrap_or("").contains("bogus"));
 
-        // Missing and unknown jobId on rf_job_status / rf_job_cancel.
         let (_, st_missing, is_err) = call_tool(&mut server, 5, "rf_job_status", &json!({}));
         assert!(is_err);
         assert!(st_missing["error"]
@@ -1036,7 +2257,6 @@ mod tests {
             .unwrap_or("")
             .contains("job-999"));
 
-        // Non-object arguments must not panic and fall back cleanly.
         let non_obj_args = call_line(
             &mut server,
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"rf_tx_loopback","arguments":"invalid"}}"#,
@@ -1069,7 +2289,6 @@ mod tests {
         assert!(is_err);
         assert_eq!(resp_job["result"]["_meta"]["truncated"], true);
 
-        // Normal satellite prediction also stays strictly within the 4 KB cap.
         let (_sat_resp, sat_payload, is_err) = call_tool(
             &mut server,
             3,
@@ -1086,23 +2305,19 @@ mod tests {
     }
 
     #[test]
-    fn tools_that_do_nothing_say_so_instead_of_faking_a_result() {
-        let mut server = McpServer::new(McpSafetyMode::LoopbackTx, None);
+    fn unsupported_tools_and_options_say_not_implemented() {
+        let mut server = sim_server(McpSafetyMode::LoopbackTx);
         for (tool, args) in [
+            ("rf_decode", json!({ "protocol": "meteor-lrpt" })),
             (
                 "rf_listen",
-                json!({ "freqHz": 145_775_000.0, "mode": "nfm" }),
-            ),
-            ("rf_decode", json!({ "protocol": "aprs" })),
-            (
-                "rf_decode",
-                json!({ "protocol": "aprs", "durationMs": 6_000 }),
+                json!({ "freqHz": 145_775_000.0, "mode": "nfm", "format": "opus" }),
             ),
             (
                 "rf_satellite",
                 json!({ "action": "capture", "satellite": "NOAA 19" }),
             ),
-            ("rf_record_replay", json!({ "action": "record" })),
+            ("rf_record_replay", json!({ "action": "sigmf_start" })),
             ("rf_record_replay", json!({})),
             ("rf_sentinel", json!({ "action": "start" })),
             ("rf_sentinel", json!({})),
@@ -1134,7 +2349,6 @@ mod tests {
         let mut predict = |args: &Value| call_tool(&mut server, 1, "rf_satellite", args);
         let fresh = sample_tle_at(now_unix_s());
 
-        // Without elements there is nothing to predict from, whatever the satellite.
         for sat in ["METEOR-M2 3", "NOAA 19"] {
             let (_, payload, is_err) = predict(&json!({ "action": "predict", "satellite": sat }));
             assert!(is_err);
@@ -1142,12 +2356,10 @@ mod tests {
             assert!(payload.get("passes").is_none());
         }
 
-        // Elements of another satellite are refused, not relabelled.
         let (_, payload, is_err) =
             predict(&json!({ "action": "predict", "satellite": "METEOR-M2 3", "tle": fresh }));
         assert!(is_err, "{payload}");
 
-        // Old elements are refused.
         let stale = sample_tle_at(now_unix_s() - 60.0 * 86_400.0);
         let (_, payload, is_err) =
             predict(&json!({ "action": "predict", "satellite": "NOAA 19", "tle": stale }));
@@ -1171,37 +2383,66 @@ mod tests {
     }
 
     #[test]
-    fn simulator_results_are_labelled_and_never_cover_less_than_asked() {
-        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+    fn simulator_results_are_labelled_and_multi_hop_survey_works() {
+        let mut server = sim_server(McpSafetyMode::RxOnly);
         for (tool, args) in [
             ("rf_identify_signal", json!({ "freqHz": 145_775_000.0 })),
             (
                 "rf_survey_band",
                 json!({ "startHz": 144e6, "endHz": 146e6 }),
             ),
+            (
+                "rf_decode",
+                json!({ "protocol": "aprs", "durationMs": 200 }),
+            ),
         ] {
             let (_, payload, is_err) = call_tool(&mut server, 1, tool, &args);
-            assert!(!is_err);
+            assert!(!is_err, "{tool}: {payload}");
             assert_eq!(payload["simulated"], true, "{tool}");
             let warning = payload["warning"].as_str().unwrap_or("");
             assert!(warning.contains("SIMULATED"), "{tool}: {payload}");
         }
 
-        let wide = json!({ "startHz": 88e6, "endHz": 108e6 });
-        let (_, payload, is_err) = call_tool(&mut server, 2, "rf_survey_band", &wide);
+        // Multi-hop survey covers 88..108 MHz across >1 hop cleanly.
+        let fm_band = json!({ "startHz": 88e6, "endHz": 108e6 });
+        let (_, payload, is_err) = call_tool(&mut server, 2, "rf_survey_band", &fm_band);
+        assert!(!is_err, "{payload}");
+        assert!(payload["hops"].as_u64().unwrap_or(0) > 1, "{payload}");
+        assert_eq!(payload["simulated"], true);
+
+        // Excessively wide range hits the MCP hop limit honestly.
+        let huge = json!({ "startHz": 1e6, "endHz": 500e6 });
+        let (_, payload, is_err) = call_tool(&mut server, 3, "rf_survey_band", &huge);
         assert!(is_err, "{payload}");
+        assert!(payload["error"].as_str().unwrap_or("").contains("hops"));
 
         let (_, tuned, is_err) =
-            call_tool(&mut server, 3, "rf_tune", &json!({ "freqHz": 7_074_000.0 }));
+            call_tool(&mut server, 4, "rf_tune", &json!({ "freqHz": 7_074_000.0 }));
         assert!(!is_err);
         assert_eq!(tuned["hardwareTuned"], false);
+        assert_eq!(tuned["simulated"], true);
+
+        // rf_listen writes a real WAV file with measured SNR.
+        let (_, listen, is_err) = call_tool(
+            &mut server,
+            5,
+            "rf_listen",
+            &json!({ "freqHz": 145_775_000.0, "mode": "nfm", "durationSec": 0.5 }),
+        );
+        assert!(!is_err, "{listen}");
+        assert_eq!(listen["simulated"], true);
+        let wav_path = listen["wavPath"].as_str().expect("wavPath");
+        let meta = fs::metadata(wav_path).expect("wav clip must exist on disk");
+        assert!(meta.len() > 44, "wav clip must contain PCM samples");
+        assert!(listen["audioFrames"].as_u64().unwrap_or(0) > 0);
+        assert!(listen["snrDb"].as_f64().is_some_and(f64::is_finite));
+        let _ = fs::remove_file(wav_path);
     }
 
     #[test]
     fn tx_safety_blocks_real_rf_in_both_rx_only_and_loopback_modes() {
-        let mut rx_only = McpServer::new(McpSafetyMode::RxOnly, None);
+        let mut rx_only = sim_server(McpSafetyMode::RxOnly);
 
-        // Status reports no TX allowed and every device has canTx == false.
         let (_, hw_status, is_err) =
             call_tool(&mut rx_only, 1, "rf_status_and_hardware", &json!({}));
         assert!(!is_err);
@@ -1211,7 +2452,6 @@ mod tests {
             assert_eq!(dev["canTx"], false);
         }
 
-        // RX-only blocks every non-status action regardless of spoofed backend arguments.
         for action in ["arm", "disarm", "send_cw", "bogus"] {
             let (_, payload, is_err) = call_tool(
                 &mut rx_only,
@@ -1224,8 +2464,7 @@ mod tests {
             assert_eq!(payload["safetyMode"], "rx_only");
         }
 
-        // LoopbackTx mode knows only loopback actions and never permits real RF TX.
-        let mut loopback = McpServer::new(McpSafetyMode::LoopbackTx, None);
+        let mut loopback = sim_server(McpSafetyMode::LoopbackTx);
         let (_, lb_status, is_err) = call_tool(
             &mut loopback,
             3,
@@ -1337,7 +2576,7 @@ mod tests {
 
     #[test]
     fn rf_identify_signal_uses_real_deterministic_auto_id() {
-        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        let mut server = sim_server(McpSafetyMode::RxOnly);
         let (resp1, payload1, is_err1) = call_tool(
             &mut server,
             1,
@@ -1362,7 +2601,7 @@ mod tests {
 
     #[test]
     fn rf_survey_band_includes_auto_id_within_budget() {
-        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        let mut server = sim_server(McpSafetyMode::RxOnly);
         let (resp, payload, is_err) = call_tool(
             &mut server,
             1,
@@ -1384,9 +2623,8 @@ mod tests {
 
     #[test]
     fn rf_identify_and_survey_bandplan_in_band_out_of_band_and_regions() {
-        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        let mut server = sim_server(McpSafetyMode::RxOnly);
 
-        // In-band ITU R1 (Spain) 2m repeater frequency: 145.775 MHz.
         let (resp_2m, id_2m, is_err) = call_tool(
             &mut server,
             1,
@@ -1399,7 +2637,6 @@ mod tests {
         assert_eq!(id_2m["bandplan"]["bandName"], "2m");
         assert_eq!(id_2m["bandplan"]["txAllowed"], true);
 
-        // 7.250 MHz is out-of-band in ITU R1 (ES), but in-band 40m in ITU R2 (US).
         let (_r1_resp, id_r1_oob, is_err) = call_tool(
             &mut server,
             2,
@@ -1422,7 +2659,6 @@ mod tests {
         assert_eq!(id_r2_in["bandplan"]["region"], 2);
         assert_eq!(id_r2_in["bandplan"]["bandName"], "40m");
 
-        // Unallocated out-of-band frequency omits `bandplan` cleanly.
         let (_oob_resp, survey_oob, is_err) = call_tool(
             &mut server,
             4,
@@ -1435,7 +2671,6 @@ mod tests {
             "501 MHz should have no bandplan annotation: {survey_oob}"
         );
 
-        // Utility receive-only frequency (ADS-B 1090 MHz) marks txAllowed == false.
         let (_util_resp, id_adsb, is_err) = call_tool(
             &mut server,
             5,
@@ -1476,13 +2711,11 @@ mod tests {
     fn load_session_info_rejects_corrupted_invalid_oversized_and_stale_files() {
         let dir = temp_session_dir("reject");
 
-        // Missing file and directory path both yield None.
         assert!(load_session_info(&dir.join("missing.json")).is_none());
         assert!(load_session_info(&dir).is_none());
 
         let path = dir.join("session.json");
 
-        // Empty, whitespace-only, truncated JSON, and invalid UTF-8.
         for bad_bytes in [
             b"".as_slice(),
             b"   \n\t  ".as_slice(),
@@ -1490,17 +2723,12 @@ mod tests {
             &[0xff, 0xfe, 0xfd],
         ] {
             fs::write(&path, bad_bytes).expect("write bad bytes");
-            assert!(
-                load_session_info(&path).is_none(),
-                "expected None for malformed session bytes"
-            );
+            assert!(load_session_info(&path).is_none());
         }
 
-        // Oversized file (> MAX_SESSION_FILE_BYTES).
         fs::write(&path, vec![b' '; MAX_SESSION_FILE_BYTES + 1]).expect("write oversized");
         assert!(load_session_info(&path).is_none());
 
-        // Structurally invalid SessionInfo payloads.
         let live_pid = std::process::id();
         let invalid_cases = [
             SessionInfo {
@@ -1527,25 +2755,17 @@ mod tests {
         for bad in &invalid_cases {
             fs::write(&path, serde_json::to_string(bad).expect("serialize"))
                 .expect("write invalid");
-            assert!(
-                load_session_info(&path).is_none(),
-                "expected None for structurally invalid session: {bad:?}"
-            );
+            assert!(load_session_info(&path).is_none());
         }
 
-        // Stale PID (guaranteed non-existent on Linux).
         #[cfg(target_os = "linux")]
         {
             let stale = sample_session_info(u32::MAX);
             fs::write(&path, serde_json::to_string(&stale).expect("serialize"))
                 .expect("write stale");
-            assert!(
-                load_session_info(&path).is_none(),
-                "stale PID session must be ignored"
-            );
+            assert!(load_session_info(&path).is_none());
         }
 
-        // Valid live SessionInfo succeeds.
         let valid = sample_session_info(live_pid);
         fs::write(&path, serde_json::to_string(&valid).expect("serialize")).expect("write valid");
         assert_eq!(load_session_info(&path), Some(valid));
@@ -1558,7 +2778,6 @@ mod tests {
         let dir = temp_session_dir("fallback");
         let path = dir.join("session.json");
 
-        // Corrupted JSON -> MCP server initializes cleanly with attached == false.
         fs::write(&path, "{not valid json").expect("write corrupted");
         let mut corrupt_server = McpServer::new(McpSafetyMode::RxOnly, Some(path.clone()));
         let init = call_line(
@@ -1574,7 +2793,6 @@ mod tests {
         assert!(!is_err);
         assert_eq!(panel["wsUrl"], "ws://127.0.0.1:5259");
 
-        // Valid live SessionInfo -> attached == true and rf_panel inherits wsUrl.
         let mut valid = sample_session_info(std::process::id());
         valid.ws_url = "ws://127.0.0.1:6123".to_string();
         valid.ws_port = 6123;
@@ -1594,9 +2812,8 @@ mod tests {
 
     #[test]
     fn mcp_rejects_invalid_and_extreme_frequency_span_and_angle_params() {
-        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        let mut server = sim_server(McpSafetyMode::RxOnly);
 
-        // Inverted or equal band range.
         for args in [
             json!({ "startHz": 146_000_000.0, "endHz": 144_000_000.0 }),
             json!({ "startHz": 145_000_000.0, "endHz": 145_000_000.0 }),
@@ -1609,7 +2826,6 @@ mod tests {
             assert!(payload.get("error").is_some());
         }
 
-        // Negative / extreme / non-numeric freqHz.
         for tool in ["rf_identify_signal", "rf_listen", "rf_tune"] {
             for bad_freq in [json!(-100.0), json!(1e300), json!("bad")] {
                 let (_, _, is_err) =
@@ -1618,14 +2834,12 @@ mod tests {
             }
         }
 
-        // Bad bandwidthHz on rf_tune.
         for bad_bw in [json!(0.0), json!(-500.0), json!(1e12), json!("wide")] {
             let (_, _, is_err) =
                 call_tool(&mut server, 3, "rf_tune", &json!({ "bandwidthHz": bad_bw }));
             assert!(is_err, "expected error for rf_tune bandwidthHz={bad_bw}");
         }
 
-        // Out-of-range minElevationDeg on rf_satellite.
         for bad_el in [json!(-5.0), json!(95.0)] {
             let (_, _, is_err) = call_tool(
                 &mut server,
@@ -1644,12 +2858,9 @@ mod tests {
     fn serve_mcp_reader_writer_recovers_from_invalid_utf8_and_oversized_lines() {
         let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
         let mut input = Vec::new();
-        // 1. Invalid UTF-8 line -> -32700 Parse error, server continues.
         input.extend_from_slice(&[0xff, 0xfe, b'\n']);
-        // 2. Oversized line -> -32600 Invalid Request, drained cleanly.
         input.extend(std::iter::repeat_n(b'a', MAX_MCP_LINE_BYTES + 64));
         input.push(b'\n');
-        // 3. Valid ping still succeeds right afterward.
         input.extend_from_slice(br#"{"jsonrpc":"2.0","id":42,"method":"ping"}"#);
         input.push(b'\n');
 
