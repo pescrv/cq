@@ -270,6 +270,13 @@ enum Commands {
     },
     /// Start native RX-only MCP server over stdio JSON-RPC 2.0.
     Mcp {
+        /// SDR backend URI (`sim`, `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        /// Required for RF tools; omitting it leaves RF tools disabled instead of defaulting to `sim`.
+        #[arg(long)]
+        device: Option<String>,
+        /// Initial sample rate in Hz (used when opening live SDR backends or `sim`).
+        #[arg(long, alias = "rate", default_value_t = 2_048_000)]
+        sample_rate: u32,
         /// Allow loopback-only TX actions (real RF TX remains strictly blocked).
         #[arg(long)]
         allow_loopback_tx: bool,
@@ -492,10 +499,12 @@ fn main() -> ExitCode {
             json,
         ),
         Commands::Mcp {
+            device,
+            sample_rate,
             allow_loopback_tx,
             session,
             json: _,
-        } => mcp::run_mcp_stdio(allow_loopback_tx, session),
+        } => mcp::run_mcp_stdio(allow_loopback_tx, session, device.as_deref(), sample_rate),
         Commands::Serve {
             host,
             port,
