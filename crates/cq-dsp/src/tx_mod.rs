@@ -42,6 +42,9 @@ fn clamp_unit_iq(mut s: Complex32) -> Complex32 {
 
 #[inline]
 fn wrap_tau(mut phase: f32) -> f32 {
+    if !phase.is_finite() {
+        return 0.0;
+    }
     if phase >= TAU {
         phase -= TAU;
     } else if phase <= -TAU {
@@ -52,6 +55,15 @@ fn wrap_tau(mut phase: f32) -> f32 {
     } else {
         phase
     }
+}
+
+#[inline]
+fn safe_phase_inc(freq_hz: f32, sample_rate_hz: f32) -> f32 {
+    if !freq_hz.is_finite() || !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
+        return 0.0;
+    }
+    let cycles = (f64::from(freq_hz) / f64::from(sample_rate_hz)).rem_euclid(1.0);
+    (cycles * std::f64::consts::TAU) as f32
 }
 
 /// CW (Morse) baseband IQ modulator with raised-cosine key shaping and WPM timing.
@@ -107,7 +119,7 @@ impl CwModulator {
             key_down: false,
             amplitude: 1.0,
             phase: 0.0,
-            phase_inc: TAU * offset / sr,
+            phase_inc: safe_phase_inc(offset, sr),
         }
     }
 
@@ -142,12 +154,7 @@ impl CwModulator {
     }
 
     pub fn set_tone_offset_hz(&mut self, offset_hz: f32) {
-        let offset = if offset_hz.is_finite() {
-            offset_hz
-        } else {
-            0.0
-        };
-        self.phase_inc = TAU * offset / self.sample_rate_hz;
+        self.phase_inc = safe_phase_inc(offset_hz, self.sample_rate_hz);
     }
 
     pub fn set_amplitude(&mut self, amplitude: f32) {
@@ -369,7 +376,7 @@ impl FmModulator {
         Self {
             sample_rate_hz: sr,
             max_deviation_hz: dev,
-            phase_gain: TAU * dev / sr,
+            phase_gain: (std::f64::consts::TAU * f64::from(dev) / f64::from(sr)) as f32,
             amplitude: 1.0,
             phase: 0.0,
         }
@@ -399,7 +406,8 @@ impl FmModulator {
 
     pub fn set_max_deviation_hz(&mut self, max_deviation_hz: f32) {
         self.max_deviation_hz = Self::clamp_dev(self.sample_rate_hz, max_deviation_hz);
-        self.phase_gain = TAU * self.max_deviation_hz / self.sample_rate_hz;
+        self.phase_gain = (std::f64::consts::TAU * f64::from(self.max_deviation_hz)
+            / f64::from(self.sample_rate_hz)) as f32;
     }
 
     pub fn set_amplitude(&mut self, amplitude: f32) {
@@ -492,12 +500,7 @@ impl AmModulator {
     }
 
     pub fn set_carrier_offset_hz(&mut self, offset_hz: f32) {
-        let offset = if offset_hz.is_finite() {
-            offset_hz
-        } else {
-            0.0
-        };
-        self.phase_inc = TAU * offset / self.sample_rate_hz;
+        self.phase_inc = safe_phase_inc(offset_hz, self.sample_rate_hz);
     }
 
     /// Reset carrier phase oscillator.
@@ -840,5 +843,30 @@ mod tests {
         ssb.reset();
         assert!(!cw.is_key_down());
         assert_eq!(cw.current_envelope(), 0.0);
+
+        // Zero sample rate and extreme frequency/deviation parameters must remain finite and unit-bounded.
+        let mut cw_ext = CwModulator::new(0.0, 0.0, f32::MAX, f32::INFINITY);
+        let mut fm_ext = FmModulator::new(f32::MAX, f32::MAX);
+        let mut am_ext = AmModulator::new(0.0, f32::INFINITY);
+        am_ext.set_carrier_offset_hz(f32::MAX);
+        let mut one = [Complex32::new(0.0, 0.0); 1];
+        for _ in 0..8 {
+            assert_eq!(cw_ext.process_key(true, &mut one), 1);
+            assert!(
+                one[0].re.is_finite() && one[0].im.is_finite() && one[0].norm() <= 1.0 + 1.0e-6
+            );
+            assert_eq!(fm_ext.process(&[0.5], &mut one), 1);
+            assert!(
+                one[0].re.is_finite() && one[0].im.is_finite() && one[0].norm() <= 1.0 + 1.0e-6
+            );
+            assert_eq!(am_ext.process(&[0.5], &mut one), 1);
+            assert!(
+                one[0].re.is_finite() && one[0].im.is_finite() && one[0].norm() <= 1.0 + 1.0e-6
+            );
+            assert_eq!(ssb.process(&[0.5], &mut one), 1);
+            assert!(
+                one[0].re.is_finite() && one[0].im.is_finite() && one[0].norm() <= 1.0 + 1.0e-6
+            );
+        }
     }
 }

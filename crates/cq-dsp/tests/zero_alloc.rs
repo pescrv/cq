@@ -4,10 +4,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use cq_dsp::{
-    classify_signal, iq_pool, AmDemod, AmMode, AmModulator, ClockDriftLoop, CwDemod, CwModulator,
-    FarrowResamplerF32, FmModulator, HalfBandCascade, HalfBandOrder, Nco, NfmConfig, NfmDemod,
-    Sideband, SpectrumConfig, SpectrumEngine, SsbDemod, SsbModulator, WfmDemod, WienerDnr,
-    WienerDnrConfig, WindowType,
+    classify_signal, identify_with_spectrum, iq_pool, AmDemod, AmMode, AmModulator, ClockDriftLoop,
+    CwDemod, CwModulator, FarrowResamplerC32, FarrowResamplerF32, FmModulator, HalfBandCascade,
+    HalfBandOrder, Nco, NfmConfig, NfmDemod, Sideband, SpectrumConfig, SpectrumEngine, SsbDemod,
+    SsbModulator, WfmDemod, WienerDnr, WienerDnrConfig, WindowType,
 };
 use num_complex::Complex32;
 
@@ -140,4 +140,75 @@ fn hot_path_dsp_performs_zero_heap_allocations() {
         "expected 0 heap allocations in hot path, got {allocs}"
     );
     assert_eq!(tx.dropped_blocks(), 0);
+}
+
+#[test]
+fn hot_path_dsp_non_finite_and_single_sample_zero_alloc() {
+    const N: usize = 64;
+
+    let bad_iq = [
+        Complex32::new(f32::NAN, 0.0),
+        Complex32::new(f32::INFINITY, f32::NEG_INFINITY),
+        Complex32::new(0.0, f32::NAN),
+        Complex32::new(0.5, -0.5),
+    ];
+    let bad_audio = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.25];
+
+    let mut nco = Nco::new(f32::MAX, 48_000.0);
+    let mut spectrum = SpectrumEngine::new(SpectrumConfig {
+        fft_size: N,
+        window: WindowType::Hann,
+        avg_alpha: 0.7,
+        offset_db: 0.0,
+    });
+    let mut cascade = HalfBandCascade::new(2, HalfBandOrder::Fast15, N);
+    let mut nfm = NfmDemod::new(NfmConfig::standard(48_000.0));
+    let mut wfm = WfmDemod::broadcast_eu(240_000.0);
+    let mut am_env = AmDemod::new(48_000.0, 4_000.0, AmMode::Envelope);
+    let mut am_sam = AmDemod::new(48_000.0, 4_000.0, AmMode::Synchronous);
+    let mut ssb = SsbDemod::new(12_000.0, Sideband::Usb, 3_000.0);
+    let mut cw = CwDemod::new(12_000.0, 700.0, 400.0);
+    let mut rs_f = FarrowResamplerF32::new(48_000.0, 48_000.0);
+    let mut rs_c = FarrowResamplerC32::new(48_000.0, 48_000.0);
+    let mut drift_loop = ClockDriftLoop::for_audio_48k(48_000.0);
+    let mut dnr = WienerDnr::new(WienerDnrConfig {
+        fft_size: 128,
+        ..WienerDnrConfig::default()
+    });
+    let mut cw_tx = CwModulator::standard(12_000.0, 20.0);
+    let mut fm_tx = FmModulator::nfm(48_000.0);
+    let mut am_tx = AmModulator::standard(48_000.0);
+    let mut ssb_tx = SsbModulator::new(Sideband::Lsb);
+
+    let mut iq_work = [Complex32::new(0.0, 0.0); 4];
+    let mut iq_out = [Complex32::new(0.0, 0.0); 4];
+    let mut aud_out = [0.0_f32; 4];
+    let mut dnr_out = [0.0_f32; 4];
+
+    let allocs = count_allocs(|| {
+        for _ in 0..32 {
+            iq_work.copy_from_slice(&bad_iq);
+            nco.mix_in_place(&mut iq_work);
+            let _ = identify_with_spectrum(&iq_work, 48_000.0, &mut spectrum);
+            let _ = cascade.process(&iq_work[..1], &mut iq_out[..1]);
+            let _ = nfm.process(&iq_work, &mut aud_out);
+            let _ = wfm.process(&iq_work, &mut aud_out);
+            let _ = am_env.process(&iq_work, &mut aud_out);
+            let _ = am_sam.process(&iq_work, &mut aud_out);
+            let _ = ssb.process(&iq_work, &mut aud_out);
+            let _ = cw.process(&iq_work, &mut aud_out);
+            let _ = rs_f.process_with_loop(&bad_audio, &mut aud_out, &mut drift_loop, f64::NAN);
+            let _ = rs_c.process(&iq_work, &mut iq_out);
+            let _ = dnr.process(&bad_audio, &mut dnr_out);
+            let _ = cw_tx.process_key(true, &mut iq_out[..1]);
+            let _ = fm_tx.process(&bad_audio, &mut iq_out);
+            let _ = am_tx.process(&bad_audio, &mut iq_out);
+            let _ = ssb_tx.process(&bad_audio, &mut iq_out);
+        }
+    });
+
+    assert_eq!(
+        allocs, 0,
+        "expected 0 heap allocations on non-finite/1-sample path, got {allocs}"
+    );
 }

@@ -196,14 +196,15 @@ fn sanitize_db(db: f32) -> f32 {
 }
 
 #[inline]
-fn wrap_pi(mut rad: f32) -> f32 {
-    while rad > PI {
-        rad -= 2.0 * PI;
+fn wrap_pi(rad: f32) -> f32 {
+    if !rad.is_finite() {
+        return 0.0;
     }
-    while rad < -PI {
-        rad += 2.0 * PI;
+    if rad > PI || rad < -PI {
+        (rad + PI).rem_euclid(2.0 * PI) - PI
+    } else {
+        rad
     }
-    rad
 }
 
 #[inline]
@@ -385,7 +386,7 @@ fn analyze_freq_deviation(iq: &[Complex32], active_thresh: f64, sample_rate_hz: 
     let mut m4 = 0.0_f64;
     let mut pair_count = 0_usize;
     for_each_active_pair(iq, active_thresh, |prod_re, prod_im| {
-        let dphi = (prod_im as f32).atan2(prod_re as f32);
+        let dphi = prod_im.atan2(prod_re) as f32;
         let delta = f64::from(wrap_pi(dphi - mean_dphi));
         let d2 = delta * delta;
         m2 += d2;
@@ -411,7 +412,7 @@ fn analyze_freq_deviation(iq: &[Complex32], active_thresh: f64, sample_rate_hz: 
     let mut center_count = 0_usize;
     let mut total_dev = 0_usize;
     for_each_active_pair(iq, active_thresh, |prod_re, prod_im| {
-        let dphi = (prod_im as f32).atan2(prod_re as f32);
+        let dphi = prod_im.atan2(prod_re) as f32;
         if wrap_pi(dphi - mean_dphi).abs() < center_band {
             center_count += 1;
         }
@@ -962,6 +963,32 @@ mod tests {
         let sil_rep = run_id(&silence, 48_000.0, 1024);
         assert_eq!(sil_rep.top_mode(), SignalMode::Noise);
         assert!(!sil_rep.features.carrier_present);
+
+        // Zero sample rate, 1-sample inputs, and extreme finite IQ amplitudes must stay finite.
+        let one_iq = [Complex32::new(1.0, 0.0)];
+        let one_spec = [0.0_f32];
+        let zero_sr = classify_signal(&one_iq, &one_spec, 0.0);
+        assert_eq!(zero_sr.top_mode(), SignalMode::Noise);
+        assert_eq!(zero_sr.features.sample_rate_hz, 0.0);
+        assert_eq!(
+            zero_sr.candidates_above(f32::NAN).count(),
+            AUTO_ID_MODE_COUNT
+        );
+
+        let huge_fsk: Vec<Complex32> = (0..1024)
+            .map(|i| {
+                let p = if ((i / 20) % 2) == 0 {
+                    0.3 * (i as f32)
+                } else {
+                    -0.3 * (i as f32)
+                };
+                Complex32::new(1.0e25 * p.cos(), 1.0e25 * p.sin())
+            })
+            .collect();
+        let huge_rep = run_id(&huge_fsk, 48_000.0, 1024);
+        assert!(huge_rep.features.freq_dev_rms_hz.is_finite());
+        assert!(huge_rep.features.fsk_bimodality_score.is_finite());
+        assert!(huge_rep.candidates.iter().all(|c| c.confidence.is_finite()));
     }
 
     #[test]

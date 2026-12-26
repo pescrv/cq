@@ -44,13 +44,46 @@ pub struct ClockDriftLoop {
     current_correction: f64,
 }
 
+fn safe_resamp_ratio(input_rate_hz: f64, output_rate_hz: f64) -> f64 {
+    if !input_rate_hz.is_finite()
+        || !output_rate_hz.is_finite()
+        || input_rate_hz <= 0.0
+        || output_rate_hz <= 0.0
+    {
+        return 1.0;
+    }
+    let ratio = input_rate_hz / output_rate_hz;
+    if ratio.is_finite() && ratio > 0.0 {
+        ratio
+    } else {
+        1.0
+    }
+}
+
 impl ClockDriftLoop {
     /// Create a PI loop around `nominal_ratio = input_rate / output_rate`.
     ///
     /// `max_ppm` clamps the maximum frequency correction (e.g., `100.0` comfortably
     /// tracks ±50 ppm RTL-SDR vs soundcard drift).
     pub fn new(nominal_ratio: f64, kp: f64, ki: f64, max_ppm: f64) -> Self {
-        let max_drift_ratio = (max_ppm.abs() * 1.0e-6) * nominal_ratio.abs();
+        let nominal_ratio = if nominal_ratio.is_finite() && nominal_ratio >= 0.0 {
+            nominal_ratio
+        } else {
+            1.0
+        };
+        let kp = if kp.is_finite() { kp } else { 0.0 };
+        let ki = if ki.is_finite() { ki } else { 0.0 };
+        let max_ppm = if max_ppm.is_finite() {
+            max_ppm.abs()
+        } else {
+            0.0
+        };
+        let raw_drift = (max_ppm * 1.0e-6) * nominal_ratio.abs();
+        let max_drift_ratio = if raw_drift.is_finite() {
+            raw_drift
+        } else {
+            0.0
+        };
         Self {
             nominal_ratio,
             kp,
@@ -116,9 +149,8 @@ pub struct FarrowResamplerF32 {
 
 impl FarrowResamplerF32 {
     pub fn new(input_rate_hz: f64, output_rate_hz: f64) -> Self {
-        assert!(input_rate_hz > 0.0 && output_rate_hz > 0.0);
         Self {
-            ratio: input_rate_hz / output_rate_hz,
+            ratio: safe_resamp_ratio(input_rate_hz, output_rate_hz),
             phase: 0.0,
             hist: [0.0; 4],
             primed: 0,
@@ -126,8 +158,9 @@ impl FarrowResamplerF32 {
     }
 
     pub fn set_ratio(&mut self, ratio: f64) {
-        assert!(ratio > 0.0);
-        self.ratio = ratio;
+        if ratio.is_finite() && ratio > 0.0 {
+            self.ratio = ratio;
+        }
     }
 
     pub fn ratio(&self) -> f64 {
@@ -146,7 +179,8 @@ impl FarrowResamplerF32 {
         let mut out_idx = 0_usize;
 
         while self.primed < 4 && in_idx < input.len() {
-            self.hist[self.primed] = input[in_idx];
+            let x = input[in_idx];
+            self.hist[self.primed] = if x.is_finite() { x } else { 0.0 };
             self.primed += 1;
             in_idx += 1;
         }
@@ -159,18 +193,20 @@ impl FarrowResamplerF32 {
                 if in_idx >= input.len() {
                     return (in_idx, out_idx);
                 }
+                let x = input[in_idx];
                 self.hist.copy_within(1..4, 0);
-                self.hist[3] = input[in_idx];
+                self.hist[3] = if x.is_finite() { x } else { 0.0 };
                 in_idx += 1;
                 self.phase -= 1.0;
             }
-            output[out_idx] = farrow_cubic_f32(
+            let y = farrow_cubic_f32(
                 self.hist[0],
                 self.hist[1],
                 self.hist[2],
                 self.hist[3],
                 self.phase as f32,
             );
+            output[out_idx] = if y.is_finite() { y } else { 0.0 };
             out_idx += 1;
             self.phase += self.ratio;
         }
@@ -186,7 +222,10 @@ impl FarrowResamplerF32 {
         loop_ctrl: &mut ClockDriftLoop,
         fill_error: f64,
     ) -> (usize, usize) {
-        self.ratio = loop_ctrl.update(fill_error);
+        let r = loop_ctrl.update(fill_error);
+        if r.is_finite() && r > 0.0 {
+            self.ratio = r;
+        }
         self.process(input, output)
     }
 }
@@ -202,9 +241,8 @@ pub struct FarrowResamplerC32 {
 
 impl FarrowResamplerC32 {
     pub fn new(input_rate_hz: f64, output_rate_hz: f64) -> Self {
-        assert!(input_rate_hz > 0.0 && output_rate_hz > 0.0);
         Self {
-            ratio: input_rate_hz / output_rate_hz,
+            ratio: safe_resamp_ratio(input_rate_hz, output_rate_hz),
             phase: 0.0,
             hist: [Complex32::new(0.0, 0.0); 4],
             primed: 0,
@@ -212,8 +250,9 @@ impl FarrowResamplerC32 {
     }
 
     pub fn set_ratio(&mut self, ratio: f64) {
-        assert!(ratio > 0.0);
-        self.ratio = ratio;
+        if ratio.is_finite() && ratio > 0.0 {
+            self.ratio = ratio;
+        }
     }
 
     pub fn ratio(&self) -> f64 {
@@ -232,7 +271,12 @@ impl FarrowResamplerC32 {
         let mut out_idx = 0_usize;
 
         while self.primed < 4 && in_idx < input.len() {
-            self.hist[self.primed] = input[in_idx];
+            let s = input[in_idx];
+            self.hist[self.primed] = if s.re.is_finite() && s.im.is_finite() {
+                s
+            } else {
+                Complex32::new(0.0, 0.0)
+            };
             self.primed += 1;
             in_idx += 1;
         }
@@ -245,18 +289,28 @@ impl FarrowResamplerC32 {
                 if in_idx >= input.len() {
                     return (in_idx, out_idx);
                 }
+                let s = input[in_idx];
                 self.hist.copy_within(1..4, 0);
-                self.hist[3] = input[in_idx];
+                self.hist[3] = if s.re.is_finite() && s.im.is_finite() {
+                    s
+                } else {
+                    Complex32::new(0.0, 0.0)
+                };
                 in_idx += 1;
                 self.phase -= 1.0;
             }
-            output[out_idx] = farrow_cubic_c32(
+            let y = farrow_cubic_c32(
                 self.hist[0],
                 self.hist[1],
                 self.hist[2],
                 self.hist[3],
                 self.phase as f32,
             );
+            output[out_idx] = if y.re.is_finite() && y.im.is_finite() {
+                y
+            } else {
+                Complex32::new(0.0, 0.0)
+            };
             out_idx += 1;
             self.phase += self.ratio;
         }
@@ -405,5 +459,60 @@ mod tests {
         let mut locked = ClockDriftLoop::new(2.0, 1.0e-3, 1.0e-4, 0.0);
         assert_eq!(locked.update(500.0), 2.0);
         assert_eq!(locked.ppm_estimate(), 0.0);
+
+        let mut bad_loop = ClockDriftLoop::new(f64::NAN, f64::INFINITY, f64::NAN, f64::INFINITY);
+        assert_eq!(bad_loop.effective_ratio(), 1.0);
+        assert_eq!(bad_loop.update(10.0), 1.0);
+        assert_eq!(bad_loop.ppm_estimate(), 0.0);
+    }
+
+    #[test]
+    fn farrow_sanitizes_rates_non_finite_samples_and_one_sample_chunks() {
+        let mut rs_f = FarrowResamplerF32::new(0.0, 48_000.0);
+        assert_eq!(rs_f.ratio(), 1.0);
+        rs_f.set_ratio(f64::NAN);
+        rs_f.set_ratio(-2.0);
+        rs_f.set_ratio(f64::INFINITY);
+        assert_eq!(rs_f.ratio(), 1.0);
+
+        let mut zero_loop = ClockDriftLoop::new(0.0, 0.0, 0.0, 0.0);
+        let bad_f = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5, 0.25, -0.5];
+        let mut out_f = [0.0_f32; 8];
+        let (_, nf) = rs_f.process_with_loop(&bad_f, &mut out_f, &mut zero_loop, 1.0);
+        assert!(nf > 0);
+        assert_eq!(rs_f.ratio(), 1.0);
+        assert!(out_f[..nf].iter().all(|x| x.is_finite()));
+
+        let mut rs_c = FarrowResamplerC32::new(f64::INFINITY, 0.0);
+        assert_eq!(rs_c.ratio(), 1.0);
+        let bad_c = [
+            Complex32::new(f32::NAN, 0.0),
+            Complex32::new(f32::INFINITY, f32::NEG_INFINITY),
+            Complex32::new(0.5, -0.5),
+            Complex32::new(0.25, 0.25),
+            Complex32::new(0.0, 1.0),
+        ];
+        let mut out_c = [Complex32::new(0.0, 0.0); 8];
+        let (_, nc) = rs_c.process(&bad_c, &mut out_c);
+        assert!(nc > 0);
+        assert!(out_c[..nc]
+            .iter()
+            .all(|s| s.re.is_finite() && s.im.is_finite()));
+
+        // 1-sample input streaming matches bulk output on FarrowResamplerF32.
+        let sig: Vec<f32> = (0..64).map(|i| (0.15 * i as f32).sin()).collect();
+        let mut bulk_rs = FarrowResamplerF32::new(50_000.0, 48_000.0);
+        let mut bulk_out = vec![0.0_f32; 64];
+        let (_, nb) = bulk_rs.process(&sig, &mut bulk_out);
+
+        let mut step_rs = FarrowResamplerF32::new(50_000.0, 48_000.0);
+        let mut step_out = vec![0.0_f32; 64];
+        let mut written = 0_usize;
+        for i in 0..sig.len() {
+            let (_, w) = step_rs.process(&sig[i..=i], &mut step_out[written..]);
+            written += w;
+        }
+        assert_eq!(written, nb);
+        assert_eq!(&step_out[..nb], &bulk_out[..nb]);
     }
 }
