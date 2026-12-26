@@ -2,7 +2,7 @@
 
 This guide prepares a host for the **RTL-SDR Blog V4** (R828D tuner + integrated HF upconverter) and runs `cq-sentinel doctor --json` to verify host readiness and engine self-tests.
 
-> **Current release note (Wave 10 — `origin/main` `403afa7`, `208` workspace tests):** `cq-sentinel` ships `doctor [--json] [--fix]`, `spectrum`, `tune`, `scan`, `decode`, `record`, `sat`, `watch`, RX-only `mcp` (stdio JSON-RPC 2.0, async `JobId`, ~4 KB cap, `session.json`), and `serve` (pure-Rust RFC 6455 Bridge WebSocket emitting `SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames with exhaustive `41/41` `BridgeRpcCall` dispatch + `rigctl` TCP `:4532`). Wave 10 adds the embedded ITU bandplan registry and `TxPipeline` loopback modulators (`cq-engine`), plus deterministic `cq_dsp::auto_id` wiring into MCP `rf_identify_signal` / `rf_survey_band` and CLI `spectrum --json` / `scan --json`. Note that `doctor --fix` currently emits a non-destructive dry-run remediation plan without modifying system files, and live `rtl-sdr-blog` capture (`hw-rtlsdr-c`) remains pending physical HIL (`B-03`).
+> **Current state (`89fced2`):** `cq-sentinel` reaches the dongle only through `rtl_tcp`. Native USB (`hw-rtlsdr-c`) is not available. **Without `--device`, every command uses the simulator.** Full status: [README](../../README.md#current-status).
 
 ---
 
@@ -10,7 +10,7 @@ This guide prepares a host for the **RTL-SDR Blog V4** (R828D tuner + integrated
 
 The RTL-SDR Blog V4 uses an **R828D** tuner and built-in upconverter for HF reception. Older system packages of `librtlsdr` (Osmocom) do not include the V4 R828D initialization sequences or HF bias-tee/upconverter switching.
 
-`cq-sentinel` isolates `rtl-sdr-blog` behind the `hw-rtlsdr-c` Cargo feature (static linking when enabled; physical HIL soak pending `B-03`) so there is no `LD_PRELOAD` workaround and no conflict with outdated system `librtlsdr` packages.
+The plan is to link `rtl-sdr-blog` statically behind `hw-rtlsdr-c`; that is not implemented in `cq-sentinel` yet. For now, use the `rtl_tcp` from a V4-capable `rtl-sdr-blog` install.
 
 ---
 
@@ -63,14 +63,7 @@ Follow the Linux steps above, plus two Pi-specific hardware checks:
 
 - **USB power & heat:** The Blog V4 draws steady current during continuous `2.048` / `2.4 MSPS` sampling. Use an official power supply or a powered USB hub, and keep the dongle away from the Pi SoC/Wi-Fi antenna to reduce local RFI.
 - **USB 2.0 vs USB 3.0 interference:** USB 3.0 ports and unshielded SSD cables emit broadband noise across VHF/UHF. A short shielded USB extension cable lowers the noise floor measurably.
-- **Optional headless service:** A hardened systemd unit is provided at [`packaging/linux/cq-sentinel.service`](../../packaging/linux/cq-sentinel.service) with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=read-only`, and `SupplementaryGroups=plugdev`. Note that `cq-sentinel watch` ships in simulation / state-machine mode until live `hw-rtlsdr-c` HIL is verified under `B-03`.
-
-```bash
-# Once /etc/cq/sentinel.toml is configured for your environment:
-sudo install -m 0644 packaging/linux/cq-sentinel.service /etc/systemd/system/cq-sentinel.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now cq-sentinel.service
-```
+- **Optional headless service:** A hardened systemd unit is provided at [`packaging/linux/cq-sentinel.service`](../../packaging/linux/cq-sentinel.service) with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=read-only`, and `SupplementaryGroups=plugdev`. **The unit does not work yet:** it runs `watch --config`, which is not implemented.
 
 ---
 
@@ -106,6 +99,25 @@ On Windows, user-space `libusb-1.0` requires the **WinUSB** driver bound to the 
 5. Set the target driver box to **`WinUSB`** (not `libusbK` or `libusb0`).
 6. Click **Replace Driver** (or **Install Driver**).
 7. Replug the dongle if Windows requests a restart of the device stack.
+
+---
+
+## Using the dongle
+
+In one terminal, start the V4-capable `rtl_tcp`:
+
+```bash
+rtl_tcp -a 127.0.0.1 -p 1234
+```
+
+Then point `cq-sentinel` at it:
+
+```bash
+cq-sentinel spectrum --freq 100000000 --device rtl_tcp://127.0.0.1:1234 --json
+cq-sentinel serve --device rtl_tcp://127.0.0.1:1234 --freq 100000000
+```
+
+`serve` shows a waterfall (it can lag) but no audio or decodes yet.
 
 ---
 

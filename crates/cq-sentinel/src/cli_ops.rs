@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::mpsc::sync_channel;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cq_decoders::{DecodedEvent, DecoderKind, DecoderRegistry, DecoderSpec, DecoderStatus};
@@ -12,19 +13,37 @@ use cq_dsp::{
 };
 use cq_engine::{
     generate_doppler_schedule, predict_passes, AudioFormat, Bandplan, DeviceArbiter,
-    InstantReplayBuffer, InstantReplayConfig, JsonlEventLog, MemoryEventLog, MultiVfoChannelizer,
-    ObserverLocation, Tle, VfoChannelConfig, VfoDemodKind, WatchConfig, WatchMachine, WavWriter,
+    InstantReplayBuffer, InstantReplayConfig, JsonlEventLog, MemoryEventLog, ObserverLocation,
+    PassWindow, Tle, WatchConfig, WatchMachine, WavWriter,
 };
 use cq_hw::{HwError, SdrBackend, SigMfDataType, SigMfSink, TxSafetyInterlock};
-use cq_protocol::{ItuRegion, LeasePriority};
+use cq_protocol::ItuRegion;
+use num_complex::Complex32;
 use serde_json::{json, Map, Value};
 
+use crate::frontend::{
+    format_utc, parse_utc, plan_lo_hz, AudioReceiver, DecodeSession, ReceiveMode, SlotStats,
+    TimeBase, AUDIO_RATE_HZ,
+};
 use crate::input::{
-    open_decode_input, open_device, resolve_device_uri, DecodedInput, MAX_IN_MEMORY_SAMPLES,
+    open_decode_input, open_device, resolve_device_uri, DecodedInput, DeviceUri, IqFileReader,
 };
 use crate::{stdout_exit_code, stdout_writeln, StdoutStatus};
 
-const DECODE_STREAM_CHUNK_SAMPLES: usize = 65_536;
+const STREAM_CHUNK_SAMPLES: usize = 65_536;
+
+/// Sample rate used when neither the user nor the recording says otherwise.
+const DEFAULT_IQ_SAMPLE_RATE_HZ: u32 = 2_048_000;
+
+/// Capture discarded after tuning a real receiver: old samples in flight plus PLL/AGC settling.
+const SETTLE_SECONDS: f64 = 0.1;
+
+/// IQ blocks buffered between the capture thread and the decoder (20 ms each).
+const CAPTURE_QUEUE_BLOCKS: usize = 250;
+
+/// TLE age in days above which predictions are flagged, and refused.
+const TLE_WARN_DAYS: f64 = 3.0;
+const TLE_MAX_DAYS: f64 = 14.0;
 
 /// Arguments for `cq-sentinel decode`.
 pub struct DecodeArgs<'a> {
@@ -32,14 +51,16 @@ pub struct DecodeArgs<'a> {
     pub input: Option<&'a str>,
     pub sample_rate: Option<u32>,
     pub freq_hz: Option<u64>,
-    pub duration_ms: u64,
+    pub center_freq_hz: Option<u64>,
+    pub start_utc: Option<&'a str>,
+    pub duration_ms: Option<u64>,
     pub list: bool,
     pub device: Option<&'a str>,
     pub sigmf: Option<&'a str>,
     pub json_out: bool,
 }
 
-/// Built-in fallback NOAA 19 TLE used for hardware-free / offline `sat` demonstrations.
+/// NOAA 19 elements from January 2025, used only by the explicit `sat --demo` mode.
 pub const SAMPLE_NOAA19_TLE: &str = "\
 NOAA 19
 1 33591U 09005A   25001.50000000  .00000072  00000-0  64642-4 0  9993
@@ -246,18 +267,87 @@ pub fn now_unix_s() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
-pub fn parse_demod_mode(mode: &str) -> VfoDemodKind {
-    match mode.to_ascii_lowercase().as_str() {
-        "wfm" | "wfm_eu" => VfoDemodKind::WfmEu,
-        "wfm_us" => VfoDemodKind::WfmUs,
-        "am" => VfoDemodKind::Am,
-        "sam" => VfoDemodKind::Sam,
-        "usb" => VfoDemodKind::Usb,
-        "lsb" => VfoDemodKind::Lsb,
-        "cw" => VfoDemodKind::Cw,
-        "raw" | "raw_iq" => VfoDemodKind::RawIq,
-        _ => VfoDemodKind::Nfm,
+fn is_simulated(device_id: &str) -> bool {
+    device_id.starts_with("sim:")
+}
+
+/// Adds the "this is not real RF" markers to a JSON result.
+fn mark_simulated(obj: &mut Map<String, Value>) {
+    obj.insert("simulated".to_string(), json!(true));
+    obj.insert(
+        "warning".to_string(),
+        json!("synthetic signals from the built-in simulator, not a receiver"),
+    );
+}
+
+fn warn_simulated(command: &str) {
+    eprintln!("cq-sentinel {command}: using the built-in simulator, not a receiver (see --device)");
+}
+
+/// IQ source for commands that receive one channel: a live device or a recording.
+enum ChannelSource {
+    Device(Box<dyn SdrBackend>),
+    File(Box<IqFileReader>),
+}
+
+/// A [`ChannelSource`] with its true tuning.
+struct OpenedChannel {
+    source: ChannelSource,
+    id: String,
+    sample_rate_hz: u32,
+    center_freq_hz: u64,
+}
+
+/// Opens the source for receiving `bandwidth_hz` around `freq_hz`.
+///
+/// Real receivers are tuned beside the channel to keep the DC spike out of it and have their
+/// first samples discarded. Recordings keep the centre frequency and rate of their metadata.
+fn open_channel(
+    uri: &DeviceUri,
+    freq_hz: Option<u64>,
+    default_freq_hz: u64,
+    sample_rate_hz: Option<u32>,
+    bandwidth_hz: f64,
+) -> Result<OpenedChannel, String> {
+    if let DeviceUri::SigMf { path } = uri {
+        let input = open_decode_input(path, sample_rate_hz, DEFAULT_IQ_SAMPLE_RATE_HZ)?;
+        let DecodedInput::Iq(reader) = input else {
+            return Err(format!("'{path}' is not a SigMF recording"));
+        };
+        return Ok(OpenedChannel {
+            id: format!("sigmf:{path}"),
+            sample_rate_hz: reader.sample_rate_hz(),
+            center_freq_hz: reader
+                .center_freq_hz()
+                .or(freq_hz)
+                .unwrap_or(default_freq_hz),
+            source: ChannelSource::File(Box::new(reader)),
+        });
     }
+    let sample_rate_hz = sample_rate_hz.unwrap_or(DEFAULT_IQ_SAMPLE_RATE_HZ);
+    let freq_hz = freq_hz.unwrap_or(default_freq_hz);
+    let live = *uri != DeviceUri::Sim;
+    let center_freq_hz = if live {
+        plan_lo_hz(freq_hz, sample_rate_hz, bandwidth_hz)
+    } else {
+        freq_hz
+    };
+    let mut source = open_device(uri, center_freq_hz, sample_rate_hz)?;
+    if live {
+        settle(source.as_mut(), sample_rate_hz).map_err(|e| e.to_string())?;
+    }
+    Ok(OpenedChannel {
+        id: source.info().id.clone(),
+        source: ChannelSource::Device(source),
+        sample_rate_hz,
+        center_freq_hz,
+    })
+}
+
+fn settle(source: &mut dyn SdrBackend, sample_rate_hz: u32) -> Result<(), HwError> {
+    source
+        .read_block((SETTLE_SECONDS * f64::from(sample_rate_hz)) as usize)
+        .map(|_| ())
 }
 
 pub fn cmd_spectrum(
@@ -389,115 +479,225 @@ pub fn cmd_tune(
             json_out,
         );
     }
-    let mut source = match open_source(device, sigmf, freq_hz, sample_rate_hz) {
-        Ok(s) => s,
+    if mode.eq_ignore_ascii_case("raw") || mode.eq_ignore_ascii_case("raw_iq") {
+        return emit_err(
+            "tune",
+            "raw mode has no audio; use 'record' to capture IQ",
+            json_out,
+        );
+    }
+    let Some(receive_mode) = ReceiveMode::parse(mode) else {
+        return emit_err(
+            "tune",
+            &format!("unknown mode '{mode}' (expected wfm, wfm_us, nfm, am, sam, usb, lsb, or cw)"),
+            json_out,
+        );
+    };
+    let run = || -> Result<TuneSummary, String> {
+        let uri = resolve_device_uri(device, sigmf)?;
+        // A recording's own sample rate wins; the flag's default must not override it.
+        let rate = (!matches!(uri, DeviceUri::SigMf { .. })).then_some(sample_rate_hz);
+        let bandwidth = f64::from(receive_mode.bandwidth_hz());
+        let opened = open_channel(&uri, Some(freq_hz), freq_hz, rate, bandwidth)?;
+        tune_to_audio(opened, receive_mode, freq_hz, duration_s, output)
+    };
+    let done = match run() {
+        Ok(d) => d,
         Err(err) => return emit_err("tune", &err, json_out),
     };
-    let mut arb = DeviceArbiter::new();
-    arb.register_device(source.info().clone());
-    let dev_id = source.info().id.clone();
 
-    if let Err(err) = arb.acquire_lease(
-        &dev_id,
-        "cli-tune",
-        LeasePriority::Ui,
-        freq_hz,
-        sample_rate_hz,
-    ) {
-        return emit_err("tune", &err.to_string(), json_out);
+    let simulated = is_simulated(&done.device_id);
+    if simulated {
+        warn_simulated("tune");
     }
-    let slice = match arb.attach_vfo_slice(&dev_id, "tune-vfo", freq_hz, 12_500) {
-        Ok(s) => s,
-        Err(err) => return emit_err("tune", &err.to_string(), json_out),
-    };
-
-    let mut ch = match MultiVfoChannelizer::new(freq_hz, sample_rate_hz, 4096) {
-        Ok(c) => c,
-        Err(err) => return emit_err("tune", &err.to_string(), json_out),
-    };
-    let demod_kind = parse_demod_mode(mode);
-    let mut cfg = VfoChannelConfig::nfm(slice);
-    cfg.demod = demod_kind;
-    if let Err(err) = ch.add_channel(cfg) {
-        return emit_err("tune", &err.to_string(), json_out);
-    }
-
-    let total_samples = (duration_s.clamp(0.05, 60.0) * f64::from(sample_rate_hz)).round() as usize;
-    let block_len = 4096usize;
-    let mut remaining = total_samples;
-    let mut wav_writer: Option<WavWriter> = None;
-    let mut last_power = -120.0_f32;
-    let mut audio_frames = 0u64;
-    let mut last_ctcss: Option<f32> = None;
-    let mut out_rate = 48_000u32;
-
-    while remaining > 0 {
-        let take = remaining.min(block_len);
-        let block = match source.read_block(take) {
-            Ok(b) => b,
-            Err(err) => {
-                if let Some(w) = wav_writer {
-                    let _ = w.finalize();
-                }
-                return emit_err("tune", &err.to_string(), json_out);
-            }
-        };
-        remaining -= block.samples.len();
-        let outputs = ch.process_block(&block);
-        if let Some(out) = outputs.first() {
-            last_power = out.power_dbfs;
-            out_rate = out.output_rate_hz;
-            if out.ctcss_tone_hz.is_some() {
-                last_ctcss = out.ctcss_tone_hz;
-            }
-            if !out.audio.is_empty() {
-                if let Some(path) = output {
-                    if wav_writer.is_none() {
-                        match WavWriter::create(path, out.output_rate_hz, 1, AudioFormat::WavPcm16)
-                        {
-                            Ok(w) => wav_writer = Some(w),
-                            Err(err) => return emit_err("tune", &err.to_string(), json_out),
-                        }
-                    }
-                    if let Some(w) = wav_writer.as_mut() {
-                        if let Err(err) = w.write_samples(&out.audio) {
-                            return emit_err("tune", &err.to_string(), json_out);
-                        }
-                    }
-                }
-                audio_frames += out.audio.len() as u64;
-            }
-        }
-    }
-
-    if let Some(w) = wav_writer {
-        if let Err(err) = w.finalize() {
-            return emit_err("tune", &err.to_string(), json_out);
-        }
-    }
-
+    let power = round_to(done.power_dbfs, 100.0);
     if json_out {
-        stdout_exit_code(stdout_writeln(
-            &json!({
-                "command": "tune",
-                "device": dev_id,
-                "freqHz": freq_hz,
-                "mode": mode,
-                "sampleRateHz": sample_rate_hz,
-                "audioRateHz": out_rate,
-                "audioFrames": audio_frames,
-                "powerDbfs": (last_power * 100.0).round() / 100.0,
-                "ctcssHz": last_ctcss,
-                "outputPath": output,
-            })
-            .to_string(),
-        ))
+        let mut obj = Map::new();
+        obj.insert("command".to_string(), json!("tune"));
+        obj.insert("device".to_string(), json!(done.device_id));
+        obj.insert("freqHz".to_string(), json!(freq_hz));
+        obj.insert("centerFreqHz".to_string(), json!(done.center_freq_hz));
+        obj.insert("mode".to_string(), json!(mode));
+        obj.insert(
+            "bandwidthHz".to_string(),
+            json!(receive_mode.bandwidth_hz()),
+        );
+        obj.insert("sampleRateHz".to_string(), json!(done.sample_rate_hz));
+        obj.insert("audioRateHz".to_string(), json!(AUDIO_RATE_HZ));
+        obj.insert("audioFrames".to_string(), json!(done.audio_frames));
+        obj.insert("powerDbfs".to_string(), json!(power));
+        obj.insert("ctcssHz".to_string(), json!(done.ctcss_hz));
+        obj.insert("outputPath".to_string(), json!(output));
+        if simulated {
+            mark_simulated(&mut obj);
+        }
+        stdout_exit_code(stdout_writeln(&Value::Object(obj).to_string()))
     } else {
         stdout_exit_code(stdout_writeln(&format!(
-            "tune: device={dev_id} freq={freq_hz} Hz mode={mode} power={last_power:.1} dBFS frames={audio_frames}{}",
+            "tune: device={} freq={freq_hz} Hz mode={mode} power={power:.1} dBFS audio={:.2} s{}",
+            done.device_id,
+            done.audio_frames as f64 / f64::from(AUDIO_RATE_HZ),
             output.map_or(String::new(), |p| format!(" saved={p}"))
         )))
     }
+}
+
+struct TuneSummary {
+    device_id: String,
+    sample_rate_hz: u32,
+    center_freq_hz: u64,
+    audio_frames: u64,
+    power_dbfs: f32,
+    ctcss_hz: Option<f32>,
+}
+
+fn tune_to_audio(
+    opened: OpenedChannel,
+    mode: ReceiveMode,
+    freq_hz: u64,
+    duration_s: f64,
+    output: Option<&str>,
+) -> Result<TuneSummary, String> {
+    let fs = opened.sample_rate_hz;
+    let mut receiver =
+        AudioReceiver::new(mode, fs, opened.center_freq_hz, freq_hz).map_err(|e| e.to_string())?;
+    let mut wav = output
+        .map(|path| WavWriter::create(path, AUDIO_RATE_HZ, 1, AudioFormat::WavPcm16))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let mut audio = Vec::new();
+    let mut audio_frames = 0u64;
+    let mut write_error = None;
+    let result = stream_iq(opened.source, fs, Some(duration_s), |iq, _| {
+        audio.clear();
+        receiver.process(iq, &mut audio);
+        audio_frames += audio.len() as u64;
+        if let Some(w) = wav.as_mut() {
+            write_error = w.write_samples(&audio).err();
+        }
+        write_error.is_none()
+    });
+    if let Some(w) = wav {
+        w.finalize().map_err(|e| e.to_string())?;
+    }
+    if let Some(err) = write_error {
+        return Err(err.to_string());
+    }
+    let streamed = result?;
+    if let Some(note) = streamed.shortfall(duration_s) {
+        eprintln!("cq-sentinel tune: {note}");
+    }
+    Ok(TuneSummary {
+        device_id: opened.id,
+        sample_rate_hz: fs,
+        center_freq_hz: opened.center_freq_hz,
+        audio_frames,
+        power_dbfs: receiver.mean_power_dbfs(),
+        ctcss_hz: receiver.ctcss_hz(),
+    })
+}
+
+/// How a finished stream compared with what was asked for.
+struct Streamed {
+    samples: u64,
+    seconds: f64,
+    /// Wall-clock time the capture took beyond its sample count, for live devices.
+    late_seconds: f64,
+}
+
+impl Streamed {
+    fn shortfall(&self, requested_s: f64) -> Option<String> {
+        if self.seconds + 0.001 < requested_s {
+            Some(format!(
+                "the source ended after {:.3} s of the {requested_s:.3} s requested",
+                self.seconds
+            ))
+        } else if self.late_seconds > 1.0 {
+            Some(format!(
+                "the receiver delivered samples {:.1} s slower than real time; some were probably lost",
+                self.late_seconds
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// Streams IQ from a source to `consume` for `duration_s` (or to the end of a recording).
+///
+/// `consume` gets each block with the Unix time of its first sample (`None` for recordings) and
+/// returns `false` to stop. Live devices are read on their own thread, so slow decoding does not
+/// stall the receiver.
+fn stream_iq(
+    source: ChannelSource,
+    sample_rate_hz: u32,
+    duration_s: Option<f64>,
+    mut consume: impl FnMut(&[Complex32], Option<f64>) -> bool,
+) -> Result<Streamed, String> {
+    let fs = f64::from(sample_rate_hz);
+    let mut remaining = duration_s.map_or(u64::MAX, |d| (d * fs).round() as u64);
+    let mut samples = 0u64;
+    let mut late_seconds = 0.0;
+    match source {
+        ChannelSource::File(mut reader) => {
+            while remaining > 0 {
+                let block = reader.read_iq(remaining.min(STREAM_CHUNK_SAMPLES as u64) as usize)?;
+                if block.is_empty() {
+                    break;
+                }
+                remaining -= block.len() as u64;
+                samples += block.len() as u64;
+                if !consume(&block, None) {
+                    break;
+                }
+            }
+        }
+        ChannelSource::Device(mut device) => {
+            // Simulated samples arrive instantly, so their clock runs on sample time.
+            let live = !is_simulated(&device.info().id);
+            let block_len = u64::from((sample_rate_hz / 50).max(256));
+            let (tx, rx) = sync_channel(CAPTURE_QUEUE_BLOCKS);
+            let reader = std::thread::spawn(move || {
+                while remaining > 0 {
+                    let block = device.read_block(remaining.min(block_len) as usize);
+                    let failed = block.is_err();
+                    if let Ok(b) = &block {
+                        remaining -= (b.samples.len() as u64).min(remaining);
+                    }
+                    if tx.send((block, now_unix_s())).is_err() || failed {
+                        break;
+                    }
+                }
+            });
+            let mut start = None;
+            for (block, arrived) in &rx {
+                let block = match block {
+                    Ok(b) => b,
+                    Err(HwError::EndOfStream) => break,
+                    Err(err) => return Err(format!("failed to read IQ samples: {err}")),
+                };
+                let t0 = *start.get_or_insert(arrived - block.samples.len() as f64 / fs);
+                let first = t0 + samples as f64 / fs;
+                samples += block.samples.len() as u64;
+                if live {
+                    late_seconds = arrived - t0 - samples as f64 / fs;
+                }
+                if !consume(&block.samples, Some(first)) {
+                    break;
+                }
+            }
+            drop(rx);
+            let _ = reader.join();
+        }
+    }
+    if samples == 0 {
+        return Err("the source delivered no samples".to_string());
+    }
+    Ok(Streamed {
+        samples,
+        seconds: samples as f64 / fs,
+        late_seconds,
+    })
 }
 
 pub fn cmd_scan(
@@ -522,218 +722,579 @@ pub fn cmd_scan(
             json_out,
         );
     }
-    let step_hz = (f64::from(sample_rate_hz) * 0.8).max(1.0) as u64;
-    let mut source = match open_source(device, sigmf, start_hz, sample_rate_hz) {
+    let uri = match resolve_device_uri(device, sigmf) {
+        Ok(u) => u,
+        Err(err) => return emit_err("scan", &err, json_out),
+    };
+    let plan = match ScanPlan::new(&uri, start_hz, end_hz, sample_rate_hz) {
+        Ok(p) => p,
+        Err(err) => return emit_err("scan", &err, json_out),
+    };
+    let mut source = match open_device(&uri, plan.centers[0], plan.sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("scan", &err, json_out),
     };
-    let fft_size = 1024usize;
-    let mut engine = SpectrumEngine::new(SpectrumConfig {
-        fft_size,
-        window: WindowType::Hann,
-        avg_alpha: 0.0,
-        offset_db: 0.0,
-    });
-
-    let mut freq = start_hz.saturating_add(step_hz / 2);
-    let mut hops = 0u32;
-    let mut hits = Vec::new();
-    while freq <= end_hz && hops < 16 {
-        if let Err(err) = source.tune(freq) {
-            return emit_err("scan", &err.to_string(), json_out);
-        }
-        let block = match source.read_block(fft_size) {
-            Ok(b) => b,
-            Err(HwError::EndOfStream) => break,
-            Err(err) => return emit_err("scan", &err.to_string(), json_out),
-        };
-        let report = identify_with_spectrum(&block.samples, sample_rate_hz as f32, &mut engine);
-        let floor = engine.noise_floor_dbfs();
-        let (peak_bin, peak_db) = engine.peak_bin();
-        if peak_db >= floor + threshold_db {
-            let peak_freq =
-                bin_to_freq_hz(peak_bin, fft_size, freq as f64, f64::from(sample_rate_hz));
-            let peak_freq_u64 = peak_freq.round().max(0.0) as u64;
-            let mut hit_obj = Map::new();
-            hit_obj.insert("centerFreqHz".to_string(), json!(freq));
-            hit_obj.insert("peakFreqHz".to_string(), json!(peak_freq.round()));
-            hit_obj.insert(
-                "powerDbfs".to_string(),
-                json!((peak_db * 100.0).round() / 100.0),
-            );
-            hit_obj.insert(
-                "noiseFloorDbfs".to_string(),
-                json!((floor * 100.0).round() / 100.0),
-            );
-            hit_obj.insert(
-                "snrDb".to_string(),
-                json!(((peak_db - floor) * 100.0).round() / 100.0),
-            );
-            if let Some(bp) = bandplan_annotation_for_freq(peak_freq_u64, ItuRegion::ItuR1Es) {
-                hit_obj.insert("bandplan".to_string(), bp);
+    let simulated = uri == DeviceUri::Sim;
+    if simulated {
+        warn_simulated("scan");
+    }
+    let mut hits = 0usize;
+    for &center in &plan.centers {
+        let found = match scan_hop(source.as_mut(), &uri, &plan, center, threshold_db) {
+            Ok(f) => f,
+            Err(err) => {
+                return emit_err(
+                    "scan",
+                    &format!("stopped at {center} Hz before covering the whole range: {err}"),
+                    json_out,
+                )
             }
-            hit_obj.insert("autoId".to_string(), auto_id_to_json(&report));
-            let hit = Value::Object(hit_obj);
+        };
+        for mut hit in found {
             let status = if json_out {
+                if let (true, Some(obj)) = (simulated, hit.as_object_mut()) {
+                    obj.insert("simulated".to_string(), json!(true));
+                }
                 stdout_writeln(&hit.to_string())
             } else {
                 stdout_writeln(&format!(
-                    "  hit {:.0} Hz  power={peak_db:.1} dBFS  snr={:.1} dB  mode={}",
-                    peak_freq,
-                    peak_db - floor,
-                    report.top_mode().as_str(),
+                    "  hit {:.0} Hz  power={:.1} dBFS  snr={:.1} dB  mode={}{}",
+                    hit["peakFreqHz"].as_f64().unwrap_or(0.0),
+                    hit["powerDbfs"].as_f64().unwrap_or(0.0),
+                    hit["snrDb"].as_f64().unwrap_or(0.0),
+                    hit["autoId"]["mode"].as_str().unwrap_or("unknown"),
+                    if hit.get("dcSpikeSuspect").is_some() {
+                        "  (at the tuner centre: may be its DC spike)"
+                    } else {
+                        ""
+                    }
                 ))
             };
             match status {
                 StdoutStatus::Ok => {}
                 other => return stdout_exit_code(other),
             }
-            hits.push(hit);
+            hits += 1;
         }
-        freq = freq.saturating_add(step_hz);
-        hops += 1;
     }
 
     if !json_out {
         return stdout_exit_code(stdout_writeln(&format!(
-            "scan: scanned {hops} hop(s) across {start_hz}..={end_hz} Hz, hits={}",
-            hits.len()
+            "scan: covered {start_hz}..={end_hz} Hz in {} hop(s), hits={hits}",
+            plan.centers.len()
         )));
     }
     ExitCode::SUCCESS
 }
 
-fn default_decoder_sample_rate(spec: &DecoderSpec) -> u32 {
-    match spec.id {
-        "adsb" => 2_048_000,
-        "ft8" | "ft4" => 12_000,
-        "aprs" | "ais" => 48_000,
-        _ => spec.bandwidth_hz.clamp(12_000, 2_048_000),
-    }
+const SCAN_FFT_SIZE: usize = 1024;
+/// Spectra examined per hop; the strongest reading of each bin is kept so bursts show up.
+const SCAN_FRAMES: usize = 16;
+/// Refuses ranges that would take hours instead of quietly shortening them.
+const MAX_SCAN_HOPS: u64 = 20_000;
+const MAX_HITS_PER_HOP: usize = 16;
+
+/// Tuning steps that cover a frequency range completely.
+struct ScanPlan {
+    centers: Vec<u64>,
+    /// Half-width of the slice of spectrum used at each step.
+    half_span_hz: f64,
+    start_hz: u64,
+    end_hz: u64,
+    sample_rate_hz: u32,
 }
 
-fn run_decode_on_input(
-    reg: &DecoderRegistry,
-    spec: &DecoderSpec,
-    args: &DecodeArgs<'_>,
-    input_path: &str,
-) -> Result<(Vec<DecodedEvent>, u32, u64, usize, &'static str), String> {
-    let default_sr = default_decoder_sample_rate(spec);
-    let input = open_decode_input(input_path, args.sample_rate, default_sr)?;
-    let expects_iq = spec.id == "adsb";
-
-    match input {
-        DecodedInput::Audio {
-            samples,
-            sample_rate_hz,
-            format,
-        } => {
-            if expects_iq {
+impl ScanPlan {
+    fn new(
+        uri: &DeviceUri,
+        start_hz: u64,
+        end_hz: u64,
+        sample_rate_hz: u32,
+    ) -> Result<Self, String> {
+        // A recording cannot be retuned: it covers its own spectrum or it does not.
+        if let DeviceUri::SigMf { path } = uri {
+            let DecodedInput::Iq(reader) = open_decode_input(path, None, sample_rate_hz)? else {
+                return Err(format!("'{path}' is not a SigMF recording"));
+            };
+            let rate = reader.sample_rate_hz();
+            let center = reader
+                .center_freq_hz()
+                .ok_or_else(|| format!("SigMF recording '{path}' has no centre frequency"))?;
+            let half = u64::from(rate / 2);
+            let (low, high) = (center.saturating_sub(half), center + half);
+            if start_hz < low || end_hz > high {
                 return Err(format!(
-                    "decoder '{}' requires complex IQ input (SigMF, cu8, cf32, or ci16), got {format} audio",
-                    spec.id
+                    "the recording only covers {low}..={high} Hz, not the requested {start_hz}..={end_hz} Hz"
                 ));
             }
-            let target_freq = args
-                .freq_hz
-                .unwrap_or_else(|| spec.default_freq_hz(ItuRegion::ItuR1Es));
-            let events = match spec.kind {
-                DecoderKind::Streaming => reg
-                    .create_streaming(spec.id)
-                    .map(|mut d| d.push_audio_or_iq(&samples, sample_rate_hz))
-                    .unwrap_or_default(),
-                DecoderKind::UtcWindowed => reg
-                    .create_utc_windowed(spec.id)
-                    .map(|mut d| d.decode_window(&samples, sample_rate_hz, "1970-01-01T00:00:00Z"))
-                    .unwrap_or_default(),
-            };
-            Ok((events, sample_rate_hz, target_freq, samples.len(), format))
+            return Ok(Self {
+                centers: vec![center],
+                half_span_hz: half as f64,
+                start_hz,
+                end_hz,
+                sample_rate_hz: rate,
+            });
         }
-        DecodedInput::Iq(mut reader) => {
-            let sample_rate_hz = reader.sample_rate_hz();
-            let target_freq = args
-                .freq_hz
-                .or_else(|| reader.center_freq_hz())
-                .unwrap_or_else(|| spec.default_freq_hz(ItuRegion::ItuR1Es));
-            let format = reader.format_name();
-            let mut total_samples = 0usize;
-
-            let events = match spec.kind {
-                DecoderKind::Streaming => {
-                    let Some(mut dec) = reg.create_streaming(spec.id) else {
-                        return Ok((Vec::new(), sample_rate_hz, target_freq, 0, format));
-                    };
-                    let mut all_events = Vec::new();
-                    loop {
-                        let iq = reader.read_interleaved_iq(DECODE_STREAM_CHUNK_SAMPLES)?;
-                        if iq.is_empty() {
-                            break;
-                        }
-                        let complex_count = iq.len() / 2;
-                        total_samples += complex_count;
-                        if expects_iq {
-                            all_events.extend(dec.push_audio_or_iq(&iq, sample_rate_hz));
-                        } else {
-                            let real: Vec<f32> = iq.chunks_exact(2).map(|p| p[0]).collect();
-                            all_events.extend(dec.push_audio_or_iq(&real, sample_rate_hz));
-                        }
-                    }
-                    all_events
-                }
-                DecoderKind::UtcWindowed => {
-                    let mut real = Vec::new();
-                    loop {
-                        let iq = reader.read_interleaved_iq(DECODE_STREAM_CHUNK_SAMPLES)?;
-                        if iq.is_empty() {
-                            break;
-                        }
-                        let complex_count = iq.len() / 2;
-                        if total_samples.saturating_add(complex_count) > MAX_IN_MEMORY_SAMPLES {
-                            return Err(format!(
-                                "input '{input_path}' exceeds max in-memory sample limit ({MAX_IN_MEMORY_SAMPLES})"
-                            ));
-                        }
-                        total_samples += complex_count;
-                        real.extend(iq.chunks_exact(2).map(|p| p[0]));
-                    }
-                    reg.create_utc_windowed(spec.id)
-                        .map(|mut d| d.decode_window(&real, sample_rate_hz, "1970-01-01T00:00:00Z"))
-                        .unwrap_or_default()
-                }
-            };
-            Ok((events, sample_rate_hz, target_freq, total_samples, format))
+        let step = (u64::from(sample_rate_hz) * 4 / 5).max(1);
+        let hops = (end_hz - start_hz).div_ceil(step);
+        if hops > MAX_SCAN_HOPS {
+            return Err(format!(
+                "{start_hz}..={end_hz} Hz needs {hops} hops at {sample_rate_hz} Hz sample rate \
+                 (limit {MAX_SCAN_HOPS}); narrow the range or raise --sample-rate"
+            ));
         }
+        Ok(Self {
+            centers: (0..hops).map(|i| start_hz + step / 2 + i * step).collect(),
+            half_span_hz: step as f64 / 2.0,
+            start_hz,
+            end_hz,
+            sample_rate_hz,
+        })
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_decode_json(
+/// Measures one tuning step and returns the peaks inside its slice of the range.
+fn scan_hop(
+    source: &mut dyn SdrBackend,
+    uri: &DeviceUri,
+    plan: &ScanPlan,
+    center: u64,
+    threshold_db: f32,
+) -> Result<Vec<Value>, HwError> {
+    let live = !matches!(uri, DeviceUri::Sim | DeviceUri::SigMf { .. });
+    source.tune(center)?;
+    if live {
+        settle(source, plan.sample_rate_hz)?;
+    }
+    let block = source.read_block(SCAN_FFT_SIZE * SCAN_FRAMES)?;
+    let fs = f64::from(plan.sample_rate_hz);
+    let mut engine = SpectrumEngine::new(SpectrumConfig {
+        fft_size: SCAN_FFT_SIZE,
+        window: WindowType::Hann,
+        avg_alpha: 0.0,
+        offset_db: 0.0,
+    });
+    let mut held = vec![f32::NEG_INFINITY; SCAN_FFT_SIZE];
+    let mut floor = 0.0_f32;
+    let mut frames = 0u16;
+    let mut report = None;
+    for frame in block.samples.chunks_exact(SCAN_FFT_SIZE) {
+        report = Some(identify_with_spectrum(frame, fs as f32, &mut engine));
+        for (h, &x) in held.iter_mut().zip(engine.last_dbfs()) {
+            *h = h.max(x);
+        }
+        floor += engine.noise_floor_dbfs();
+        frames += 1;
+    }
+    let Some(report) = report else {
+        return Err(HwError::EndOfStream);
+    };
+    let floor = floor / f32::from(frames);
+    let auto_id = auto_id_to_json(&report);
+
+    let mut peaks: Vec<(f64, usize, f32)> = held
+        .iter()
+        .enumerate()
+        .filter(|&(i, &db)| {
+            let left = i.checked_sub(1).map_or(f32::NEG_INFINITY, |j| held[j]);
+            let right = held.get(i + 1).copied().unwrap_or(f32::NEG_INFINITY);
+            db >= floor + threshold_db && db > left && db >= right
+        })
+        .map(|(i, &db)| (bin_to_freq_hz(i, SCAN_FFT_SIZE, center as f64, fs), i, db))
+        .filter(|&(f, _, _)| {
+            f >= plan.start_hz as f64
+                && f <= plan.end_hz as f64
+                && (f - center as f64).abs() <= plan.half_span_hz
+        })
+        .collect();
+    peaks.sort_by(|a, b| b.2.total_cmp(&a.2));
+    peaks.truncate(MAX_HITS_PER_HOP);
+
+    Ok(peaks
+        .into_iter()
+        .map(|(freq, bin, db)| {
+            let mut obj = Map::new();
+            obj.insert("centerFreqHz".to_string(), json!(center));
+            obj.insert("peakFreqHz".to_string(), json!(freq.round()));
+            obj.insert("powerDbfs".to_string(), json!(round_to(db, 100.0)));
+            obj.insert("noiseFloorDbfs".to_string(), json!(round_to(floor, 100.0)));
+            obj.insert("snrDb".to_string(), json!(round_to(db - floor, 100.0)));
+            if live && bin.abs_diff(SCAN_FFT_SIZE / 2) <= 2 {
+                obj.insert("dcSpikeSuspect".to_string(), json!(true));
+            }
+            if let Some(bp) = bandplan_annotation_for_freq(freq.round() as u64, ItuRegion::ItuR1Es)
+            {
+                obj.insert("bandplan".to_string(), bp);
+            }
+            obj.insert("autoId".to_string(), auto_id.clone());
+            Value::Object(obj)
+        })
+        .collect())
+}
+
+/// Result of a `decode` run, whatever the source was.
+struct DecodeRun {
+    events: Vec<DecodedEvent>,
+    sample_rate_hz: u32,
+    /// Centre of the captured spectrum, `None` for audio.
+    center_freq_hz: Option<u64>,
+    freqs_hz: Vec<u64>,
+    samples: u64,
+    input_format: Option<&'static str>,
+    device_id: Option<String>,
+    slots: Option<SlotStats>,
+    warnings: Vec<String>,
+}
+
+fn run_decode_audio(
     spec: &DecoderSpec,
-    target_freq: u64,
-    sample_rate: u32,
-    samples_processed: usize,
-    input_path: Option<&str>,
-    input_format: Option<&str>,
-    device_id: Option<&str>,
-    events: &[DecodedEvent],
-) -> Value {
+    args: &DecodeArgs<'_>,
+    time: TimeBase,
+    (samples, sample_rate_hz, format): (&[f32], u32, &'static str),
+    emit: &mut dyn FnMut(&[DecodedEvent]) -> bool,
+) -> Result<DecodeRun, String> {
+    let freq = args
+        .freq_hz
+        .unwrap_or_else(|| spec.default_freq_hz(ItuRegion::ItuR1Es));
+    let mut session =
+        DecodeSession::for_audio(spec, sample_rate_hz, freq, time).map_err(|e| e.to_string())?;
+    let limit = args.duration_ms.map_or(samples.len(), |ms| {
+        (ms as f64 / 1_000.0 * f64::from(sample_rate_hz)).round() as usize
+    });
+    let samples = &samples[..limit.min(samples.len())];
+    let mut events = Vec::new();
+    let mut open = true;
+    for chunk in samples.chunks(STREAM_CHUNK_SAMPLES) {
+        let found = session.push_audio(chunk);
+        open = emit(&found);
+        events.extend(found);
+        if !open {
+            break;
+        }
+    }
+    if open {
+        let found = session.finish();
+        emit(&found);
+        events.extend(found);
+    }
+    Ok(DecodeRun {
+        events,
+        sample_rate_hz,
+        center_freq_hz: None,
+        freqs_hz: session.channel_freqs_hz(),
+        samples: samples.len() as u64,
+        input_format: Some(format),
+        device_id: None,
+        slots: session.slot_stats(),
+        warnings: Vec::new(),
+    })
+}
+
+fn run_decode_iq(
+    spec: &DecoderSpec,
+    opened: OpenedChannel,
+    target_freq_hz: Option<u64>,
+    file_time: TimeBase,
+    duration_s: Option<f64>,
+    emit: &mut dyn FnMut(&[DecodedEvent]) -> bool,
+) -> Result<DecodeRun, String> {
+    let fs = opened.sample_rate_hz;
+    let center = opened.center_freq_hz;
+    let open_session = |time| {
+        DecodeSession::for_iq(spec, fs, center, target_freq_hz, time).map_err(|e| e.to_string())
+    };
+    // Reject bad tuning before capturing; the live session is rebuilt once its start is known.
+    let mut session = open_session(file_time)?;
+    let input_format = match &opened.source {
+        ChannelSource::File(reader) => Some(reader.format_name()),
+        ChannelSource::Device(_) => None,
+    };
+    let mut started = false;
+    let mut events = Vec::new();
+    let mut open = true;
+    let streamed = stream_iq(opened.source, fs, duration_s, |iq, first_sample_at| {
+        if let (false, Some(t0)) = (started, first_sample_at) {
+            if let Ok(live) = open_session(TimeBase::Utc(t0)) {
+                session = live;
+            }
+        }
+        started = true;
+        let found = session.push_iq(iq);
+        open = emit(&found);
+        events.extend(found);
+        open
+    })?;
+    if open {
+        let found = session.finish();
+        emit(&found);
+        events.extend(found);
+    }
+    let mut warnings: Vec<String> = duration_s
+        .and_then(|d| streamed.shortfall(d))
+        .into_iter()
+        .collect();
+    if spec.id == "meteor-lrpt" {
+        warnings.push(
+            "the Meteor LRPT demodulator is unfinished: it does not recover frames even from a \
+             clean synthetic signal"
+                .to_string(),
+        );
+    }
+    let slots = session.slot_stats();
+    if slots.is_some_and(|s| s.decoded == 0) {
+        warnings.push(format!(
+            "no complete {} slot was captured, so nothing could be decoded",
+            spec.id.to_uppercase()
+        ));
+    }
+    Ok(DecodeRun {
+        events,
+        sample_rate_hz: fs,
+        center_freq_hz: Some(center),
+        freqs_hz: session.channel_freqs_hz(),
+        samples: streamed.samples,
+        input_format,
+        device_id: Some(opened.id),
+        slots,
+        warnings,
+    })
+}
+
+/// Says what had to be assumed about a recording that does not describe itself.
+fn missing_metadata_warnings(args: &DecodeArgs<'_>, reader: &IqFileReader) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if reader.center_freq_hz().is_none() {
+        if args.sample_rate.is_none() && matches!(reader, IqFileReader::Raw { .. }) {
+            warnings.push(format!(
+                "raw IQ carries no sample rate; assuming {DEFAULT_IQ_SAMPLE_RATE_HZ} Hz (set --sample-rate)"
+            ));
+        }
+        if args.center_freq_hz.is_none() && args.freq_hz.is_some() {
+            warnings.push(
+                "the IQ centre frequency is unknown; assuming the signal is at the centre (set --center-freq)"
+                    .to_string(),
+            );
+        }
+    }
+    warnings
+}
+
+fn run_decode(
+    spec: &DecoderSpec,
+    args: &DecodeArgs<'_>,
+    emit: &mut dyn FnMut(&[DecodedEvent]) -> bool,
+) -> Result<DecodeRun, String> {
+    if args.duration_ms == Some(0) {
+        return Err("--duration-ms must be greater than 0".to_string());
+    }
+    if args.sample_rate == Some(0) {
+        return Err("--sample-rate must be greater than 0".to_string());
+    }
+    let start = args
+        .start_utc
+        .map(|t| {
+            parse_utc(t)
+                .ok_or_else(|| format!("invalid --start-utc '{t}' (use 2026-01-31T12:00:00Z)"))
+        })
+        .transpose()?;
+    let file_time = |recorded: Option<&str>| {
+        start
+            .or_else(|| recorded.and_then(parse_utc))
+            .map_or(TimeBase::Relative, TimeBase::Utc)
+    };
+    let duration_s = args.duration_ms.map(|ms| ms as f64 / 1_000.0);
+
+    let (reader, device_id) = if let Some(path) = args.input {
+        match open_decode_input(path, args.sample_rate, DEFAULT_IQ_SAMPLE_RATE_HZ)? {
+            DecodedInput::Audio {
+                samples,
+                sample_rate_hz,
+                format,
+            } => {
+                let audio = (samples.as_slice(), sample_rate_hz, format);
+                return run_decode_audio(spec, args, file_time(None), audio, emit);
+            }
+            DecodedInput::Iq(reader) => (Some(reader), None),
+        }
+    } else {
+        let uri = resolve_device_uri(args.device, args.sigmf)?;
+        if let DeviceUri::SigMf { path } = &uri {
+            let DecodedInput::Iq(reader) =
+                open_decode_input(path, args.sample_rate, DEFAULT_IQ_SAMPLE_RATE_HZ)?
+            else {
+                return Err(format!("'{path}' is not a SigMF recording"));
+            };
+            (Some(reader), Some(format!("sigmf:{path}")))
+        } else {
+            if start.is_some() || args.center_freq_hz.is_some() {
+                return Err("--start-utc and --center-freq only apply to recordings".to_string());
+            }
+            let freq = args
+                .freq_hz
+                .unwrap_or_else(|| spec.default_freq_hz(ItuRegion::ItuR1Es));
+            // Without --freq both AIS channels are wanted: centre between them, clear of DC.
+            let (target, lo_target, bandwidth) = if spec.id == "ais" && args.freq_hz.is_none() {
+                (None, 162_000_000, 75_000.0)
+            } else {
+                (Some(freq), freq, spec.input().rf_bandwidth_hz())
+            };
+            let opened = open_channel(&uri, Some(lo_target), freq, args.sample_rate, bandwidth)?;
+            // Enough for one whole UTC slot, or a useful look at a streaming protocol.
+            let default_s = match (spec.kind, spec.id) {
+                (DecoderKind::UtcWindowed, "ft4") => 15.0,
+                (DecoderKind::UtcWindowed, _) => 30.0,
+                (DecoderKind::Streaming, _) => 10.0,
+            };
+            let duration = duration_s.unwrap_or(default_s);
+            return run_decode_iq(
+                spec,
+                opened,
+                target,
+                TimeBase::Relative,
+                Some(duration),
+                emit,
+            );
+        }
+    };
+
+    let Some(reader) = reader else {
+        return Err("no input".to_string());
+    };
+    let recorded_center = reader.center_freq_hz();
+    let warnings = missing_metadata_warnings(args, &reader);
+    let center = args
+        .center_freq_hz
+        .or(recorded_center)
+        .or(args.freq_hz)
+        .unwrap_or_else(|| spec.default_freq_hz(ItuRegion::ItuR1Es));
+    let time = file_time(reader.start_utc());
+    let opened = OpenedChannel {
+        id: String::new(),
+        sample_rate_hz: reader.sample_rate_hz(),
+        center_freq_hz: center,
+        source: ChannelSource::File(Box::new(reader)),
+    };
+    let mut run = run_decode_iq(spec, opened, args.freq_hz, time, duration_s, emit)?;
+    run.device_id = device_id;
+    run.warnings.splice(0..0, warnings);
+    Ok(run)
+}
+
+/// One line of readable text for a decoded message.
+pub fn describe_event(event: &DecodedEvent) -> String {
+    let p = &event.payload;
+    let text = |key: &str| p[key].as_str().unwrap_or("").trim().to_string();
+    let field = |key: &str| match &p[key] {
+        Value::Null => None,
+        Value::String(s) if s.trim().is_empty() => None,
+        Value::String(s) => Some(s.trim().to_string()),
+        other => Some(other.to_string()),
+    };
+    let list = |keys: &[(&str, &str)]| {
+        keys.iter()
+            .filter_map(|(key, label)| field(key).map(|v| format!("{label}={v}")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let body = match event.decoder_id.as_str() {
+        "aprs" => {
+            let path = field("path").map_or(String::new(), |v| format!(",{v}"));
+            format!("{}>{}{path}:{}", text("source"), text("dest"), text("info"))
+        }
+        "ft8" | "ft4" => format!(
+            "{:>4} dB {:>5} s {:>5} Hz  {}",
+            field("snr_db").unwrap_or_default(),
+            field("dt_sec").unwrap_or_default(),
+            field("audio_hz").unwrap_or_default(),
+            text("message")
+        ),
+        "cw" => format!("{} WPM  {}", field("wpm").unwrap_or_default(), text("text")),
+        "pocsag" => format!(
+            "POCSAG{} address={} function={}  {}",
+            field("baud").unwrap_or_default(),
+            field("address").unwrap_or_default(),
+            field("function").unwrap_or_default(),
+            text("text")
+        ),
+        "acars" => format!(
+            "{} {} label={} block={}  {}",
+            text("reg"),
+            text("flight"),
+            text("label"),
+            text("block_id"),
+            text("text")
+        ),
+        "ais" => list(&[
+            ("mmsi", "mmsi"),
+            ("msg_type", "type"),
+            ("channel", "channel"),
+            ("name", "name"),
+            ("vessel_type", "vessel"),
+            ("lat", "lat"),
+            ("lon", "lon"),
+            ("sog_kt", "sog_kt"),
+            ("cog_deg", "cog"),
+        ]),
+        "adsb" => list(&[
+            ("icao", "icao"),
+            ("df", "df"),
+            ("callsign", "callsign"),
+            ("altitude_ft", "alt_ft"),
+            ("squawk", "squawk"),
+            ("lat", "lat"),
+            ("lon", "lon"),
+            ("speed_kt", "speed_kt"),
+            ("heading_deg", "heading"),
+            ("vertical_fpm", "vs_fpm"),
+        ]),
+        "noaa-apt" => list(&[
+            ("line_index", "line"),
+            ("synced", "synced"),
+            ("sync_a_score", "sync_a"),
+            ("sync_b_score", "sync_b"),
+        ]),
+        _ => p.to_string(),
+    };
+    // Decoded text comes off the air: never let it drive the terminal.
+    let body: String = body
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    format!("{}  {} Hz  {body}", event.timestamp_utc, event.freq_hz)
+}
+
+fn build_decode_json(spec: &DecoderSpec, run: &DecodeRun, input_path: Option<&str>) -> Value {
+    let events = run.events.as_slice();
     let mut obj = Map::new();
     obj.insert("command".to_string(), json!("decode"));
     obj.insert("protocol".to_string(), json!(spec.id));
     obj.insert("decoder".to_string(), json!(spec.id));
     obj.insert("status".to_string(), json!(spec.status));
-    obj.insert("freqHz".to_string(), json!(target_freq));
-    obj.insert("sampleRateHz".to_string(), json!(sample_rate));
-    obj.insert("samplesProcessed".to_string(), json!(samples_processed));
+    obj.insert("freqHz".to_string(), json!(run.freqs_hz.first()));
+    obj.insert("channelsHz".to_string(), json!(run.freqs_hz));
+    obj.insert("centerFreqHz".to_string(), json!(run.center_freq_hz));
+    obj.insert("decoderInput".to_string(), json!(spec.input().kind_name()));
+    obj.insert("sampleRateHz".to_string(), json!(run.sample_rate_hz));
+    obj.insert("samplesProcessed".to_string(), json!(run.samples));
     obj.insert("decoded_count".to_string(), json!(events.len()));
     if let Some(p) = input_path {
         obj.insert("input".to_string(), json!(p));
     }
-    if let Some(f) = input_format {
+    if let Some(f) = run.input_format {
         obj.insert("inputFormat".to_string(), json!(f));
     }
-    if let Some(d) = device_id {
+    if let Some(d) = &run.device_id {
         obj.insert("device".to_string(), json!(d));
+        if is_simulated(d) {
+            mark_simulated(&mut obj);
+        }
+    }
+    if let Some(s) = run.slots {
+        obj.insert("slotsDecoded".to_string(), json!(s.decoded));
+        obj.insert("slotsPartial".to_string(), json!(s.partial));
+    }
+    if !run.warnings.is_empty() {
+        obj.insert("warnings".to_string(), json!(run.warnings));
     }
     obj.insert("events".to_string(), json!(events));
 
@@ -775,11 +1336,7 @@ fn build_decode_json(
                     )
                 })
                 .count();
-            let duration_s = if sample_rate > 0 {
-                samples_processed as f64 / f64::from(sample_rate)
-            } else {
-                0.0
-            };
+            let duration_s = run.samples as f64 / f64::from(run.sample_rate_hz.max(1));
             let rate = if duration_s > 0.0 {
                 Some(((events.len() as f64 * 60.0 / duration_s) * 1000.0).round() / 1000.0)
             } else {
@@ -797,57 +1354,6 @@ fn build_decode_json(
     Value::Object(obj)
 }
 
-fn run_decode_on_device(
-    reg: &DecoderRegistry,
-    spec: &DecoderSpec,
-    args: &DecodeArgs<'_>,
-) -> Result<(Vec<DecodedEvent>, u32, u64, usize, String), String> {
-    let target_freq = args
-        .freq_hz
-        .unwrap_or_else(|| spec.default_freq_hz(ItuRegion::ItuR1Es));
-    let sample_rate = args
-        .sample_rate
-        .unwrap_or_else(|| spec.bandwidth_hz.clamp(48_000, 2_048_000));
-    if sample_rate == 0 {
-        return Err("--sample-rate must be greater than 0".to_string());
-    }
-    let mut source = open_source(args.device, args.sigmf, target_freq, sample_rate)?;
-    let dev_id = source.info().id.clone();
-
-    let num_samples = ((args.duration_ms.clamp(200, 15_000) as f64 / 1000.0)
-        * f64::from(sample_rate))
-    .round() as usize;
-    let block = source
-        .read_block(num_samples.min(131_072))
-        .map_err(|e| format!("failed to read IQ samples: {e}"))?;
-    let complex_count = block.samples.len();
-
-    let events = match spec.kind {
-        DecoderKind::Streaming => {
-            let buf: Vec<f32> = if spec.id == "adsb" {
-                let mut iq = Vec::with_capacity(complex_count * 2);
-                for c in &block.samples {
-                    iq.push(c.re);
-                    iq.push(c.im);
-                }
-                iq
-            } else {
-                block.samples.iter().map(|c| c.re).collect()
-            };
-            reg.create_streaming(spec.id)
-                .map(|mut d| d.push_audio_or_iq(&buf, sample_rate))
-                .unwrap_or_default()
-        }
-        DecoderKind::UtcWindowed => {
-            let audio: Vec<f32> = block.samples.iter().map(|c| c.re).collect();
-            reg.create_utc_windowed(spec.id)
-                .map(|mut d| d.decode_window(&audio, sample_rate, "1970-01-01T00:00:00Z"))
-                .unwrap_or_default()
-        }
-    };
-    Ok((events, sample_rate, target_freq, complex_count, dev_id))
-}
-
 fn print_decoder_list(reg: &DecoderRegistry, json_out: bool) -> StdoutStatus {
     if json_out {
         let items: Vec<Value> = reg
@@ -862,6 +1368,7 @@ fn print_decoder_list(reg: &DecoderRegistry, json_out: bool) -> StdoutStatus {
                     "defaultFreqR1Hz": s.default_freq_r1_hz,
                     "defaultFreqR2Hz": s.default_freq_r2_hz,
                     "bandwidthHz": s.bandwidth_hz,
+                    "input": s.input().kind_name(),
                 })
             })
             .collect();
@@ -925,36 +1432,44 @@ pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
         );
     }
 
-    let (events, sample_rate, target_freq, samples_processed, input_format, device_id) =
-        if let Some(input_path) = args.input {
-            match run_decode_on_input(&reg, spec, args, input_path) {
-                Ok((ev, sr, freq, count, fmt)) => (ev, sr, freq, count, Some(fmt), None),
-                Err(err) => return emit_err("decode", &err, args.json_out),
+    let json_out = args.json_out;
+    let mut status = StdoutStatus::Ok;
+    // Human output shows messages as they are decoded; JSON is one document at the end.
+    let mut emit = |events: &[DecodedEvent]| {
+        for event in events {
+            if json_out || status != StdoutStatus::Ok {
+                break;
             }
-        } else {
-            match run_decode_on_device(&reg, spec, args) {
-                Ok((ev, sr, freq, count, dev)) => (ev, sr, freq, count, None, Some(dev)),
-                Err(err) => return emit_err("decode", &err, args.json_out),
-            }
-        };
+            status = stdout_writeln(&describe_event(event));
+        }
+        status == StdoutStatus::Ok
+    };
+    let run = match run_decode(spec, args, &mut emit) {
+        Ok(r) => r,
+        Err(err) => return emit_err("decode", &err, json_out),
+    };
+    if status != StdoutStatus::Ok {
+        return stdout_exit_code(status);
+    }
+    if run.device_id.as_deref().is_some_and(is_simulated) {
+        warn_simulated("decode");
+    }
+    for warning in &run.warnings {
+        eprintln!("cq-sentinel decode: {warning}");
+    }
 
-    if args.json_out {
-        let payload = build_decode_json(
-            spec,
-            target_freq,
-            sample_rate,
-            samples_processed,
-            args.input,
-            input_format,
-            device_id.as_deref(),
-            &events,
-        );
+    if json_out {
+        let payload = build_decode_json(spec, &run, args.input);
         stdout_exit_code(stdout_writeln(&payload.to_string()))
     } else {
+        let freqs: Vec<String> = run.freqs_hz.iter().map(u64::to_string).collect();
         stdout_exit_code(stdout_writeln(&format!(
-            "decode: decoder={} freq={target_freq} Hz sr={sample_rate} Hz samples={samples_processed} events={}",
+            "decode: decoder={} freq={} Hz sr={} Hz samples={} events={}",
             spec.id,
-            events.len()
+            freqs.join("+"),
+            run.sample_rate_hz,
+            run.samples,
+            run.events.len()
         )))
     }
 }
@@ -1073,17 +1588,123 @@ pub fn cmd_record(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn cmd_sat(
-    tle_file: Option<&str>,
-    lat_deg: f64,
-    lon_deg: f64,
-    alt_m: f64,
-    hours: f64,
-    min_el_deg: f64,
-    downlink_hz: f64,
-    json_out: bool,
-) -> ExitCode {
+/// Arguments for `cq-sentinel sat`.
+pub struct SatArgs<'a> {
+    pub tle_file: Option<&'a str>,
+    pub satellite: Option<&'a str>,
+    pub demo: bool,
+    pub allow_stale: bool,
+    pub start_utc: Option<&'a str>,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub alt_m: f64,
+    pub hours: f64,
+    pub min_el_deg: f64,
+    pub downlink_hz: f64,
+    pub json_out: bool,
+}
+
+/// Picks one satellite, by name or NORAD ID, from a text with one or more element sets.
+pub fn select_tle(text: &str, satellite: Option<&str>) -> Result<Tle, String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let mut sets = Vec::new();
+    for (i, pair) in lines.windows(2).enumerate() {
+        if !(pair[0].starts_with("1 ") && pair[1].starts_with("2 ")) {
+            continue;
+        }
+        let name = i
+            .checked_sub(1)
+            .map(|n| lines[n])
+            .filter(|l| !l.starts_with("2 "));
+        let set = name.into_iter().chain([pair[0], pair[1]]);
+        sets.push(Tle::parse(&set.collect::<Vec<_>>().join("\n")).map_err(|e| e.to_string())?);
+    }
+    if sets.is_empty() {
+        // Let the parser say what is wrong with it.
+        return Tle::parse(text).map_err(|e| e.to_string());
+    }
+    let names = |sets: &[Tle]| {
+        let shown: Vec<String> = sets
+            .iter()
+            .take(8)
+            .map(|t| format!("{} ({})", t.name.trim(), t.norad_id))
+            .collect();
+        shown.join(", ")
+    };
+    let Some(wanted) = satellite.map(str::trim) else {
+        return match sets.len() {
+            1 => Ok(sets.remove(0)),
+            n => Err(format!(
+                "the TLE file has {n} satellites, choose one with --satellite: {}",
+                names(&sets)
+            )),
+        };
+    };
+    let key = |s: &str| {
+        s.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_uppercase()
+    };
+    sets.iter()
+        .find(|t| key(&t.name) == key(wanted) || wanted == t.norad_id.to_string())
+        .cloned()
+        .ok_or_else(|| format!("no elements for '{wanted}'; available: {}", names(&sets)))
+}
+
+/// Checks element age at `at_unix_s`: `Ok(Some(_))` is a warning, `Err` means unusable.
+pub fn check_tle_age(tle: &Tle, at_unix_s: f64) -> Result<Option<String>, String> {
+    let days = (at_unix_s - tle.epoch_unix_s).abs() / 86_400.0;
+    let what = format!(
+        "TLE for {} has epoch {}, {days:.1} days away from the prediction start",
+        tle.name.trim(),
+        format_utc(tle.epoch_unix_s)
+    );
+    if days > TLE_MAX_DAYS {
+        Err(format!(
+            "{what} (limit {TLE_MAX_DAYS:.0}); pass times would be wrong, get current elements"
+        ))
+    } else if days > TLE_WARN_DAYS {
+        Ok(Some(format!(
+            "{what}; pass times may be off by seconds to minutes"
+        )))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Serializes passes with readable UTC times next to the Unix ones.
+pub fn passes_to_json(passes: &[PassWindow]) -> Value {
+    passes
+        .iter()
+        .map(|p| {
+            let mut v = json!(p);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("aosUtc".to_string(), json!(format_utc(p.aos_unix_s)));
+                obj.insert("tcaUtc".to_string(), json!(format_utc(p.tca_unix_s)));
+                obj.insert("losUtc".to_string(), json!(format_utc(p.los_unix_s)));
+            }
+            v
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn cmd_sat(args: &SatArgs<'_>) -> ExitCode {
+    let &SatArgs {
+        lat_deg,
+        lon_deg,
+        alt_m,
+        hours,
+        min_el_deg,
+        downlink_hz,
+        json_out,
+        ..
+    } = args;
     if !lat_deg.is_finite() || !(-90.0..=90.0).contains(&lat_deg) {
         return emit_err("sat", "--lat must be finite within -90..=90", json_out);
     }
@@ -1093,8 +1714,12 @@ pub fn cmd_sat(
     if !alt_m.is_finite() {
         return emit_err("sat", "--alt must be finite", json_out);
     }
-    if !hours.is_finite() || hours <= 0.0 {
-        return emit_err("sat", "--hours must be finite and greater than 0", json_out);
+    if !hours.is_finite() || hours <= 0.0 || hours > 240.0 {
+        return emit_err(
+            "sat",
+            "--hours must be greater than 0 and at most 240",
+            json_out,
+        );
     }
     if !min_el_deg.is_finite() || !(0.0..=90.0).contains(&min_el_deg) {
         return emit_err("sat", "--min-el must be finite within 0..=90", json_out);
@@ -1106,32 +1731,56 @@ pub fn cmd_sat(
             json_out,
         );
     }
-    let tle_text = if let Some(path) = tle_file {
-        match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(err) => {
-                return emit_err(
-                    "sat",
-                    &format!("failed to read TLE '{path}': {err}"),
-                    json_out,
-                )
-            }
+    let mut warnings = Vec::new();
+    let loaded = match (args.tle_file, args.demo) {
+        (Some(_), true) => {
+            Err("--demo uses built-in elements; do not combine it with --tle".into())
         }
-    } else {
-        SAMPLE_NOAA19_TLE.to_string()
+        (None, true) => select_tle(SAMPLE_NOAA19_TLE, args.satellite),
+        (Some(path), false) => std::fs::read_to_string(path)
+            .map_err(|err| format!("failed to read TLE '{path}': {err}"))
+            .and_then(|text| select_tle(&text, args.satellite)),
+        (None, false) => Err(
+            "a TLE file is required: --tle <file> with current elements (for example from \
+             celestrak.org), or --demo for a labelled example with January 2025 elements"
+                .to_string(),
+        ),
     };
-    let tle = match Tle::parse(&tle_text) {
+    let tle = match loaded {
         Ok(t) => t,
-        Err(err) => return emit_err("sat", &err.to_string(), json_out),
+        Err(err) => return emit_err("sat", &err, json_out),
     };
+    let start = match args.start_utc.map(|t| (t, parse_utc(t))) {
+        Some((_, Some(t))) => t,
+        Some((t, None)) => {
+            return emit_err(
+                "sat",
+                &format!("invalid --start '{t}' (use 2026-01-31T12:00:00Z)"),
+                json_out,
+            )
+        }
+        None if args.demo => tle.epoch_unix_s,
+        None => now_unix_s(),
+    };
+    if args.demo {
+        warnings.push(
+            "DEMO: built-in January 2025 elements, not a prediction of upcoming passes".to_string(),
+        );
+    }
+    match check_tle_age(&tle, start) {
+        Ok(warning) => warnings.extend(warning),
+        Err(err) if args.allow_stale => warnings.push(err),
+        Err(err) => {
+            return emit_err("sat", &format!("{err} (or pass --allow-stale)"), json_out);
+        }
+    }
 
     let observer = ObserverLocation {
         lat_deg,
         lon_deg,
         alt_m,
     };
-    let start = tle.epoch_unix_s;
-    let end = start + hours.clamp(0.5, 48.0) * 3600.0;
+    let end = start + hours * 3600.0;
     let passes = match predict_passes(&tle, observer, start, end, 15.0, min_el_deg, downlink_hz) {
         Ok(p) => p,
         Err(err) => return emit_err("sat", &err.to_string(), json_out),
@@ -1156,26 +1805,43 @@ pub fn cmd_sat(
                 "satellite": tle.name,
                 "noradId": tle.norad_id,
                 "observer": observer,
+                "demo": args.demo,
+                "tleEpochUtc": format_utc(tle.epoch_unix_s),
+                "startUtc": format_utc(start),
+                "endUtc": format_utc(end),
+                "warnings": warnings,
                 "minElevationDeg": min_el_deg,
-                "passes": passes,
+                "passes": passes_to_json(&passes),
                 "dopplerSamplePoints": sample_doppler.map_or(0, |d| d.entries.len()),
             })
             .to_string(),
         ))
     } else {
+        for w in &warnings {
+            eprintln!("cq-sentinel sat: {w}");
+        }
         match stdout_writeln(&format!(
-            "sat: {} (NORAD {}) — {} pass(es) above {min_el_deg:.1}°",
+            "sat: {}{} (NORAD {}): {} pass(es) above {min_el_deg:.1}° from {} to {}",
+            if args.demo { "[DEMO] " } else { "" },
             tle.name,
             tle.norad_id,
-            passes.len()
+            passes.len(),
+            format_utc(start),
+            format_utc(end),
         )) {
             StdoutStatus::Ok => {}
             other => return stdout_exit_code(other),
         }
         for p in &passes {
             match stdout_writeln(&format!(
-                "  AOS={:.0} TCA={:.0} LOS={:.0} max_el={:.1}° freq={:.0} Hz",
-                p.aos_unix_s, p.tca_unix_s, p.los_unix_s, p.max_elevation_deg, p.downlink_freq_hz
+                "  AOS={} TCA={} LOS={} max_el={:.1}° az={:.0}°->{:.0}° freq={:.0} Hz",
+                format_utc(p.aos_unix_s),
+                format_utc(p.tca_unix_s),
+                format_utc(p.los_unix_s),
+                p.max_elevation_deg,
+                p.aos_azimuth_deg,
+                p.los_azimuth_deg,
+                p.downlink_freq_hz
             )) {
                 StdoutStatus::Ok => {}
                 other => return stdout_exit_code(other),
@@ -1279,11 +1945,107 @@ fn emit_err(command: &str, message: &str, json_out: bool) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// The sample elements re-dated to `epoch_unix_s`, for tests that need current ones.
+#[cfg(test)]
+pub fn sample_tle_at(epoch_unix_s: f64) -> String {
+    let utc = format_utc(epoch_unix_s);
+    let year = &utc[..4];
+    let new_year = parse_utc(&format!("{year}-01-01T00:00:00Z")).expect("new year");
+    let day = (epoch_unix_s - new_year) / 86_400.0 + 1.0;
+    let mut rows = SAMPLE_NOAA19_TLE.lines();
+    let (name, first, second) = (
+        rows.next().expect("name"),
+        rows.next().expect("line 1"),
+        rows.next().expect("line 2"),
+    );
+    let body = format!(
+        "{}{}{day:012.8}{}",
+        &first[..18],
+        &year[2..],
+        &first[32..68]
+    );
+    let sum: u32 = body
+        .chars()
+        .map(|c| c.to_digit(10).unwrap_or(u32::from(c == '-')))
+        .sum();
+    format!("{name}\n{body}{}\n{second}", sum % 10)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn demo_sat() -> SatArgs<'static> {
+        SatArgs {
+            tle_file: None,
+            satellite: None,
+            demo: true,
+            allow_stale: false,
+            start_utc: None,
+            lat_deg: 40.0,
+            lon_deg: -3.7,
+            alt_m: 0.0,
+            hours: 24.0,
+            min_el_deg: 10.0,
+            downlink_hz: 137_100_000.0,
+            json_out: true,
+        }
+    }
+
     #[test]
+    fn scan_plan_covers_every_hertz_of_the_range_or_fails() {
+        // The whole of band II is far more than the 16 hops scan used to stop at.
+        for (start, end, rate) in [
+            (87_500_000u64, 108_000_000u64, 1_024_000u32),
+            (144_000_000, 144_000_001, 2_048_000),
+            (24_000_000, 1_766_000_000, 2_400_000),
+        ] {
+            let plan = ScanPlan::new(&DeviceUri::Sim, start, end, rate).expect("plan");
+            let mut covered = start as f64;
+            for &center in &plan.centers {
+                assert!(
+                    center as f64 - plan.half_span_hz <= covered + 1.0,
+                    "gap at {covered}"
+                );
+                covered = center as f64 + plan.half_span_hz;
+            }
+            assert!(covered + 1.0 >= end as f64, "{covered} < {end}");
+            assert!(plan.half_span_hz < f64::from(rate) / 2.0);
+        }
+        let err = ScanPlan::new(&DeviceUri::Sim, 0, 100_000_000_000, 250_000).err();
+        assert!(err.expect("too many hops").contains("hops"));
+    }
+
+    #[test]
+    fn tle_selection_and_age_limits() {
+        let now = 1_800_000_000.0;
+        let noaa = sample_tle_at(now);
+        let other = noaa.replace("NOAA 19", "METEOR-M2 3");
+        let both = format!("{noaa}\n{other}\n");
+        assert!(select_tle(&both, None).is_err(), "ambiguous file");
+        assert!(select_tle(&both, Some("ISS")).is_err());
+        assert_eq!(
+            select_tle(&both, Some("meteor m2-3"))
+                .expect("by name")
+                .name
+                .trim(),
+            "METEOR-M2 3"
+        );
+        let tle = select_tle(&noaa, Some("33591")).expect("by NORAD ID");
+        assert!((tle.epoch_unix_s - now).abs() < 1.0);
+
+        assert_eq!(check_tle_age(&tle, now + 86_400.0), Ok(None));
+        assert!(matches!(
+            check_tle_age(&tle, now + 7.0 * 86_400.0),
+            Ok(Some(_))
+        ));
+        assert!(check_tle_age(&tle, now + 30.0 * 86_400.0).is_err());
+        // Elements from the future are just as wrong.
+        assert!(check_tle_age(&tle, now - 30.0 * 86_400.0).is_err());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
     fn cli_ops_reject_zero_sample_rate_and_invalid_ranges() {
         assert_eq!(
             cmd_spectrum(145_775_000, 0, 1024, 8, None, None, true),
@@ -1352,15 +2114,39 @@ mod tests {
             ExitCode::FAILURE
         );
         assert_eq!(
-            cmd_sat(None, 91.0, 0.0, 0.0, 1.0, 10.0, 137_100_000.0, true),
+            cmd_sat(&SatArgs {
+                lat_deg: 91.0,
+                lon_deg: 0.0,
+                alt_m: 0.0,
+                hours: 1.0,
+                min_el_deg: 10.0,
+                downlink_hz: 137_100_000.0,
+                ..demo_sat()
+            }),
             ExitCode::FAILURE
         );
         assert_eq!(
-            cmd_sat(None, 40.0, -3.7, 0.0, f64::NAN, 10.0, 137_100_000.0, true),
+            cmd_sat(&SatArgs {
+                lat_deg: 40.0,
+                lon_deg: -3.7,
+                alt_m: 0.0,
+                hours: f64::NAN,
+                min_el_deg: 10.0,
+                downlink_hz: 137_100_000.0,
+                ..demo_sat()
+            }),
             ExitCode::FAILURE
         );
         assert_eq!(
-            cmd_sat(None, 40.0, -3.7, 0.0, 1.0, 95.0, 137_100_000.0, true),
+            cmd_sat(&SatArgs {
+                lat_deg: 40.0,
+                lon_deg: -3.7,
+                alt_m: 0.0,
+                hours: 1.0,
+                min_el_deg: 95.0,
+                downlink_hz: 137_100_000.0,
+                ..demo_sat()
+            }),
             ExitCode::FAILURE
         );
     }
@@ -1374,7 +2160,9 @@ mod tests {
                 input: Some("/tmp/no-existe-señal-ñ-β.wav"),
                 sample_rate: None,
                 freq_hz: None,
-                duration_ms: 500,
+                center_freq_hz: None,
+                start_utc: None,
+                duration_ms: None,
                 list: false,
                 device: None,
                 sigmf: None,
@@ -1392,7 +2180,9 @@ mod tests {
             input: Some(trunc_wav.to_str().expect("utf8")),
             sample_rate: None,
             freq_hz: None,
-            duration_ms: 500,
+            center_freq_hz: None,
+            start_utc: None,
+            duration_ms: None,
             list: false,
             device: None,
             sigmf: None,
@@ -1456,7 +2246,8 @@ mod tests {
             ExitCode::FAILURE
         );
 
-        // Clean EOF after 1 valid block (< 16 hops): scan exits SUCCESS cleanly.
+        // A recording that does not contain the whole range is refused instead of being
+        // relabelled hop after hop; inside its own spectrum it scans fine.
         let eof_meta = dir.join("short.sigmf-meta");
         let eof_data = dir.join("short.sigmf-data");
         std::fs::write(
@@ -1467,19 +2258,25 @@ mod tests {
             }"#,
         )
         .expect("write eof sigmf meta");
-        std::fs::write(&eof_data, vec![0u8; 1024 * 8]).expect("write single block");
-        assert_eq!(
-            cmd_scan(
-                144_000_000,
-                150_000_000,
-                2_048_000,
-                6.0,
-                None,
-                Some(eof_meta.to_str().expect("utf8")),
-                true,
-            ),
-            ExitCode::SUCCESS
-        );
+        std::fs::write(&eof_data, vec![0u8; SCAN_FFT_SIZE * SCAN_FRAMES * 8]).expect("write data");
+        for (start, end, expected) in [
+            (144_000_000, 150_000_000, ExitCode::FAILURE),
+            (145_000_000, 146_500_000, ExitCode::SUCCESS),
+        ] {
+            assert_eq!(
+                cmd_scan(
+                    start,
+                    end,
+                    2_048_000,
+                    6.0,
+                    None,
+                    Some(eof_meta.to_str().expect("utf8")),
+                    true,
+                ),
+                expected,
+                "{start}..={end}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

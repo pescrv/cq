@@ -2,9 +2,9 @@
 //!
 //! Downconverts real audio around 1800 Hz to baseband `+/-600 Hz` at 24 kHz (10 samples/bit,
 //! resampling internally if another sample rate is provided), performs conjugate-product FM
-//! discrimination, boxcar integration, DPLL clock recovery, 4-way polarity/NRZI sync detection
-//! (`SYN SYN SOH` = `0x16 0x16 0x01`), odd-parity checks, ARINC 618 CRC-16 validation
-//! (reflected poly `0x8408`, init `0x0000`), and mode/registration/label/flight/text parsing.
+//! discrimination, boxcar integration, DPLL clock recovery, direct and differential (ARINC 618
+//! MSK) sync detection (`SYN SYN SOH` = `0x16 0x16 0x01`), odd-parity checks, ARINC 618 CRC-16
+//! validation (reflected poly `0x8408`, init `0x0000`), and mode/registration/label/flight/text parsing.
 
 use std::f64::consts::TAU;
 
@@ -224,12 +224,13 @@ pub struct AcarsDecoder {
     ring_dphi: [f64; SPS],
     ring_pos: usize,
     prev_level: bool,
-    last_level: bool,
+    /// Data bit recovered so far from the tone sequence (polarity unknown).
+    diff_bit: bool,
     pll_phase: f64,
     rx_direct: ByteSyncState,
     rx_inverted: ByteSyncState,
-    rx_nrzi: ByteSyncState,
-    rx_nrzi_inv: ByteSyncState,
+    rx_diff: ByteSyncState,
+    rx_diff_inv: ByteSyncState,
     frame_count: u64,
     elapsed_sec: f64,
     resample_phase: f64,
@@ -250,12 +251,12 @@ impl AcarsDecoder {
             ring_dphi: [0.0; SPS],
             ring_pos: 0,
             prev_level: false,
-            last_level: false,
+            diff_bit: false,
             pll_phase: 0.0,
             rx_direct: ByteSyncState::default(),
             rx_inverted: ByteSyncState::default(),
-            rx_nrzi: ByteSyncState::default(),
-            rx_nrzi_inv: ByteSyncState::default(),
+            rx_diff: ByteSyncState::default(),
+            rx_diff_inv: ByteSyncState::default(),
             frame_count: 0,
             elapsed_sec: 0.0,
             resample_phase: 0.0,
@@ -344,14 +345,16 @@ impl AcarsDecoder {
             if self.pll_phase >= SPS as f64 {
                 self.pll_phase -= SPS as f64;
                 let bit = u8::from(level);
-                let nrzi_bit = u8::from(level == self.last_level);
-                self.last_level = level;
+                // On the air the tone says how a bit relates to the one before it:
+                // 2400 Hz = same, 1200 Hz = changed.
+                self.diff_bit ^= !level;
+                let diff_bit = u8::from(self.diff_bit);
                 let pwr = self.sig_power_avg;
                 for frame in [
                     self.rx_direct.push_bit(bit, pwr),
                     self.rx_inverted.push_bit(bit ^ 1, pwr),
-                    self.rx_nrzi.push_bit(nrzi_bit, pwr),
-                    self.rx_nrzi_inv.push_bit(nrzi_bit ^ 1, pwr),
+                    self.rx_diff.push_bit(diff_bit, pwr),
+                    self.rx_diff_inv.push_bit(diff_bit ^ 1, pwr),
                 ]
                 .into_iter()
                 .flatten()
@@ -409,12 +412,12 @@ impl StreamingDecoder for AcarsDecoder {
         self.ring_dphi = [0.0; SPS];
         self.ring_pos = 0;
         self.prev_level = false;
-        self.last_level = false;
+        self.diff_bit = false;
         self.pll_phase = 0.0;
         self.rx_direct.reset();
         self.rx_inverted.reset();
-        self.rx_nrzi.reset();
-        self.rx_nrzi_inv.reset();
+        self.rx_diff.reset();
+        self.rx_diff_inv.reset();
         self.frame_count = 0;
         self.elapsed_sec = 0.0;
         self.resample_phase = 0.0;

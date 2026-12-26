@@ -44,8 +44,7 @@
     <article class="doc-article">
       <h1>Hardware Support Matrix</h1>
       <p>
-        Current status: <strong>Wave 10</strong> (<code>origin/main</code> <code>403afa7</code>, 208 workspace tests passing).
-        A device is never listed as <em>supported</em> or <em>tested</em> until it passes repeatable verification on physical hardware.
+        State at <code>89fced2</code>. Without <code>--device</code>, every command (including <code>serve</code>) uses the built-in simulator. Use <code>cq-sentinel serve --device rtl_tcp://127.0.0.1:1234</code> for an RTL-SDR.
       </p>
 
       <div class="table-wrap">
@@ -60,89 +59,25 @@
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td>Synthetic <code>SimDevice</code></td>
-              <td><span class="badge badge-ok">Tested (CI)</span></td>
-              <td>Pure Rust (<code>cq-hw</code>)</td>
-              <td>Built-in</td>
-              <td>Calibrated IQ for CI &amp; <code>doctor</code>.</td>
-            </tr>
-            <tr>
-              <td><code>rtl_tcp</code> &amp; <code>SigMF</code> v1.0.0</td>
-              <td><span class="badge badge-ok">Tested (CI / Loopback)</span></td>
-              <td>Pure Rust (<code>cq-hw</code>)</td>
-              <td>Built-in</td>
-              <td>Synthetic loopback &amp; round-trip CI tests; live hardware soak pending (<code>B-03</code>).</td>
-            </tr>
-            <tr>
-              <td>ADALM-Pluto (PlutoSDR)</td>
-              <td><span class="badge badge-ok">Tested (CI / Loopback)</span></td>
-              <td>Pure Rust TCP <code>iiod</code> + AD9361 FIR</td>
-              <td>Tier 1</td>
-              <td>Loopback mock <code>iiod</code> verified in CI; zero <code>libiio</code> / <code>libxml2</code>. Physical HIL pending (<code>B-03</code>).</td>
-            </tr>
-            <tr>
-              <td>SpyServer (network source)</td>
-              <td><span class="badge badge-ok">Tested (CI / Loopback)</span></td>
-              <td>Pure Rust TCP (<code>cq-hw</code>)</td>
-              <td>Built-in</td>
-              <td>Loopback mock server verified in CI; physical HIL pending (<code>B-03</code>).</td>
-            </tr>
-            <tr>
-              <td>RTL-SDR Blog V4 (R828D + HF)</td>
-              <td><span class="badge badge-warn">Scaffolding Ready</span></td>
-              <td>Static <code>rtl-sdr-blog</code> + <code>libusb-1.0</code> (<code>hw-rtlsdr-c</code>)</td>
-              <td>Tier 1</td>
-              <td>60-min 2.048 MSPS soak gate pending physical HIL (<code>B-03</code>).</td>
-            </tr>
-            <tr>
-              <td>HackRF One</td>
-              <td><span class="badge badge-warn">Scaffolding Ready</span></td>
-              <td>Static <code>libhackrf</code> (<code>hw-hackrf</code>)</td>
-              <td>Tier 1</td>
-              <td>Compile/clippy-verified C boundary only; no host libs or physical HIL yet. TX gated by <code>TxSafetyInterlock</code>.</td>
-            </tr>
-            <tr>
-              <td>Airspy R2 / Mini</td>
-              <td><span class="badge badge-warn">Scaffolding Ready</span></td>
-              <td>Static <code>libairspy</code> (<code>hw-airspy</code>)</td>
-              <td>Tier 1</td>
-              <td>Compile/clippy-verified C boundary only; no host libs or physical HIL yet.</td>
-            </tr>
-            <tr>
-              <td>Airspy HF+</td>
-              <td><span class="badge badge-warn">Scaffolding Ready</span></td>
-              <td>Static <code>libairspyhf</code> (<code>hw-airspyhf</code>)</td>
-              <td>Tier 1</td>
-              <td>Compile/clippy-verified C boundary only; no host libs or physical HIL yet.</td>
-            </tr>
-            <tr>
-              <td>LimeSDR / BladeRF / USRP</td>
-              <td><span class="badge badge-muted">Untested</span></td>
-              <td><code>dlopen</code> <code>libSoapySDR</code></td>
-              <td>Tier 2</td>
-              <td>Community testers welcome.</td>
-            </tr>
-            <tr>
-              <td>SDRplay (RSP family)</td>
-              <td><span class="badge badge-muted">Untested</span></td>
-              <td><code>dlopen</code> <code>libSoapySDR</code></td>
-              <td>Tier 2</td>
-              <td>Proprietary SDK never linked directly.</td>
-            </tr>
+            <tr><td>Synthetic <code>SimDevice</code></td><td><span class="badge badge-ok">Works</span></td><td>Pure Rust</td><td>Built-in</td><td>Default without <code>--device</code>.</td></tr>
+            <tr><td>RTL-SDR Blog V4 via <code>rtl_tcp</code></td><td><span class="badge badge-ok">Works</span></td><td>Pure Rust TCP</td><td>Built-in</td><td>Spectrum, scan, record, ADS-B on real hardware.</td></tr>
+            <tr><td>RTL-SDR native USB</td><td><span class="badge badge-muted">Not yet</span></td><td><code>hw-rtlsdr-c</code></td><td>Tier 1</td><td>Not reachable from <code>cq-sentinel</code>.</td></tr>
+            <tr><td>SigMF v1.0.0 files</td><td><span class="badge badge-warn">Partial</span></td><td><code>sigmf://</code></td><td>Built-in</td><td>Local round-trip tests.</td></tr>
+            <tr><td>ADALM-Pluto, SpyServer</td><td><span class="badge badge-warn">Partial</span></td><td>Pure Rust TCP</td><td>Tier 1 / Built-in</td><td>Mock servers only; no physical hardware.</td></tr>
+            <tr><td>HackRF, Airspy R2/Mini/HF+</td><td><span class="badge badge-muted">Not yet</span></td><td>Static C drivers</td><td>Tier 1</td><td>Compile-only scaffolding; no <code>cq-sentinel</code> URI.</td></tr>
+            <tr><td>LimeSDR, BladeRF, USRP, SDRplay</td><td><span class="badge badge-muted">Untested</span></td><td><code>dlopen</code> <code>libSoapySDR</code></td><td>Tier 2</td><td>Planned.</td></tr>
           </tbody>
         </table>
       </div>
 
       <h2>What Does NOT Work Yet</h2>
       <ul>
-        <li>Physical RTL-SDR Blog V4 soak &amp; live USB capture (<code>B-03</code>): synthetic <code>SimDevice</code>, <code>rtl_tcp</code>, and <code>SigMF v1.0.0</code> loopback tests pass in CI, while live 60-minute <code>2.048 MSPS</code> hardware soak remains pending HIL.</li>
-        <li>Physical <code>PlutoSDR iiod</code> and <code>SpyServer</code> verification (<code>B-03</code>): both pure-Rust TCP clients pass loopback mock tests in CI; physical hardware testing remains pending HIL.</li>
-        <li>Host-linked C driver libraries &amp; HIL for <code>hw-hackrf</code>, <code>hw-airspy</code>, and <code>hw-airspyhf</code> (compile/clippy-verified boundaries only; no host libs or physical HIL yet).</li>
-        <li>Automated system file mutation in <code>cq-sentinel doctor --fix</code> (currently emits a non-destructive dry-run remediation plan).</li>
-        <li>External reference benchmark measurements (<code>B-03</code>): <code>benchmarks/</code> ships <code>compare_wsjtx.sh</code>, <code>compare_direwolf.sh</code>, <code>compare_readsb.sh</code>, and Draft 2020-12 <code>results_schema.json</code> with honest <code>dry_run</code>/<code>skipped</code> (<code>measured: false</code>) vs <code>measured</code> records and zero fabricated results.</li>
-        <li>Native Meteor-M2 LRPT decoding (RFC in <a href="https://github.com/pescrv/cq/blob/main/docs/rfcs/0001-meteor-m2-lrpt.md"><code>0001-meteor-m2-lrpt.md</code></a>; Phase 4).</li>
-        <li>Hardware-in-the-loop (HIL) nightly CI runner with physical Blog V4 (<code>B-03</code>).</li>
+        <li>Native USB and C drivers from <code>cq-sentinel</code>.</li>
+        <li>60-minute soak, physical PlutoSDR / SpyServer tests, HIL CI runner.</li>
+        <li>Keeping up with <code>rtl_tcp</code> in <code>serve</code>.</li>
+        <li>Published comparisons with reference tools.</li>
+        <li><code>doctor --fix</code> changing system files (dry run only).</li>
+        <li>Meteor-M2 LRPT on real passes.</li>
       </ul>
 
       <h2>Contribute Hardware Reports</h2>

@@ -1788,7 +1788,8 @@ impl StreamingDecoder for MeteorLrptDecoder {
         let (cadus, packets) = self.process_soft_symbols(&soft);
 
         let mut events = Vec::with_capacity(cadus.len());
-        for frame in cadus {
+        // A frame Reed-Solomon could not repair is noise with a sync word; `stats` counts it.
+        for frame in cadus.into_iter().filter(|f| f.rs_stats.is_valid()) {
             events.push(DecodedEvent {
                 decoder_id: self.spec.id.to_string(),
                 timestamp_utc: format!("{ts:.3}s"),

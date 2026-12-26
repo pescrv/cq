@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CQ — Single-binary Rust SDR engine &amp; workstation</title>
-  <meta name="description" content="CQ Sentinel is a single-binary Rust SDR engine and CLI daemon; CQ Studio is its cross-platform desktop workstation. Zero external media pipelines, honest hardware matrix, RX-only MCP.">
+  <meta name="description" content="CQ Sentinel is a single-binary Rust SDR engine and CLI daemon; CQ Studio is its cross-platform desktop workstation. Private pre-release; many features are not finished.">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -31,13 +31,12 @@
       <div class="container">
         <div class="status-line">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>Wave 10 merged (<code>403afa7</code>, 208 tests) &middot; private pre-release &middot; AGPL-3.0-or-later</span>
+          <span>Private pre-release &middot; state at <code>89fced2</code> &middot; AGPL-3.0-or-later</span>
         </div>
         <h1>One Rust binary for real radio hardware.</h1>
         <p class="pitch">
           <strong>CQ Sentinel</strong> replaces fragile chains of <code>rtl_sdr</code>, <code>ffmpeg</code>,
-          <code>satdump</code>, and Python glue with a single native engine for CLI pipelines,
-          autonomous <code>watch</code> monitoring, safe RX-only MCP, and the <strong>CQ Studio</strong> desktop UI.
+          <code>satdump</code>, and Python glue with a single native engine and the <strong>CQ Studio</strong> UI. That is the goal; see the status table below for what works today.
         </p>
 
         <div class="actions">
@@ -91,6 +90,27 @@
       </div>
     </section>
 
+    <section class="section" id="status">
+      <div class="container">
+        <h2>Current status</h2>
+        <p class="section-lead">Without <code>--device</code>, every command (including <code>serve</code>) uses the built-in simulator. Our decoder test vectors come from our own encoders: they are self-consistency tests. The APRS and FT8 numbers come from independent generators (Dire Wolf <code>gen_packets</code>, WSJT-X <code>ft8sim</code>).</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Area</th><th>State</th><th>Evidence</th></tr></thead>
+            <tbody>
+            <tr><td>Spectrum, scan, IQ record</td><td><span class="badge badge-ok">Works</span></td><td>Real samples from the selected device</td></tr>
+            <tr><td>ADS-B decoding</td><td><span class="badge badge-ok">Works</span></td><td>Real 1090 MHz capture</td></tr>
+            <tr><td>APRS, FT8 decoding</td><td><span class="badge badge-warn">Partial</span></td><td>Audio input. APRS 55/100 (gen_packets rising noise); FT8 10/10 at &minus;15 dB, 2/10 at &minus;18 dB</td></tr>
+            <tr><td>Waterfall in <code>serve</code> / CQ Studio</td><td><span class="badge badge-warn">Partial</span></td><td>Falls behind real time on <code>rtl_tcp</code></td></tr>
+            <tr><td>Audio, decoders, images in <code>serve</code></td><td><span class="badge badge-muted">Not yet</span></td><td>Audio is zeros; no decoder runs; image is a placeholder</td></tr>
+            <tr><td>MCP and <code>watch</code></td><td><span class="badge badge-muted">Not yet</span></td><td>MCP is simulator-only; <code>watch</code> reads no samples</td></tr>
+            <tr><td>Native USB, HackRF, Airspy, soak test</td><td><span class="badge badge-muted">Not yet</span></td><td>RTL-SDR works only via <code>rtl_tcp</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <section class="section">
       <div class="container">
         <h2>The CQ Family</h2>
@@ -101,15 +121,15 @@
           <div class="card">
             <img class="lockup" src="/assets/cq-sentinel.svg" alt="CQ Sentinel">
             <p>
-              Single-binary CLI, autonomous <code>watch</code> daemon, Thin-Stream server (<code>serve</code>),
-              and native RX-only MCP server (<code>mcp</code>). Licensed <code>AGPL-3.0-or-later</code>.
+              Single-binary CLI, Thin-Stream server (<code>serve</code>), and <code>watch</code> and RX-only MCP
+              (<code>mcp</code>) commands that do not use real RF yet. Licensed <code>AGPL-3.0-or-later</code>.
             </p>
           </div>
           <div class="card">
             <img class="lockup" src="/assets/cq-studio.svg" alt="CQ Studio">
             <p>
               Cross-platform Tauri v2 + React 19 workstation backed directly by <code>cq-sentinel serve</code>.
-              Closing the window never interrupts active recordings or satellite passes.
+              Waterfall today; audio, decoders and images are not connected yet.
             </p>
           </div>
         </div>
@@ -120,7 +140,7 @@
       <div class="container">
         <h2>Architecture</h2>
         <p class="section-lead">
-          Compute where the antenna is. Raw 2.4 MSPS IQ stays next to the SDR while thin clients consume 80&ndash;300 KB/s Thin-Stream frames (FFT lines, Opus audio, JSON events, and progressive satellite imagery).
+          Compute where the antenna is. Raw 2.4 MSPS IQ stays next to the SDR while thin clients are designed to consume 80&ndash;300 KB/s Thin-Stream frames. Audio and imagery are not implemented yet.
         </p>
         <pre><code>  CLI / TUI       MCP (RX-only)      watch (SGP4)        CQ Studio (Tauri v2)
       \                |                  |                       /
@@ -158,60 +178,12 @@
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td>Synthetic <code>SimDevice</code></td>
-                <td><span class="badge badge-ok">Tested (CI)</span></td>
-                <td>Pure Rust (<code>cq-hw</code>)</td>
-                <td>Built-in</td>
-              </tr>
-              <tr>
-                <td><code>rtl_tcp</code> &amp; <code>SigMF</code> v1.0.0 files</td>
-                <td><span class="badge badge-ok">Tested (CI / Loopback)</span></td>
-                <td>Pure Rust (<code>cq-hw</code>)</td>
-                <td>Built-in</td>
-              </tr>
-              <tr>
-                <td>ADALM-Pluto (PlutoSDR)</td>
-                <td><span class="badge badge-ok">Tested (CI / Loopback)</span></td>
-                <td>Pure Rust TCP <code>iiod</code> + AD9361 FIR (HIL pending <code>B-03</code>)</td>
-                <td>Tier 1</td>
-              </tr>
-              <tr>
-                <td>SpyServer (network source)</td>
-                <td><span class="badge badge-ok">Tested (CI / Loopback)</span></td>
-                <td>Pure Rust TCP (<code>cq-hw</code>; HIL pending <code>B-03</code>)</td>
-                <td>Built-in</td>
-              </tr>
-              <tr>
-                <td>RTL-SDR Blog V4 (R828D + HF)</td>
-                <td><span class="badge badge-warn">Scaffolding Ready</span></td>
-                <td>Static <code>rtl-sdr-blog</code> + <code>libusb-1.0</code> (<code>hw-rtlsdr-c</code>; HIL pending <code>B-03</code>)</td>
-                <td>Tier 1</td>
-              </tr>
-              <tr>
-                <td>HackRF One</td>
-                <td><span class="badge badge-warn">Scaffolding Ready</span></td>
-                <td>Static <code>libhackrf</code> (<code>hw-hackrf</code>; compile/clippy only)</td>
-                <td>Tier 1</td>
-              </tr>
-              <tr>
-                <td>Airspy R2 / Mini</td>
-                <td><span class="badge badge-warn">Scaffolding Ready</span></td>
-                <td>Static <code>libairspy</code> (<code>hw-airspy</code>; compile/clippy only)</td>
-                <td>Tier 1</td>
-              </tr>
-              <tr>
-                <td>Airspy HF+</td>
-                <td><span class="badge badge-warn">Scaffolding Ready</span></td>
-                <td>Static <code>libairspyhf</code> (<code>hw-airspyhf</code>; compile/clippy only)</td>
-                <td>Tier 1</td>
-              </tr>
-              <tr>
-                <td>LimeSDR / BladeRF / USRP / SDRplay</td>
-                <td><span class="badge badge-muted">Untested</span></td>
-                <td>Runtime <code>dlopen</code> of <code>libSoapySDR</code> (<code>hw-soapy-dlopen</code>)</td>
-                <td>Tier 2</td>
-              </tr>
+              <tr><td>Synthetic <code>SimDevice</code></td><td><span class="badge badge-ok">Works</span></td><td>Default without <code>--device</code></td><td>Built-in</td></tr>
+              <tr><td>RTL-SDR Blog V4 via <code>rtl_tcp</code></td><td><span class="badge badge-ok">Works (spectrum, scan, record, ADS-B)</span></td><td>Pure Rust TCP client</td><td>Built-in</td></tr>
+              <tr><td>RTL-SDR native USB</td><td><span class="badge badge-muted">Not yet</span></td><td><code>hw-rtlsdr-c</code>, not reachable from <code>cq-sentinel</code></td><td>Tier 1</td></tr>
+              <tr><td>SigMF files, PlutoSDR, SpyServer</td><td><span class="badge badge-warn">Partial</span></td><td>Local / mock-server tests only</td><td>Built-in / 1</td></tr>
+              <tr><td>HackRF, Airspy R2/Mini/HF+</td><td><span class="badge badge-muted">Not yet</span></td><td>Compile-only scaffolding</td><td>Tier 1</td></tr>
+              <tr><td>LimeSDR / BladeRF / USRP / SDRplay</td><td><span class="badge badge-muted">Untested</span></td><td>Planned via <code>libSoapySDR</code></td><td>Tier 2</td></tr>
             </tbody>
           </table>
         </div>
@@ -222,7 +194,7 @@
       <div class="container">
         <h2>Reproducible Benchmarks</h2>
         <p class="section-lead">
-          No synthetic screenshots or unverified claims. Comparison harnesses (<code>compare_wsjtx.sh</code>, <code>compare_direwolf.sh</code>, <code>compare_readsb.sh</code>) emit Draft 2020-12 <code>results_schema.json</code> records distinguishing <code>dry_run</code>/<code>skipped</code> (<code>measured: false</code>) from real <code>measured</code> runs. External hardware measurements remain pending (<code>B-03</code>).
+          These are acceptance targets. Comparison harnesses (<code>compare_wsjtx.sh</code>, <code>compare_direwolf.sh</code>, <code>compare_readsb.sh</code>) emit Draft 2020-12 <code>results_schema.json</code> records distinguishing <code>dry_run</code>/<code>skipped</code> (<code>measured: false</code>) from real <code>measured</code> runs. External hardware measurements remain pending (<code>B-03</code>).
         </p>
         <div class="table-wrap">
           <table>
@@ -245,25 +217,25 @@
                 <td>Hot-Path DSP</td>
                 <td>CI allocator counter test (<code>cq-dsp::zero_alloc</code>)</td>
                 <td>0 heap allocations per <code>IqBlock</code></td>
-                <td><span class="badge badge-ok">0 alloc (CI, 200 iter)</span></td>
+                <td><span class="badge badge-ok">0 alloc (local test, 200 iter)</span></td>
               </tr>
               <tr>
                 <td>FT8 / FT4</td>
                 <td><code>WSJT-X</code> (<code>jt9</code>) via <code>compare_wsjtx.sh</code></td>
                 <td>Parity at &minus;15 / &minus;18 / &minus;19.0 / &minus;21 dB (AWGN + fading)</td>
-                <td><span class="badge badge-warn">Harness Ready (B-03)</span></td>
+                <td><span class="badge badge-warn">Not measured</span></td>
               </tr>
               <tr>
                 <td>APRS (1200 AFSK)</td>
                 <td><code>Dire Wolf</code> (WA8LMF) via <code>compare_direwolf.sh</code></td>
                 <td>&ge; decoded frame count</td>
-                <td><span class="badge badge-warn">Harness Ready (B-03)</span></td>
+                <td><span class="badge badge-warn">Not measured</span></td>
               </tr>
               <tr>
                 <td>ADS-B (1090 MHz)</td>
                 <td><code>readsb</code> / <code>dump1090</code> via <code>compare_readsb.sh</code></td>
                 <td>Valid CRC frames/min on identical IQ</td>
-                <td><span class="badge badge-warn">Harness Ready (B-03)</span></td>
+                <td><span class="badge badge-warn">Not measured</span></td>
               </tr>
               <tr>
                 <td>NOAA APT &amp; Meteor-M2 LRPT</td>
@@ -291,7 +263,7 @@
           </a>
           <a class="card" href="/docs/mcp-safety.html" style="text-decoration:none">
             <h3>MCP Safety &amp; Threat Model</h3>
-            <p>RX-only + loopback-TX defaults, RF prompt-injection defense, ITU interlock, and <code>rigctld</code> lineage.</p>
+            <p>MCP is simulator-only today. RX-only design, RF prompt-injection defense, ITU interlock, and <code>rigctld</code> lineage.</p>
           </a>
         </div>
       </div>

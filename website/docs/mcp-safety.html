@@ -44,9 +44,13 @@
     <article class="doc-article">
       <h1>MCP Safety &amp; Threat Model</h1>
       <p>
-        <code>cq-sentinel mcp</code> (Wave 10 on <code>origin/main</code> <code>403afa7</code>, 208 workspace tests) is <strong>deterministic, RX-only RPC</strong>
-        over stdio JSON-RPC 2.0 in the lineage of Hamlib&rsquo;s <code>rigctld</code> &mdash; not an unconstrained &ldquo;AI radio&rdquo;.
+        <code>cq-sentinel mcp</code> is an MCP server over stdio JSON-RPC 2.0, designed to be RX-only.
       </p>
+      <div class="callout">
+        <strong>State at <code>89fced2</code>: MCP never touches hardware.</strong> RF tools use the simulator or return canned
+        results (<code>rf_listen</code> reports a hardcoded SNR; decode and satellite capture only sleep). There is no
+        <code>--device</code> option. The table below describes the design.
+      </div>
 
       <h2>Defaults: RX-Only + Loopback-TX</h2>
       <div class="table-wrap">
@@ -79,9 +83,9 @@
       <h2>Lineage from <code>rigctld</code></h2>
       <p>
         Amateur radio has used scriptable local control daemons like <code>rigctld</code> (TCP <code>:4532</code>) for decades.
-        <code>cq-sentinel serve</code> ships a pure-Rust RFC 6455 Bridge WebSocket (<code>SFFT</code>/<code>SAUD</code>/<code>SMTR</code>/<code>SCON</code>/<code>SIMG</code> frames on <code>:5259</code>)
-        plus <code>rigctl</code> TCP compatibility on <code>:4532</code>, while <code>cq-sentinel mcp</code> auto-attaches via
-        <code>$XDG_RUNTIME_DIR/cq-sentinel/session.json</code> and exposes 12 curated capabilities (14 registered tool names) over stdio JSON-RPC 2.0 with zero Node.js or Python wrappers.
+        <code>cq-sentinel serve</code> (simulator unless <code>--device</code> is given; audio and images are placeholders) ships a pure-Rust RFC 6455 Bridge WebSocket (<code>SFFT</code>/<code>SAUD</code>/<code>SMTR</code>/<code>SCON</code>/<code>SIMG</code> frames on <code>:5259</code>)
+        plus <code>rigctl</code> TCP compatibility on <code>:4532</code>, while <code>cq-sentinel mcp</code> reads the daemon address from
+        <code>$XDG_RUNTIME_DIR/cq-sentinel/session.json</code> and exposes 12 curated capabilities (14 registered tool names) over stdio JSON-RPC 2.0 . Its RF tools do not read from that daemon.
       </p>
     </article>
   </main>
