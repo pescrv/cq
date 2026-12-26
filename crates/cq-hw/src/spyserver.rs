@@ -89,6 +89,12 @@ const MAX_SPYSERVER_BLOCK_SAMPLES: usize = 16 * 1024 * 1024;
 /// Maximum number of handshake non-`DEVICE_INFO` frames skipped before giving up.
 const MAX_HANDSHAKE_FRAMES: usize = 16;
 
+/// Maximum consecutive non-IQ or empty-IQ frames processed in `read_block` before aborting.
+const MAX_SPYSERVER_NON_IQ_FRAMES: usize = 1024;
+
+/// Maximum length of the client identifier sent in `CMD_HELLO`.
+const MAX_SPYSERVER_CLIENT_NAME_LEN: usize = 4096;
+
 /// Hardware family identifier reported in `MSG_TYPE_DEVICE_INFO`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpyServerDeviceType {
@@ -388,6 +394,12 @@ impl SpyServerSource {
 
     /// Perform the `CMD_HELLO` handshake and read initial `MSG_TYPE_DEVICE_INFO` over `stream`.
     pub fn from_stream(mut stream: TcpStream, client_name: &str) -> Result<Self, HwError> {
+        if client_name.len() > MAX_SPYSERVER_CLIENT_NAME_LEN {
+            return Err(HwError::Protocol(format!(
+                "SpyServer client_name length {} exceeds limit {MAX_SPYSERVER_CLIENT_NAME_LEN}",
+                client_name.len()
+            )));
+        }
         let hello = encode_hello(client_name);
         stream
             .write_all(&hello)
@@ -612,11 +624,37 @@ impl SdrBackend for SpyServerSource {
                 "SpyServer read_block size {num_samples} exceeds limit {MAX_SPYSERVER_BLOCK_SAMPLES}"
             )));
         }
+        if num_samples == 0 {
+            let timestamp_ns = ((u128::from(self.sample_cursor) * 1_000_000_000u128)
+                / u128::from(self.sample_rate_hz.max(1))) as u64;
+            let seq = self.sequence;
+            self.sequence += 1;
+            return Ok(IqBlock::new(
+                Vec::new(),
+                self.center_freq_hz,
+                self.sample_rate_hz,
+                timestamp_ns,
+                seq,
+                false,
+            ));
+        }
         if !self.streaming_enabled {
             self.set_streaming_enabled(true)?;
         }
+        let mut idle_frames = 0usize;
         while self.sample_fifo.len() < num_samples {
+            let before = self.sample_fifo.len();
             self.pump_next_message()?;
+            if self.sample_fifo.len() > before {
+                idle_frames = 0;
+            } else {
+                idle_frames += 1;
+                if idle_frames >= MAX_SPYSERVER_NON_IQ_FRAMES {
+                    return Err(HwError::Protocol(format!(
+                        "SpyServer sent {idle_frames} consecutive non-IQ/empty frames"
+                    )));
+                }
+            }
         }
         let samples: Vec<Complex32> = self.sample_fifo.drain(..num_samples).collect();
         let discontinuity = self.pending_discontinuity;
@@ -1109,5 +1147,66 @@ mod tests {
             Err(HwError::Protocol(_))
         ));
         ok_srv.join().expect("join");
+    }
+
+    #[test]
+    fn guards_against_non_iq_spin_zero_rate_and_oversized_client_name() {
+        assert_eq!(effective_rate(10_000_000, 32), 1);
+        assert_eq!(effective_rate(10_000_000, u32::MAX), 1);
+        assert_eq!(effective_rate(0, 0), 1);
+        assert_eq!(decode_uint8_iq(&[]).len(), 0);
+        assert_eq!(decode_uint8_iq(&[128]).len(), 0);
+        assert_eq!(decode_int16_iq(&[]).len(), 0);
+        assert_eq!(decode_int16_iq(&[1, 2, 3]).len(), 0);
+
+        // Oversized client_name rejected before writing CMD_HELLO.
+        let name_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let name_addr = name_listener.local_addr().expect("addr");
+        let name_srv = thread::spawn(move || {
+            let (_sock, _) = name_listener.accept().expect("accept");
+        });
+        let huge_name = "x".repeat(MAX_SPYSERVER_CLIENT_NAME_LEN + 1);
+        assert!(matches!(
+            SpyServerSource::connect_timeout(name_addr, DEFAULT_SPYSERVER_TIMEOUT, &huge_name),
+            Err(HwError::Protocol(_))
+        ));
+        name_srv.join().expect("join");
+
+        // Zero maximum_sample_rate, read_block(0), and endless non-IQ PONG frames fail safely.
+        let spin_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let spin_addr = spin_listener.local_addr().expect("addr");
+        let spin_srv = thread::spawn(move || {
+            let (mut sock, _) = spin_listener.accept().expect("accept");
+            let _ = read_cmd(&mut sock);
+            let dev = SpyServerDeviceInfo {
+                device_type: SpyServerDeviceType::RtlSdr,
+                device_serial: 7,
+                maximum_sample_rate: 0,
+                maximum_bandwidth: 0,
+                decimation_stage_count: 2,
+                gain_stage_count: 1,
+                maximum_gain_index: 10,
+                minimum_frequency: 24_000_000,
+                maximum_frequency: 1_766_000_000,
+                resolution: 8,
+                minimum_iq_decimation: 0,
+                forced_iq_format: STREAM_FORMAT_UINT8,
+            };
+            write_frame(&mut sock, MSG_TYPE_DEVICE_INFO, 0, 0, &dev.encode());
+            // mode, format, set_sample_rate decimation, streaming_enabled
+            for _ in 0..4 {
+                let _ = read_cmd(&mut sock);
+            }
+            for seq in 0..MAX_SPYSERVER_NON_IQ_FRAMES {
+                write_frame(&mut sock, MSG_TYPE_PONG, 0, seq as u32, &[]);
+            }
+        });
+        let mut client = SpyServerSource::connect(spin_addr).expect("connect");
+        assert_eq!(client.effective_sample_rate_hz(), 1);
+        client.set_sample_rate(1_000_000).expect("no div-by-zero");
+        let empty = client.read_block(0).expect("zero-len read");
+        assert_eq!(empty.samples.len(), 0);
+        assert!(matches!(client.read_block(1), Err(HwError::Protocol(_))));
+        spin_srv.join().expect("join");
     }
 }
