@@ -33,7 +33,7 @@ On Windows, append `.exe` to both the source and staged filenames.
 
 ## Development
 
-> This directory is a clean scaffold; it is not yet wired into the root Cargo workspace and does not commit `node_modules/` or `dist/`.
+> This directory contains the Tauri v2 + React 19 UI scaffold and live components (`SpectrumWaterfall`, `SMeter`, `DecoderPanel`, `ProgressiveImagePanel`, `VfoControls`, and `useAudioPlayer`), with `package-lock.json` committed after clean `npx tsc --noEmit` and Vite build verification (`npm run build`). It is not yet wired into the root Cargo workspace and does not commit `node_modules/` or `dist/`. Native Tauri desktop bundling (`tauri:build`) and hardware-in-the-loop testing remain pending.
 
 1. Start `cq-sentinel serve` in another terminal (loopback, RX-only):
    ```bash
@@ -55,8 +55,10 @@ On Windows, append `.exe` to both the source and staged filenames.
 
 ```bash
 cd apps/cq-studio
-npm run typecheck
-npm run build
+npm install
+npx tsc --noEmit   # or: npm run typecheck
+npm run build      # runs: tsc --noEmit && vite build
+npm run preview    # optional: preview built Vite bundle
 npm run tauri:build
 ```
 
