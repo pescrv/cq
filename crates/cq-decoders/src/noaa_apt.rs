@@ -5,9 +5,12 @@
 //!   (quadrature FM discriminator -> coherent 2400 Hz AM subcarrier envelope).
 //! - Also provides `push_am_audio` for pre-demodulated 2400 Hz AM subcarrier audio.
 //! - Resamples envelope to 4160 Hz (2080 pixels per 0.5 s scanline).
-//! - Correlates against both **Sync A** (channel A, column 0) and **Sync B** (channel B,
-//!   column 1040) normalized templates.
+//! - Locks onto the line phase where **Sync A** (channel A, column 0) and **Sync B** (channel B,
+//!   column 1040) both match over three consecutive lines, then follows it line by line.
 //! - Tracks black/white calibration references and emits assembled 2080-pixel scanlines.
+//!
+//! Without a lock nothing is emitted: noise contains 39-sample stretches that resemble a sync
+//! pulse, but not both pulses, in the right places, line after line.
 
 use std::f64::consts::TAU;
 
@@ -32,6 +35,20 @@ pub const SYNC_B_TEMPLATE: [f32; 39] = [
     1.0, 1.0, 1.0, -1.0, -1.0,
 ];
 
+/// Lines that must agree before the decoder locks.
+const LOCK_LINES: usize = 3;
+/// Mean sync correlation over `LOCK_LINES` lines needed to lock.
+const LOCK_SCORE: f32 = 0.45;
+/// Least contribution of each of the two sync patterns, so one alone cannot lock.
+const LOCK_SCORE_EACH: f32 = 0.30;
+/// Mean of the A and B correlations for a line to count as synced once locked.
+const LINE_SCORE: f32 = 0.45;
+/// Timing drift followed from one line to the next, in pixels.
+const TRACK_PIXELS: usize = 3;
+/// Consecutive lines without sync that are still emitted (`synced: false`) before unlocking.
+/// They keep the image geometry through short fades.
+const MAX_COAST_LINES: usize = 8;
+
 /// Assembled 2080-pixel NOAA APT scanline row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoaaAptLine {
@@ -39,6 +56,7 @@ pub struct NoaaAptLine {
     pub sync_a_score: f32,
     pub sync_b_score: f32,
     pub snr_db: f32,
+    /// Both sync pulses were found in this line. `false` for lines bridged during a fade.
     pub synced: bool,
     pub pixels: Vec<u8>,
 }
@@ -72,6 +90,28 @@ pub fn normalized_sync_corr(buf: &[f32], start: usize, template: &[f32; 39]) -> 
     }
 }
 
+/// Sync A and Sync B correlations of a line starting at `start`.
+fn sync_scores(buf: &[f32], start: usize) -> (f32, f32) {
+    (
+        normalized_sync_corr(buf, start, &SYNC_A_TEMPLATE),
+        normalized_sync_corr(buf, start + CHANNEL_B_OFFSET, &SYNC_B_TEMPLATE),
+    )
+}
+
+/// Finds where lines start, given `LOCK_LINES + 1` lines of envelope.
+fn find_line_phase(buf: &[f32]) -> Option<usize> {
+    let n = LOCK_LINES as f32;
+    let (start, a, b) = (TRACK_PIXELS..TRACK_PIXELS + LINE_WIDTH)
+        .map(|start| {
+            let (a, b) = (0..LOCK_LINES)
+                .map(|line| sync_scores(buf, start + line * LINE_WIDTH))
+                .fold((0.0, 0.0), |acc, s| (acc.0 + s.0, acc.1 + s.1));
+            (start, a / n, b / n)
+        })
+        .max_by(|x, y| (x.1 + x.2).total_cmp(&(y.1 + y.2)))?;
+    (0.5 * (a + b) >= LOCK_SCORE && a.min(b) >= LOCK_SCORE_EACH).then_some(start)
+}
+
 /// Streaming NOAA APT scanline decoder.
 pub struct NoaaAptDecoder {
     spec: DecoderSpec,
@@ -80,9 +120,13 @@ pub struct NoaaAptDecoder {
     lo_phase: f64,
     lpf_i: f32,
     lpf_q: f32,
+    /// Next output position in `env_tmp`; between -1 and 0 it lies after the previous block.
     resample_phase: f64,
+    env_prev: f32,
     env_tmp: Vec<f32>,
     env_buf: Vec<f32>,
+    /// While locked, lines in a row without sync. The next line starts at `TRACK_PIXELS`.
+    coasted: Option<usize>,
     line_count: usize,
     black_ref: f32,
     white_ref: f32,
@@ -99,8 +143,10 @@ impl NoaaAptDecoder {
             lpf_i: 0.0,
             lpf_q: 0.0,
             resample_phase: 0.0,
+            env_prev: 0.0,
             env_tmp: Vec::new(),
             env_buf: Vec::new(),
+            coasted: None,
             line_count: 0,
             black_ref: 0.05,
             white_ref: 0.85,
@@ -194,42 +240,60 @@ impl NoaaAptDecoder {
 
     fn resample_and_emit(&mut self, count: usize, sr: f64) -> Vec<NoaaAptLine> {
         let step = sr / PIXEL_RATE_HZ;
-        while self.resample_phase < count.saturating_sub(1) as f64 {
-            let i0 = self.resample_phase as usize;
-            let frac = (self.resample_phase - i0 as f64) as f32;
-            let e0 = self.env_tmp[i0];
-            let e1 = self.env_tmp[i0 + 1];
-            self.env_buf.push(e0 + frac * (e1 - e0));
+        while self.resample_phase < (count - 1) as f64 {
+            let i0 = self.resample_phase.floor();
+            let frac = (self.resample_phase - i0) as f32;
+            let next = (i0 + 1.0) as usize;
+            let e0 = match next.checked_sub(1) {
+                Some(i) => self.env_tmp[i],
+                None => self.env_prev,
+            };
+            self.env_buf.push(e0 + frac * (self.env_tmp[next] - e0));
             self.resample_phase += step;
         }
         self.resample_phase -= count as f64;
-        if self.resample_phase < 0.0 {
-            self.resample_phase = 0.0;
-        }
+        self.env_prev = self.env_tmp[count - 1];
 
         let mut lines = Vec::new();
-        while self.env_buf.len() >= LINE_WIDTH + 160 {
-            let mut best_idx = 0usize;
-            let mut best_a = -1.0f32;
-            for off in 0..160usize {
-                let sc = normalized_sync_corr(&self.env_buf, off, &SYNC_A_TEMPLATE);
-                if sc > best_a {
-                    best_a = sc;
-                    best_idx = off;
+        loop {
+            let Some(coasted) = self.coasted else {
+                if self.env_buf.len() < (LOCK_LINES + 1) * LINE_WIDTH + TRACK_PIXELS {
+                    break;
                 }
-            }
+                match find_line_phase(&self.env_buf) {
+                    Some(start) => {
+                        self.env_buf.drain(..start - TRACK_PIXELS);
+                        self.coasted = Some(0);
+                    }
+                    None => {
+                        self.env_buf.drain(..LINE_WIDTH);
+                    }
+                }
+                continue;
+            };
 
-            let synced = best_a >= 0.45;
-            let line_start = if synced { best_idx } else { 0 };
-            if self.env_buf.len() < line_start + LINE_WIDTH {
+            if self.env_buf.len() < LINE_WIDTH + 2 * TRACK_PIXELS {
                 break;
             }
-
-            let sync_b_score = normalized_sync_corr(
-                &self.env_buf,
-                line_start + CHANNEL_B_OFFSET,
-                &SYNC_B_TEMPLATE,
-            );
+            let mut line_start = TRACK_PIXELS;
+            let mut scores = (-1.0f32, -1.0f32);
+            for start in 0..=2 * TRACK_PIXELS {
+                let s = sync_scores(&self.env_buf, start);
+                if s.0 + s.1 > scores.0 + scores.1 {
+                    line_start = start;
+                    scores = s;
+                }
+            }
+            let synced = 0.5 * (scores.0 + scores.1) >= LINE_SCORE;
+            if synced {
+                self.coasted = Some(0);
+            } else if coasted < MAX_COAST_LINES {
+                self.coasted = Some(coasted + 1);
+                line_start = TRACK_PIXELS;
+            } else {
+                self.coasted = None;
+                continue;
+            }
 
             let line_slice = &self.env_buf[line_start..line_start + LINE_WIDTH];
             let mut line_min = line_slice[0];
@@ -257,14 +321,14 @@ impl NoaaAptDecoder {
 
             lines.push(NoaaAptLine {
                 line_index: self.line_count,
-                sync_a_score: best_a,
-                sync_b_score,
+                sync_a_score: scores.0,
+                sync_b_score: scores.1,
                 snr_db,
                 synced,
                 pixels,
             });
             self.line_count += 1;
-            self.env_buf.drain(0..line_start + LINE_WIDTH);
+            self.env_buf.drain(..line_start + LINE_WIDTH - TRACK_PIXELS);
         }
 
         lines
@@ -307,8 +371,10 @@ impl StreamingDecoder for NoaaAptDecoder {
         self.lpf_i = 0.0;
         self.lpf_q = 0.0;
         self.resample_phase = 0.0;
+        self.env_prev = 0.0;
         self.env_tmp.clear();
         self.env_buf.clear();
+        self.coasted = None;
         self.line_count = 0;
         self.black_ref = 0.05;
         self.white_ref = 0.85;
