@@ -225,7 +225,7 @@ fn cli_subcommands_run_hardware_free() {
     assert_eq!(sat_json["demo"], true);
 
     let watch = Command::new(bin_path())
-        .args(["watch", "--ticks", "2", "--json"])
+        .args(["watch", "--device", "sim", "--ticks", "2", "--json"])
         .output()
         .expect("watch");
     assert!(watch.status.success());

@@ -2870,9 +2870,16 @@ fn configured_source(uri: &DeviceUri, cfg: &ServeConfig) -> Result<KnownSource, 
     })
 }
 
-/// Start the WebSocket Bridge + `rigctl` TCP server and block until shutdown.
+/// Start the WebSocket Bridge + `rigctl` TCP server and block until SIGTERM or Ctrl-C.
 pub fn run_serve(cfg: ServeConfig) -> ExitCode {
-    run_serve_with_shutdown(cfg, &ServeShutdownHandle::new())
+    let shutdown = ServeShutdownHandle::new();
+    if let Err(err) = crate::signals::install(shutdown.flag()) {
+        return emit_serve_err(
+            &format!("cannot install signal handlers: {err}"),
+            cfg.json_ready,
+        );
+    }
+    run_serve_with_shutdown(cfg, &shutdown)
 }
 
 fn emit_serve_err(message: &str, json_ready: bool) -> ExitCode {

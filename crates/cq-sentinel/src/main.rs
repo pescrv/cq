@@ -7,6 +7,8 @@ mod input;
 mod mcp;
 mod serve;
 mod serve_decoders;
+mod signals;
+mod watch;
 mod ws;
 
 use std::io::Write;
@@ -247,23 +249,26 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Run autonomous watch state machine with optional JSONL event logging.
+    /// Receive continuously and report what the decoders hear, until SIGTERM / Ctrl-C.
     Watch {
-        /// Idle center frequency in Hz.
-        #[arg(long, default_value_t = 145_775_000)]
-        freq: u64,
-        /// Sample rate in Hz.
-        #[arg(long, alias = "rate", default_value_t = 2_048_000)]
-        sample_rate: u32,
-        /// Number of state-machine ticks to execute.
-        #[arg(long, default_value_t = 3)]
-        ticks: u32,
-        /// SDR backend URI (`sim`, `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        /// TOML or JSON config file. Options given on the command line override it.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Signal frequency in Hz (defaults to each decoder's standard frequency).
+        #[arg(long)]
+        freq: Option<u64>,
+        /// Sample rate in Hz (default 2048000).
+        #[arg(long, alias = "rate")]
+        sample_rate: Option<u32>,
+        /// Stop after this many seconds of received signal (default: run until stopped).
+        #[arg(long)]
+        ticks: Option<u32>,
+        /// Required here or in the config: `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`, or `sim` for synthetic test data.
         #[arg(long)]
         device: Option<String>,
         /// Optional JSONL event log output path.
         #[arg(long)]
-        log: Option<String>,
+        log: Option<PathBuf>,
         /// Emit NDJSON output.
         #[arg(long)]
         json: bool,
@@ -484,20 +489,22 @@ fn main() -> ExitCode {
             json,
         ),
         Commands::Watch {
+            config,
             freq,
             sample_rate,
             ticks,
             device,
             log,
             json,
-        } => cli_ops::cmd_watch(
-            freq,
-            sample_rate,
+        } => watch::run_watch(&watch::WatchArgs {
+            config,
+            freq_hz: freq,
+            sample_rate_hz: sample_rate,
             ticks,
-            device.as_deref(),
-            log.as_deref(),
+            device,
+            log,
             json,
-        ),
+        }),
         Commands::Mcp {
             device,
             sample_rate,
