@@ -221,8 +221,7 @@ pub struct AcarsDecoder {
     lpf_pos: usize,
     prev_i: f32,
     prev_q: f32,
-    ring_dphi: [f32; SPS],
-    sum_dphi: f32,
+    ring_dphi: [f64; SPS],
     ring_pos: usize,
     prev_level: bool,
     last_level: bool,
@@ -249,7 +248,6 @@ impl AcarsDecoder {
             prev_i: 0.0,
             prev_q: 0.0,
             ring_dphi: [0.0; SPS],
-            sum_dphi: 0.0,
             ring_pos: 0,
             prev_level: false,
             last_level: false,
@@ -283,9 +281,9 @@ impl AcarsDecoder {
             let len = samples.len();
             while self.resample_phase < len.saturating_sub(1) as f64 {
                 let i0 = self.resample_phase as usize;
-                let frac = (self.resample_phase - i0 as f64) as f32;
-                let s = samples[i0] + frac * (samples[i0 + 1] - samples[i0]);
-                self.push_sample_24k(if s.is_finite() { s } else { 0.0 }, &mut out);
+                let frac = self.resample_phase - i0 as f64;
+                let s = (1.0 - frac) * f64::from(samples[i0]) + frac * f64::from(samples[i0 + 1]);
+                self.push_sample_24k(if s.is_finite() { s as f32 } else { 0.0 }, &mut out);
                 self.resample_phase += step;
             }
             self.resample_phase -= len as f64;
@@ -305,7 +303,11 @@ impl AcarsDecoder {
 
         self.dc_est = self.dc_est * 0.995 + raw * 0.005;
         let x = raw - self.dc_est;
-        self.sig_power_avg = self.sig_power_avg * 0.999 + (x * x) * 0.001;
+        let next_pwr =
+            (f64::from(self.sig_power_avg) * 0.999 + (f64::from(x) * f64::from(x)) * 0.001) as f32;
+        if next_pwr.is_finite() {
+            self.sig_power_avg = next_pwr;
+        }
 
         let (s, c) = (self.mix_phase as f32).sin_cos();
         self.mix_phase += d_phi_mix;
@@ -325,15 +327,18 @@ impl AcarsDecoder {
         }
         self.lpf_pos = (self.lpf_pos + 1) % 11;
 
-        let dphi = zq.mul_add(self.prev_i, -zi * self.prev_q);
+        let dphi = f64::from(zq).mul_add(
+            f64::from(self.prev_i),
+            -f64::from(zi) * f64::from(self.prev_q),
+        );
         self.prev_i = zi;
         self.prev_q = zq;
 
-        self.sum_dphi += dphi - self.ring_dphi[self.ring_pos];
-        self.ring_dphi[self.ring_pos] = dphi;
+        self.ring_dphi[self.ring_pos] = if dphi.is_finite() { dphi } else { 0.0 };
         self.ring_pos = (self.ring_pos + 1) % SPS;
 
-        let level = self.sum_dphi >= 0.0;
+        let sum_dphi: f64 = self.ring_dphi.iter().sum();
+        let level = sum_dphi >= 0.0;
         if level == self.prev_level {
             self.pll_phase += 1.0;
             if self.pll_phase >= SPS as f64 {
@@ -402,7 +407,6 @@ impl StreamingDecoder for AcarsDecoder {
         self.prev_i = 0.0;
         self.prev_q = 0.0;
         self.ring_dphi = [0.0; SPS];
-        self.sum_dphi = 0.0;
         self.ring_pos = 0;
         self.prev_level = false;
         self.last_level = false;

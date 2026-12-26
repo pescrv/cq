@@ -32,7 +32,7 @@ pub fn compute_mode_s_crc24(msg: &[u8]) -> u32 {
 
 /// Finds a single-bit error position (`8..112`) for a non-zero 112-bit DF17/18 CRC-24 syndrome.
 pub fn find_single_bit_fix_112(syndrome: u32) -> Option<usize> {
-    if syndrome == 0 {
+    if syndrome == 0 || syndrome > 0x00FF_FFFF {
         return None;
     }
     for bit in 8..112 {
@@ -64,24 +64,25 @@ pub fn cpr_nl(lat_deg: f64) -> i32 {
     let cos_lat = (alat * PI / 180.0).cos();
     let arg = 1.0 - a / (cos_lat * cos_lat);
     if arg >= 1.0 {
-        return 1;
+        return 59;
     }
     if arg <= -1.0 {
-        return 59;
+        return 1;
     }
     ((2.0 * PI) / arg.acos()).floor() as i32
 }
 
 /// Mathematical positive modulo helper for CPR.
 pub fn cpr_mod(a: f64, b: f64) -> f64 {
-    if !a.is_finite() || !b.is_finite() || b == 0.0 {
+    if !a.is_finite() || !b.is_finite() || b <= 0.0 {
         return 0.0;
     }
     let res = a % b;
-    if res < 0.0 {
-        res + b
+    let r = if res < 0.0 { res + b } else { res };
+    if r >= b {
+        0.0
     } else {
-        res
+        r
     }
 }
 
@@ -318,20 +319,22 @@ impl AdsbDecoder {
 
     fn try_decode_at(&mut self, i: usize, timestamp_sec: f64) -> Option<(AdsbFrame, usize)> {
         let b = &self.mag_buf[i..];
-        let p0 = b[1] + b[2] + b[3];
-        let p1 = b[9] + b[10] + b[11];
-        let p2 = b[29] + b[30] + b[31];
-        let p3 = b[37] + b[38] + b[39];
-        let g0 = b[5] + b[6] + b[7];
-        let g1 = b[13] + b[14] + b[15];
-        let g2 = b[21] + b[22] + b[23];
-        let g3 = b[41] + b[42] + b[43];
-        let gap_before_p3 = b[33] + b[34] + b[35];
+        let p0 = f64::from(b[1]) + f64::from(b[2]) + f64::from(b[3]);
+        let p1 = f64::from(b[9]) + f64::from(b[10]) + f64::from(b[11]);
+        let p2 = f64::from(b[29]) + f64::from(b[30]) + f64::from(b[31]);
+        let p3 = f64::from(b[37]) + f64::from(b[38]) + f64::from(b[39]);
+        let g0 = f64::from(b[5]) + f64::from(b[6]) + f64::from(b[7]);
+        let g1 = f64::from(b[13]) + f64::from(b[14]) + f64::from(b[15]);
+        let g2 = f64::from(b[21]) + f64::from(b[22]) + f64::from(b[23]);
+        let g3 = f64::from(b[41]) + f64::from(b[42]) + f64::from(b[43]);
+        let gap_before_p3 = f64::from(b[33]) + f64::from(b[34]) + f64::from(b[35]);
 
         let high = (p0 + p1 + p2 + p3) / 12.0;
         let low = (g0 + g1 + g2 + g3) / 12.0;
 
-        if !(high > 0.0002
+        if !(high.is_finite()
+            && low.is_finite()
+            && high > 0.0002
             && high > low * 1.85
             && p0 > g0
             && p1 > g1
@@ -343,11 +346,11 @@ impl AdsbDecoder {
 
         let mut msg = [0u8; 14];
         let bit_base = 64;
-        let mut sig_accum = 0.0f32;
+        let mut sig_accum = 0.0f64;
         for bit in 0..112 {
             let off = bit_base + bit * 8;
-            let s0 = b[off + 1] + b[off + 2] + b[off + 3];
-            let s1 = b[off + 5] + b[off + 6] + b[off + 7];
+            let s0 = f64::from(b[off + 1]) + f64::from(b[off + 2]) + f64::from(b[off + 3]);
+            let s1 = f64::from(b[off + 5]) + f64::from(b[off + 6]) + f64::from(b[off + 7]);
             if bit < 56 {
                 sig_accum += s0.max(s1) / 3.0;
             }
@@ -360,8 +363,8 @@ impl AdsbDecoder {
         if df == 17 || df == 18 {
             for bit in 56..112 {
                 let off = bit_base + bit * 8;
-                let s0 = b[off + 1] + b[off + 2] + b[off + 3];
-                let s1 = b[off + 5] + b[off + 6] + b[off + 7];
+                let s0 = f64::from(b[off + 1]) + f64::from(b[off + 2]) + f64::from(b[off + 3]);
+                let s1 = f64::from(b[off + 5]) + f64::from(b[off + 6]) + f64::from(b[off + 7]);
                 sig_accum += s0.max(s1) / 3.0;
             }
             let mut expected =
@@ -377,7 +380,8 @@ impl AdsbDecoder {
                 }
             }
             if got_crc == expected {
-                let rssi_db = 20.0 * (sig_accum / 112.0).max(1e-6).log10();
+                let rssi_db = (20.0 * (sig_accum / 112.0).max(1e-6).log10()) as f32;
+                let rssi_db = if rssi_db.is_finite() { rssi_db } else { 0.0 };
                 return Some((
                     self.handle_extended_squitter(&msg, df, rssi_db, timestamp_sec),
                     960,
@@ -388,7 +392,8 @@ impl AdsbDecoder {
 
         if df == 11 || df == 4 || df == 5 {
             let short_msg: [u8; 7] = [msg[0], msg[1], msg[2], msg[3], msg[4], msg[5], msg[6]];
-            let rssi_db = 20.0 * (sig_accum / 56.0).max(1e-6).log10();
+            let rssi_db = (20.0 * (sig_accum / 56.0).max(1e-6).log10()) as f32;
+            let rssi_db = if rssi_db.is_finite() { rssi_db } else { 0.0 };
             let frame = Self::parse_short_frame(&short_msg, rssi_db)?;
             if df == 4 || df == 5 {
                 let icao_val = u32::from_str_radix(&frame.icao, 16).ok()?;
@@ -440,7 +445,7 @@ impl AdsbDecoder {
             icao: format!("{icao_val:06X}"),
             df,
             type_code: None,
-            rssi_db,
+            rssi_db: if rssi_db.is_finite() { rssi_db } else { 0.0 },
             callsign: None,
             altitude_ft,
             squawk,
@@ -466,10 +471,34 @@ impl AdsbDecoder {
         rssi_db: f32,
         now_sec: f64,
     ) -> AdsbFrame {
+        const MAX_TRACKED_ICAOS: usize = 4096;
+        let now_sec = if now_sec.is_finite() { now_sec } else { 0.0 };
         self.decoded_frames += 1;
         let icao = (u32::from(msg[1]) << 16) | (u32::from(msg[2]) << 8) | u32::from(msg[3]);
         let me: [u8; 7] = [msg[4], msg[5], msg[6], msg[7], msg[8], msg[9], msg[10]];
         let tc = (me[0] >> 3) & 0x1F;
+
+        // Bound tracked aircraft table on long noisy captures.
+        if self.cpr_state.len() >= MAX_TRACKED_ICAOS && !self.cpr_state.contains_key(&icao) {
+            self.cpr_state.retain(|_, v| {
+                let latest = v.even_ts.max(v.odd_ts);
+                (now_sec - latest).abs() <= 120.0
+            });
+            if self.cpr_state.len() >= MAX_TRACKED_ICAOS {
+                if let Some(evict_key) = self
+                    .cpr_state
+                    .iter()
+                    .min_by(|a, b| {
+                        let ta = a.1.even_ts.max(a.1.odd_ts);
+                        let tb = b.1.even_ts.max(b.1.odd_ts);
+                        ta.total_cmp(&tb)
+                    })
+                    .map(|(&k, _)| k)
+                {
+                    self.cpr_state.remove(&evict_key);
+                }
+            }
+        }
 
         // Ensure ICAO is registered so subsequent DF4/DF5 replies can validate against it.
         let cpr = self.cpr_state.entry(icao).or_default();

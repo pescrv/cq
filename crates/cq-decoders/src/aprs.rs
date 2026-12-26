@@ -73,6 +73,10 @@ pub fn parse_aprs_position(info: &str) -> Option<(f64, f64, &'static str)> {
         || (ew != b'E' && ew != b'W')
         || lat_str.as_bytes()[4] != b'.'
         || lon_str.as_bytes()[5] != b'.'
+        || !lat_str.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
+        || !lat_str.as_bytes()[5..7].iter().all(u8::is_ascii_digit)
+        || !lon_str.as_bytes()[0..5].iter().all(u8::is_ascii_digit)
+        || !lon_str.as_bytes()[6..8].iter().all(u8::is_ascii_digit)
     {
         return None;
     }
@@ -139,10 +143,6 @@ pub struct AprsDecoder {
     ring_mq: [f32; SPS],
     ring_si: [f32; SPS],
     ring_sq: [f32; SPS],
-    sum_mi: f32,
-    sum_mq: f32,
-    sum_si: f32,
-    sum_sq: f32,
     ring_pos: usize,
 
     prev_level: bool,
@@ -170,10 +170,6 @@ impl AprsDecoder {
             ring_mq: [0.0; SPS],
             ring_si: [0.0; SPS],
             ring_sq: [0.0; SPS],
-            sum_mi: 0.0,
-            sum_mq: 0.0,
-            sum_si: 0.0,
-            sum_sq: 0.0,
             ring_pos: 0,
             prev_level: false,
             last_sampled_level: false,
@@ -209,9 +205,9 @@ impl AprsDecoder {
             let len = samples.len();
             while self.resample_phase < len.saturating_sub(1) as f64 {
                 let i0 = self.resample_phase as usize;
-                let frac = (self.resample_phase - i0 as f64) as f32;
-                let s = samples[i0] + frac * (samples[i0 + 1] - samples[i0]);
-                self.push_sample_24k(if s.is_finite() { s } else { 0.0 }, &mut out);
+                let frac = self.resample_phase - i0 as f64;
+                let s = (1.0 - frac) * f64::from(samples[i0]) + frac * f64::from(samples[i0 + 1]);
+                self.push_sample_24k(if s.is_finite() { s as f32 } else { 0.0 }, &mut out);
                 self.resample_phase += step;
             }
             self.resample_phase -= len as f64;
@@ -244,18 +240,25 @@ impl AprsDecoder {
         }
 
         let slot = self.ring_pos % SPS;
-        self.sum_mi += mi - self.ring_mi[slot];
         self.ring_mi[slot] = mi;
-        self.sum_mq += mq - self.ring_mq[slot];
         self.ring_mq[slot] = mq;
-        self.sum_si += si - self.ring_si[slot];
         self.ring_si[slot] = si;
-        self.sum_sq += sq - self.ring_sq[slot];
         self.ring_sq[slot] = sq;
         self.ring_pos += 1;
 
-        let mark_energy = self.sum_mi.mul_add(self.sum_mi, self.sum_mq * self.sum_mq);
-        let space_energy = self.sum_si.mul_add(self.sum_si, self.sum_sq * self.sum_sq);
+        let mut mark_i = 0.0f64;
+        let mut mark_q = 0.0f64;
+        let mut space_i = 0.0f64;
+        let mut space_q = 0.0f64;
+        for k in 0..SPS {
+            mark_i += f64::from(self.ring_mi[k]);
+            mark_q += f64::from(self.ring_mq[k]);
+            space_i += f64::from(self.ring_si[k]);
+            space_q += f64::from(self.ring_sq[k]);
+        }
+
+        let mark_energy = mark_i.mul_add(mark_i, mark_q * mark_q);
+        let space_energy = space_i.mul_add(space_i, space_q * space_q);
         let level = mark_energy >= space_energy;
 
         if level != self.prev_level {
@@ -310,7 +313,10 @@ impl AprsDecoder {
         self.cur_byte = (self.cur_byte >> 1) | if bit != 0 { 0x80 } else { 0 };
         self.cur_bit_pos += 1;
         if self.cur_bit_pos == 8 {
-            if self.frame_bytes.len() < 512 {
+            if self.frame_bytes.len() >= 512 {
+                self.in_frame = false;
+                self.frame_bytes.clear();
+            } else {
                 self.frame_bytes.push(self.cur_byte);
             }
             self.cur_byte = 0;
@@ -342,7 +348,7 @@ impl AprsDecoder {
             more_addrs = (self.frame_bytes[offset + 6] & 0x01) == 0;
             offset += 7;
         }
-        if offset + 2 > len - 2 {
+        if more_addrs || offset + 2 > len - 2 {
             return None;
         }
         offset += 2; // control + PID
@@ -401,10 +407,6 @@ impl StreamingDecoder for AprsDecoder {
         self.ring_mq = [0.0; SPS];
         self.ring_si = [0.0; SPS];
         self.ring_sq = [0.0; SPS];
-        self.sum_mi = 0.0;
-        self.sum_mq = 0.0;
-        self.sum_si = 0.0;
-        self.sum_sq = 0.0;
         self.ring_pos = 0;
         self.prev_level = false;
         self.last_sampled_level = false;

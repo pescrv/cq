@@ -684,4 +684,372 @@ mod tests {
         });
         assert_eq!(demod_low_sr.push_iq(&[0.5; 64]), []);
     }
+
+    #[test]
+    fn w25_adsb_crc24_cpr_and_extreme_amplitude_hardening() {
+        // CRC-24 single-bit syndrome boundary checks (bits 8..112 only; >24-bit rejected).
+        assert_eq!(adsb::find_single_bit_fix_112(0), None);
+        for &bit in &[8usize, 111] {
+            let mut msg = [0u8; 14];
+            msg[bit >> 3] = 1u8 << (7 - (bit & 7));
+            let rx = (u32::from(msg[11]) << 16) | (u32::from(msg[12]) << 8) | u32::from(msg[13]);
+            let syn = (adsb::compute_mode_s_crc24(&msg[..11]) ^ rx) & 0x00FF_FFFF;
+            assert_eq!(adsb::find_single_bit_fix_112(syn), Some(bit));
+            assert_eq!(adsb::find_single_bit_fix_112(syn | 0x0100_0000), None);
+        }
+        // DF/CA byte bit flip (0..8) is intentionally not rewritten by find_single_bit_fix_112.
+        let df_flip = [0x01u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            adsb::find_single_bit_fix_112(adsb::compute_mode_s_crc24(&df_flip[..11])),
+            None
+        );
+
+        // CPR NL monotonic & boundary checks (equator=59, poles=1).
+        assert_eq!(adsb::cpr_nl(0.0), 59);
+        assert_eq!(adsb::cpr_nl(10.47), 59);
+        assert_eq!(adsb::cpr_nl(86.9), 2);
+        assert_eq!(adsb::cpr_nl(87.0), 1);
+        assert_eq!(adsb::cpr_nl(-87.0), 1);
+        assert_eq!(adsb::cpr_nl(89.99), 1);
+        assert_eq!(adsb::cpr_nl(f64::NAN), 1);
+        let mut prev_nl = 59;
+        for deg in 0..=90 {
+            let nl = adsb::cpr_nl(f64::from(deg));
+            assert!(
+                (1..=59).contains(&nl) && nl <= prev_nl,
+                "NL not monotonic at {deg}°: {nl} > {prev_nl}"
+            );
+            prev_nl = nl;
+        }
+
+        // cpr_mod strictly in [0, b) even when (-tiny) + b rounds to b.
+        let m = adsb::cpr_mod(-1e-20, 60.0);
+        assert!((0.0..60.0).contains(&m), "cpr_mod returned {m}");
+        assert_eq!(adsb::cpr_mod(10.0, -5.0), 0.0);
+        assert_eq!(adsb::cpr_mod(10.0, 0.0), 0.0);
+
+        // parse_short_frame sanitizes non-finite RSSI.
+        let mut df11 = [11u8 << 3, 0x34, 0x51, 0xC8, 0, 0, 0];
+        let crc11 = adsb::compute_mode_s_crc24(&df11[..4]);
+        df11[4] = ((crc11 >> 16) & 0xFF) as u8;
+        df11[5] = ((crc11 >> 8) & 0xFF) as u8;
+        df11[6] = (crc11 & 0xFF) as u8;
+        let parsed = adsb::AdsbDecoder::parse_short_frame(&df11, f32::INFINITY).expect("df11");
+        assert!(parsed.rssi_db.is_finite());
+        assert_eq!(parsed.rssi_db, 0.0);
+
+        // Extreme amplitudes (f32::MAX) must never produce Inf/NaN RSSI or panic.
+        let spec = DecoderRegistry.get("adsb").expect("adsb").clone();
+        let mut dec = adsb::AdsbDecoder::new(spec);
+        let extreme: Vec<f32> = (0..2200)
+            .map(|i| match i % 8 {
+                0 => f32::MAX,
+                1 => -f32::MAX,
+                2 => f32::NAN,
+                3 => f32::INFINITY,
+                _ => 0.0,
+            })
+            .collect();
+        let frames = dec.process_interleaved_iq(&extreme, 2_048_000, f64::NAN);
+        assert!(frames.iter().all(|f| f.rssi_db.is_finite()));
+    }
+
+    fn mod_aprs_afsk_24k(frames: &[Vec<u8>]) -> Vec<f32> {
+        let mut bits = Vec::new();
+        let push_flag = |b: &mut Vec<u8>| {
+            for k in 0..8 {
+                b.push((0x7E >> k) & 1);
+            }
+        };
+        for frame in frames {
+            for _ in 0..16 {
+                push_flag(&mut bits);
+            }
+            let mut ones = 0u8;
+            for &byte in frame {
+                for k in 0..8 {
+                    let bit = (byte >> k) & 1;
+                    bits.push(bit);
+                    if bit != 0 {
+                        ones += 1;
+                        if ones == 5 {
+                            bits.push(0);
+                            ones = 0;
+                        }
+                    } else {
+                        ones = 0;
+                    }
+                }
+            }
+            for _ in 0..4 {
+                push_flag(&mut bits);
+            }
+        }
+        let mut audio = Vec::with_capacity(bits.len() * 20);
+        let mut level = false;
+        let mut phase = 0.0f64;
+        for bit in bits {
+            if bit == 0 {
+                level = !level;
+            }
+            let f = if level { 1200.0 } else { 2200.0 };
+            for _ in 0..20 {
+                phase += std::f64::consts::TAU * f / 24_000.0;
+                if phase > std::f64::consts::TAU {
+                    phase -= std::f64::consts::TAU;
+                }
+                audio.push(0.65 * phase.sin() as f32);
+            }
+        }
+        audio
+    }
+
+    #[test]
+    fn w25_aprs_hdlc_oversize_addr_ext_and_extreme_amplitude_hardening() {
+        // Strict ASCII digit check rejects signed/whitespace fields accepted by f64::parse.
+        assert!(aprs::parse_aprs_position("!+4025.00N/00342.20W-").is_none());
+        assert!(aprs::parse_aprs_position("!4025.00N/+0342.20W-").is_none());
+        assert!(aprs::parse_aprs_position("! 425.00N/00342.20W-").is_none());
+        assert!(aprs::parse_aprs_position("!9000.01N/00000.00E-").is_none());
+        assert!(aprs::parse_aprs_position("!0000.00N/18000.01W-").is_none());
+        let eq = aprs::parse_aprs_position("!0000.00N/00000.00E-").expect("equator");
+        assert_eq!((eq.0, eq.1), (0.0, 0.0));
+        let pole = aprs::parse_aprs_position("!9000.00N/18000.00W-").expect("pole/dateline");
+        assert_eq!((pole.0, pole.1), (90.0, -180.0));
+
+        let make_valid_frame = || {
+            let mut f = Vec::new();
+            for (call, ssid, last) in [("APRS", 0u8, false), ("EA1AAA", 1u8, true)] {
+                let bytes = call.as_bytes();
+                for i in 0..6 {
+                    f.push((bytes.get(i).copied().unwrap_or(b' ')) << 1);
+                }
+                f.push(0x60 | ((ssid & 0x0F) << 1) | u8::from(last));
+            }
+            f.push(0x03);
+            f.push(0xF0);
+            f.extend_from_slice(b"!4025.00N/00342.20W-OK");
+            let fcs = aprs::crc16_ccitt_ax25(&f);
+            f.push((fcs & 0xFF) as u8);
+            f.push((fcs >> 8) as u8);
+            f
+        };
+
+        // 1. Oversized frame (> 512 bytes) is aborted; following valid frame still decodes.
+        let mut oversized = vec![0x41u8; 530];
+        let fcs_big = aprs::crc16_ccitt_ax25(&oversized);
+        oversized.push((fcs_big & 0xFF) as u8);
+        oversized.push((fcs_big >> 8) as u8);
+
+        // 2. Malformed frame whose address-extension bits never terminate (valid FCS).
+        let mut unterminated = vec![0x82u8; 18]; // LSB=0 on every byte -> more_addrs stays true
+        let fcs_u = aprs::crc16_ccitt_ax25(&unterminated);
+        unterminated.push((fcs_u & 0xFF) as u8);
+        unterminated.push((fcs_u >> 8) as u8);
+
+        let valid = make_valid_frame();
+        let mut audio = vec![
+            f32::MAX,
+            -f32::MAX,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        audio.extend(vec![0.0f32; 400]); // flush poison out of 20-tap correlator
+        audio.extend(mod_aprs_afsk_24k(&[oversized, unterminated, valid]));
+
+        let spec = DecoderRegistry.get("aprs").expect("aprs").clone();
+        let mut dec = aprs::AprsDecoder::new(spec);
+        let pkts = dec.process_audio(&audio, 24_000);
+        assert_eq!(pkts.len(), 1, "expected only valid APRS packet: {pkts:?}");
+        assert_eq!(pkts[0].source, "EA1AAA-1");
+
+        // Resampling overflow check with alternating ±f32::MAX.
+        dec.reset();
+        let alt_max = [f32::MAX, -f32::MAX, f32::MAX, -f32::MAX, 0.0, 0.0];
+        assert_eq!(dec.process_audio(&alt_max, 48_000), []);
+    }
+
+    #[test]
+    fn w25_ais_acars_cw_extreme_amplitude_and_hdlc_bounds() {
+        // AIS decode_six_bit_string overflow / OOM safety.
+        assert_eq!(ais::decode_six_bit_string(&[0x41], usize::MAX, 10), "");
+        assert_eq!(ais::decode_six_bit_string(&[], 0, usize::MAX), "");
+
+        let reg = DecoderRegistry;
+        let extreme: Vec<f32> = (0..1024)
+            .map(|i| if i % 2 == 0 { f32::MAX } else { -f32::MAX })
+            .collect();
+
+        let mut ais_dec = ais::AisDecoder::new(reg.get("ais").unwrap().clone());
+        assert_eq!(ais_dec.process_discriminator(&extreme, 48_000), []);
+        assert_eq!(ais_dec.process_discriminator(&extreme, 24_000), []);
+
+        let mut acars_dec = acars::AcarsDecoder::new(reg.get("acars").unwrap().clone());
+        assert_eq!(acars_dec.process_audio(&extreme, 24_000), []);
+        assert_eq!(acars_dec.process_audio(&extreme, 48_000), []);
+
+        let mut cw_dec = cw::CwDecoder::new(reg.get("cw").unwrap().clone());
+        let _ = cw_dec.process_audio(&extreme, 12_000);
+        let _ = cw_dec.flush();
+    }
+
+    #[test]
+    fn w25_ft8_ft4_llr_resample_and_grid_boundary_hardening() {
+        // normalize_llrs handles extreme finite amplitudes without overflowing variance to Inf.
+        let mut huge = [1e20f32; ft8_common::LDPC_N];
+        for (i, v) in huge.iter_mut().enumerate() {
+            if i % 2 == 0 {
+                *v = -1e20;
+            }
+        }
+        ft8_common::normalize_llrs(&mut huge);
+        assert!(huge.iter().all(|v| v.is_finite()));
+        let mean = huge.iter().map(|&v| f64::from(v)).sum::<f64>() / ft8_common::LDPC_N as f64;
+        let var = huge
+            .iter()
+            .map(|&v| (f64::from(v) - mean).powi(2))
+            .sum::<f64>()
+            / ft8_common::LDPC_N as f64;
+        assert!(
+            (var - 24.0).abs() < 1e-2,
+            "expected variance ~24.0, got {var}"
+        );
+
+        let mut max_llr = [f32::MAX; ft8_common::LDPC_N];
+        for (i, v) in max_llr.iter_mut().enumerate() {
+            if i % 2 == 0 {
+                *v = -f32::MAX;
+            }
+        }
+        ft8_common::normalize_llrs(&mut max_llr);
+        assert!(max_llr.iter().all(|v| v.is_finite()));
+
+        // resample_linear guards src_sr==0, OOM upsample, and ±f32::MAX subtraction overflow.
+        assert_eq!(
+            ft8_common::resample_linear(&[1.0, 2.0], 0, 12_000),
+            [] as [f32; 0]
+        );
+        assert_eq!(
+            ft8_common::resample_linear(&[0.0, 0.0], 1, u32::MAX),
+            [] as [f32; 0]
+        );
+        let interp = ft8_common::resample_linear(&[f32::MAX, -f32::MAX], 12_000, 24_000);
+        assert!(interp.iter().all(|v| v.is_finite()));
+
+        // unpack_std_message igrid4 boundary: 32_399=RR99, 32_400=None (no AA00 wrap), 32_402=RRR.
+        let with_igrid4 = |igrid4: u16| -> [u8; 10] {
+            let mut p = ft8_common::pack_std_message_77("CQ", "EA1ABC", "AA00");
+            p[7] = (p[7] & 0xE0) | ((igrid4 >> 10) & 0x1F) as u8;
+            p[8] = ((igrid4 >> 2) & 0xFF) as u8;
+            p[9] = ((igrid4 & 0x03) << 6) as u8 | (1 << 3);
+            p
+        };
+        assert_eq!(
+            ft8_common::unpack_std_message(&with_igrid4(32_399))
+                .expect("RR99")
+                .grid,
+            "RR99"
+        );
+        assert!(ft8_common::unpack_std_message(&with_igrid4(32_400)).is_none());
+        assert_eq!(
+            ft8_common::unpack_std_message(&with_igrid4(32_402))
+                .expect("RRR")
+                .extra,
+            "RRR"
+        );
+        assert_eq!(
+            ft8_common::unpack_std_message(&with_igrid4(32_403))
+                .expect("RR73")
+                .extra,
+            "RR73"
+        );
+        assert_eq!(
+            ft8_common::unpack_std_message(&with_igrid4(32_404))
+                .expect("73")
+                .extra,
+            "73"
+        );
+
+        // Sub-Nyquist sample rates (< 6000 Hz) return empty immediately without upsampling.
+        let reg = DecoderRegistry;
+        let mut ft8_dec = ft8::Ft8Decoder::new(reg.get("ft8").unwrap().clone());
+        let mut ft4_dec = ft4::Ft4Decoder::new(reg.get("ft4").unwrap().clone());
+        for sr in [0u32, 1, 4_000, 5_999] {
+            assert_eq!(ft8_dec.decode_slot(&[0.5; 64], sr), []);
+            assert_eq!(ft4_dec.decode_slot(&[0.5; 64], sr), []);
+        }
+    }
+
+    #[test]
+    fn w25_meteor_lrpt_and_vor_bounds_hardening() {
+        let reg = DecoderRegistry;
+        // Meteor-M2 LRPT remains honestly Experimental (synthetic fixtures only).
+        assert_eq!(
+            reg.get("meteor-lrpt").expect("meteor-lrpt").status,
+            DecoderStatus::Experimental
+        );
+        assert_eq!(meteor_lrpt::rrc_taps(4.0, -0.1, 8), vec![1.0]);
+        assert_eq!(meteor_lrpt::rrc_taps(4.0, 1.5, 8), vec![1.0]);
+
+        // MsuMrDemux bounds partial buffer at max CCSDS Space Packet size (6 + 65_536).
+        let mut demux = meteor_lrpt::MsuMrDemux::new();
+        let mut hdr_data = [0u8; meteor_lrpt::MPDU_DATA_LEN];
+        hdr_data[0] = 0x00;
+        hdr_data[1] = 64; // APID 64
+        hdr_data[4] = 0xFF;
+        hdr_data[5] = 0xFF; // max data_len = 65_536
+        let start = meteor_lrpt::CaduFrame {
+            vcdu_version: 1,
+            scid: 0x1A,
+            vcid: 5,
+            counter: 0,
+            signaling: 0,
+            mpdu_header_ptr: 0,
+            mpdu_data: hdr_data,
+            rs_stats: meteor_lrpt::RsFrameStats::default(),
+        };
+        assert_eq!(demux.push_cadu(&start), []);
+        for c in 1..=80u32 {
+            let cont = meteor_lrpt::CaduFrame {
+                counter: c,
+                mpdu_header_ptr: 0x7FF,
+                mpdu_data: [0xAA; meteor_lrpt::MPDU_DATA_LEN],
+                ..start.clone()
+            };
+            assert_eq!(demux.push_cadu(&cont), []);
+        }
+        // Recovery: valid Space Packet immediately following the dropped oversized stream.
+        let pkt = meteor_lrpt::MsuMrPacket {
+            apid: 70,
+            seq_flags: 0b11,
+            seq_count: 1,
+            payload: vec![0x01, 0x02, 0x03, 0x04],
+        };
+        let encoded = pkt.encode();
+        let mut good_data = [0xAA; meteor_lrpt::MPDU_DATA_LEN];
+        good_data[..encoded.len()].copy_from_slice(&encoded);
+        let good = meteor_lrpt::CaduFrame {
+            counter: 81,
+            mpdu_header_ptr: 0,
+            mpdu_data: good_data,
+            ..start
+        };
+        let recovered = demux.push_cadu(&good);
+        assert_eq!(recovered, vec![pkt]);
+
+        // OQPSK demodulator stays finite under alternating ±f32::MAX.
+        let mut demod =
+            meteor_lrpt::OqpskDemodulator::new(meteor_lrpt::OqpskDemodConfig::default());
+        let extreme: Vec<f32> = (0..128)
+            .map(|i| if i % 2 == 0 { f32::MAX } else { -f32::MAX })
+            .collect();
+        let syms = demod.push_iq(&extreme);
+        assert!(syms.iter().all(|(i, q)| i.is_finite() && q.is_finite()));
+        assert!(demod.lock_metric().is_finite() && (0.0..=1.0).contains(&demod.lock_metric()));
+
+        // VorDecoder clamps huge finite window_sec cleanly.
+        let mut vor_huge = vor::VorDecoder::with_window_sec(reg.get("vor").unwrap().clone(), 1e30);
+        assert_eq!(vor_huge.process_baseband(&vec![0.0f32; 48_000], 48_000), []);
+    }
 }
