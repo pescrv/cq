@@ -684,11 +684,17 @@ impl Parser {
                 match key {
                     "id" => self.meta.id = Some(parse_string(val, line, key)?),
                     "name" => self.meta.name = Some(parse_string(val, line, key)?),
-                    "region" => self.meta.region = Some(parse_u64(val, line, key)? as u8),
+                    "region" => {
+                        self.meta.region = Some(parse_narrow_u::<u8>(val, line, key, "u8")?);
+                    }
                     "country" => self.meta.country = Some(parse_string(val, line, key)?),
-                    "dxcc" => self.meta.dxcc = Some(parse_u64(val, line, key)? as u32),
-                    "cq_zone" => self.meta.cq_zone = Some(parse_u64(val, line, key)? as u8),
-                    "itu_zone" => self.meta.itu_zone = Some(parse_u64(val, line, key)? as u8),
+                    "dxcc" => self.meta.dxcc = Some(parse_narrow_u::<u32>(val, line, key, "u32")?),
+                    "cq_zone" => {
+                        self.meta.cq_zone = Some(parse_narrow_u::<u8>(val, line, key, "u8")?);
+                    }
+                    "itu_zone" => {
+                        self.meta.itu_zone = Some(parse_narrow_u::<u8>(val, line, key, "u8")?);
+                    }
                     "regulatory_authority" => {
                         self.meta.regulatory_authority = Some(parse_string(val, line, key)?);
                     }
@@ -722,7 +728,7 @@ impl Parser {
                     "end_hz" => u.end_hz = Some(parse_u64(val, line, key)?),
                     "mode" => u.mode = Some(parse_string(val, line, key)?),
                     "channel_step_hz" => {
-                        u.channel_step_hz = Some(parse_u64(val, line, key)? as u32);
+                        u.channel_step_hz = Some(parse_narrow_u::<u32>(val, line, key, "u32")?);
                     }
                     "notes" => u.notes = Some(parse_string(val, line, key)?),
                     _ => {}
@@ -846,6 +852,12 @@ fn parse_string(val: &str, line: usize, field: &str) -> Result<String, BandplanE
                     });
                 }
             }
+        } else if ch == '"' {
+            return Err(BandplanError::InvalidValue {
+                line,
+                field: field.to_string(),
+                message: "unexpected unescaped `\"` inside string literal".to_string(),
+            });
         } else {
             out.push(ch);
         }
@@ -853,25 +865,66 @@ fn parse_string(val: &str, line: usize, field: &str) -> Result<String, BandplanE
     Ok(out)
 }
 
+fn has_invalid_underscores(s: &str) -> bool {
+    s.starts_with('_')
+        || s.ends_with('_')
+        || s.contains("__")
+        || s.contains("-_")
+        || s.contains("+_")
+}
+
 fn parse_u64(val: &str, line: usize, field: &str) -> Result<u64, BandplanError> {
-    let cleaned: String = val.trim().chars().filter(|&c| c != '_').collect();
+    let raw = val.trim();
+    if has_invalid_underscores(raw) {
+        return Err(BandplanError::InvalidValue {
+            line,
+            field: field.to_string(),
+            message: format!("invalid underscore placement in `{raw}`"),
+        });
+    }
+    let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
     cleaned
         .parse::<u64>()
         .map_err(|_| BandplanError::InvalidValue {
             line,
             field: field.to_string(),
-            message: format!("expected unsigned integer, got `{}`", val.trim()),
+            message: format!("expected unsigned integer, got `{raw}`"),
         })
 }
 
+fn parse_narrow_u<T>(
+    val: &str,
+    line: usize,
+    field: &str,
+    type_name: &str,
+) -> Result<T, BandplanError>
+where
+    T: TryFrom<u64>,
+{
+    let n = parse_u64(val, line, field)?;
+    T::try_from(n).map_err(|_| BandplanError::InvalidValue {
+        line,
+        field: field.to_string(),
+        message: format!("value {n} overflows `{type_name}`"),
+    })
+}
+
 fn parse_i64(val: &str, line: usize, field: &str) -> Result<i64, BandplanError> {
-    let cleaned: String = val.trim().chars().filter(|&c| c != '_').collect();
+    let raw = val.trim();
+    if has_invalid_underscores(raw) {
+        return Err(BandplanError::InvalidValue {
+            line,
+            field: field.to_string(),
+            message: format!("invalid underscore placement in `{raw}`"),
+        });
+    }
+    let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
     cleaned
         .parse::<i64>()
         .map_err(|_| BandplanError::InvalidValue {
             line,
             field: field.to_string(),
-            message: format!("expected signed integer, got `{}`", val.trim()),
+            message: format!("expected signed integer, got `{raw}`"),
         })
 }
 
@@ -1020,7 +1073,12 @@ fn parse_segments_array(
                 "mode" => mode = Some(parse_string(val, line, "segments.mode")?),
                 "label" => label = Some(parse_string(val, line, "segments.label")?),
                 "max_bw_hz" => {
-                    max_bw_hz = Some(parse_u64(val, line, "segments.max_bw_hz")? as u32);
+                    max_bw_hz = Some(parse_narrow_u::<u32>(
+                        val,
+                        line,
+                        "segments.max_bw_hz",
+                        "u32",
+                    )?);
                 }
                 _ => {}
             }
@@ -1221,6 +1279,213 @@ sources = [ "a", "b"
         assert!(matches!(
             Bandplan::parse_toml(unclosed_array),
             Err(BandplanError::Syntax { .. })
+        ));
+    }
+
+    #[test]
+    fn boundary_frequencies_tolerances_and_label_fallbacks() {
+        let doc = r#"
+[meta]
+id = "edge-test"
+name = "Edge Test #1"
+region = 1
+sources = ["https://example.test/#anchor"]
+
+[[bands]]
+name = "2m"
+service = "amateur"
+start_hz = 144_000_000
+end_hz = 146_000_000
+segments = [
+  { start_hz = 144_000_000, end_hz = 144_150_000, mode = "CW", max_bw_hz = 500 },
+  { start_hz = 144_800_000, end_hz = 144_800_000, mode = "PKT", label = "APRS" },
+]
+
+[[utility]]
+name = "Weather"
+start_hz = 137_100_000
+end_hz = 137_900_000
+mode = "APT"
+
+[[repeaters]]
+callsign = "EA2B"
+rx_hz = 145_710_000
+tx_hz = 145_110_000
+offset_hz = -600_000
+mode = "FM"
+
+[[repeaters]]
+callsign = "EA1A"
+rx_hz = 145_690_000
+tx_hz = 145_090_000
+offset_hz = -600_000
+mode = "FM"
+"#;
+        let plan = Bandplan::parse_toml(doc).expect("parse edge plan");
+        assert_eq!(plan.meta.name, "Edge Test #1");
+        assert_eq!(plan.meta.sources, vec!["https://example.test/#anchor"]);
+
+        // Exact band edges and ±1 Hz outside.
+        assert!(plan.lookup(144_000_000).band.is_some());
+        assert!(plan.lookup(146_000_000).band.is_some());
+        assert!(plan.lookup(143_999_999).band.is_none());
+        assert!(plan.lookup(146_000_001).band.is_none());
+
+        // Extreme u64 boundaries must never overflow.
+        assert!(plan.lookup(0).is_empty());
+        assert!(plan.lookup(u64::MAX).is_empty());
+        assert_eq!(plan.bands_in_range(0, u64::MAX).len(), 1);
+        assert_eq!(plan.bands_in_range(144_000_000, 144_000_000).len(), 1);
+        assert_eq!(plan.bands_in_range(146_000_000, 146_000_000).len(), 1);
+        assert_eq!(plan.bands_in_range(146_000_001, 147_000_000).len(), 0);
+        assert_eq!(plan.bands_in_range(146_000_000, 144_000_000).len(), 0);
+
+        // Exact tolerance boundary, zero tolerance, and equidistant callsign tie-break.
+        let eq_matches = plan
+            .lookup_with_tolerance(145_700_000, 10_000)
+            .nearby_repeaters;
+        assert_eq!(eq_matches.len(), 2);
+        assert_eq!(eq_matches[0].repeater.callsign, "EA1A");
+        assert_eq!(eq_matches[0].delta_hz, 10_000);
+        assert_eq!(eq_matches[1].repeater.callsign, "EA2B");
+        assert_eq!(eq_matches[1].delta_hz, -10_000);
+        assert_eq!(
+            plan.lookup_with_tolerance(145_700_000, 9_999)
+                .nearby_repeaters
+                .len(),
+            0
+        );
+        assert_eq!(
+            plan.lookup_with_tolerance(145_690_000, 0)
+                .nearby_repeaters
+                .len(),
+            1
+        );
+
+        // Label fallbacks across repeater (no channel), segment (no label), segment (label),
+        // band without segment, utility only, and out-of-band.
+        assert_eq!(
+            plan.label_for_frequency(145_690_000).as_deref(),
+            Some("RPT EA1A (FM)")
+        );
+        assert_eq!(
+            plan.label_for_frequency(144_050_000).as_deref(),
+            Some("2m — CW")
+        );
+        assert_eq!(
+            plan.label_for_frequency(144_800_000).as_deref(),
+            Some("2m — APRS")
+        );
+        assert_eq!(plan.label_for_frequency(145_500_000).as_deref(), Some("2m"));
+        assert_eq!(
+            plan.label_for_frequency(137_500_000).as_deref(),
+            Some("Weather (APT)")
+        );
+        assert_eq!(plan.label_for_frequency(500_000_000), None);
+    }
+
+    #[test]
+    fn parser_rejects_overflow_inverted_subranges_and_malformed_lines() {
+        // Region 0, 4, and 257 (must NOT truncate 257 -> 1 as u8!).
+        for region_str in ["0", "4", "257"] {
+            let doc = format!("[meta]\nid = \"r\"\nname = \"R\"\nregion = {region_str}\n");
+            let err = Bandplan::parse_toml(&doc);
+            assert!(
+                matches!(
+                    err,
+                    Err(BandplanError::InvalidRegion { .. } | BandplanError::InvalidValue { .. })
+                ),
+                "expected error for region = {region_str}, got {err:?}"
+            );
+        }
+
+        // Narrow integer overflows.
+        let zone_overflow = "[meta]\nid = \"r\"\nname = \"R\"\nregion = 1\ncq_zone = 300\n";
+        assert!(matches!(
+            Bandplan::parse_toml(zone_overflow),
+            Err(BandplanError::InvalidValue { field, .. }) if field == "cq_zone"
+        ));
+        let bw_overflow = r#"
+[meta]
+id = "r"
+name = "R"
+region = 1
+
+[[bands]]
+name = "2m"
+service = "amateur"
+start_hz = 144_000_000
+end_hz = 146_000_000
+segments = [{ start_hz = 144_000_000, end_hz = 144_100_000, mode = "CW", max_bw_hz = 5_000_000_000 }]
+"#;
+        assert!(matches!(
+            Bandplan::parse_toml(bw_overflow),
+            Err(BandplanError::InvalidValue { field, .. }) if field == "segments.max_bw_hz"
+        ));
+
+        // Inverted utility and segment ranges.
+        let inverted_util = r#"
+[meta]
+id = "u"
+name = "U"
+region = 1
+
+[[utility]]
+name = "Bad"
+start_hz = 138_000_000
+end_hz = 137_000_000
+mode = "APT"
+"#;
+        assert!(matches!(
+            Bandplan::parse_toml(inverted_util),
+            Err(BandplanError::InvertedRange { .. })
+        ));
+        let inverted_seg = r#"
+[meta]
+id = "s"
+name = "S"
+region = 1
+
+[[bands]]
+name = "2m"
+service = "amateur"
+start_hz = 144_000_000
+end_hz = 146_000_000
+segments = [{ start_hz = 145_000_000, end_hz = 144_000_000, mode = "FM" }]
+"#;
+        assert!(matches!(
+            Bandplan::parse_toml(inverted_seg),
+            Err(BandplanError::InvertedRange { .. })
+        ));
+
+        // Malformed lines, missing commas / unescaped quotes, bad underscores, unknown sections.
+        let cases = [
+            "id = \"orphan\"\n",
+            "[meta]\nno_equals_sign\n",
+            "[meta]\nbad key = \"v\"\n",
+            "[unknown]\nid = \"x\"\n",
+            "[[unknown]]\nid = \"x\"\n",
+            "[meta]\nid = \"x\"\nname = \"a\" \"b\"\nregion = 1\n",
+            "[meta]\nid = \"x\"\nname = \"a\"\nregion = 1\nsources = [\"a\" \"b\"]\n",
+            "[meta]\nid = \"x\"\nname = \"a\\z\"\nregion = 1\n",
+            "[meta]\nid = \"x\"\nname = \"a\\\"\nregion = 1\n",
+            "[meta]\nid = \"x\"\nname = \"a\"\nregion = 1\ndxcc = 1__0\n",
+            "[meta]\nid = \"x\"\nname = \"a\"\nregion = 1\ndxcc = _10\n",
+            "[meta]\nid = \"x\"\nname = \"a\"\nregion = 1\n\n[[repeaters]]\ncallsign = \"EA1\"\nrx_hz = 145_000_000\ntx_hz = 145_000_000\noffset_hz = -_600\nmode = \"FM\"\n",
+            "[meta]\nid = \"x\"\nname = \"a\"\nregion = 1\n\n[[bands]]\nname = \"2m\"\nservice = \"amateur\"\nstart_hz = 144_000_000\nend_hz = 146_000_000\nsegments = [{ start_hz = 144_000_000, end_hz = 144_100_000, mode = \"CW\" ]\n",
+        ];
+        for (i, doc) in cases.iter().enumerate() {
+            assert!(
+                Bandplan::parse_toml(doc).is_err(),
+                "case {i} should fail to parse:\n{doc}"
+            );
+        }
+
+        // Missing file path returns Io error.
+        let missing = Path::new("/nonexistent-cq-engine-bandplan-path.toml");
+        assert!(matches!(
+            Bandplan::from_file(missing),
+            Err(BandplanError::Io { .. })
         ));
     }
 }

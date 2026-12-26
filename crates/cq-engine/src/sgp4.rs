@@ -7,10 +7,18 @@
 
 use std::f64::consts::{PI, TAU};
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Maximum accepted cached TLE JSON file size (64 KiB) to guard against
+/// corrupted or unexpectedly huge files during cache loads.
+const MAX_TLE_CACHE_BYTES: usize = 64 * 1024;
+static TLE_CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Speed of light in km/s.
 const SPEED_OF_LIGHT_KM_S: f64 = 299_792.458;
@@ -111,6 +119,18 @@ impl Tle {
             parse_f64_field("mean_anomaly", line2.get(43..51).unwrap_or("").trim())?;
         let mean_motion_rev_day =
             parse_f64_field("mean_motion", line2.get(52..63).unwrap_or("").trim())?;
+        if mean_motion_rev_day <= 0.0 {
+            return Err(OrbitError::ParseField {
+                field: "mean_motion",
+                value: mean_motion_rev_day.to_string(),
+            });
+        }
+        if !(0.0..1.0).contains(&eccentricity) {
+            return Err(OrbitError::ParseField {
+                field: "eccentricity",
+                value: eccentricity.to_string(),
+            });
+        }
 
         Ok(Self {
             name,
@@ -338,6 +358,9 @@ pub struct DopplerSchedule {
 impl DopplerSchedule {
     /// Interpolate the target frequency in Hz (sub-Hz precision) at any timestamp `unix_s`.
     pub fn interpolate_freq_hz(&self, unix_s: f64) -> Option<f64> {
+        if !unix_s.is_finite() {
+            return None;
+        }
         let first = self.entries.first()?;
         if unix_s <= first.unix_s {
             return Some(first.freq_hz);
@@ -347,8 +370,8 @@ impl DopplerSchedule {
             return Some(last.freq_hz);
         }
         let idx = self.entries.partition_point(|e| e.unix_s < unix_s);
-        let hi = self.entries[idx];
-        let lo = self.entries[idx - 1];
+        let hi = self.entries.get(idx)?;
+        let lo = idx.checked_sub(1).and_then(|i| self.entries.get(i))?;
         let span = hi.unix_s - lo.unix_s;
         if span <= 1.0e-9 {
             return Some(lo.freq_hz);
@@ -371,8 +394,11 @@ pub fn predict_passes(
     if !start_unix_s.is_finite()
         || !end_unix_s.is_finite()
         || !step_s.is_finite()
+        || !min_elevation_deg.is_finite()
+        || !downlink_freq_hz.is_finite()
         || step_s <= 0.0
         || end_unix_s <= start_unix_s
+        || start_unix_s + step_s <= start_unix_s
     {
         return Err(OrbitError::InvalidWindow);
     }
@@ -446,8 +472,10 @@ pub fn generate_doppler_schedule(
     if !start_unix_s.is_finite()
         || !end_unix_s.is_finite()
         || !step_s.is_finite()
+        || !nominal_freq_hz.is_finite()
         || step_s <= 0.0
         || end_unix_s < start_unix_s
+        || start_unix_s + step_s <= start_unix_s
     {
         return Err(OrbitError::InvalidWindow);
     }
@@ -503,7 +531,7 @@ impl TleDiskCache {
         self.dir.join(format!("norad-{norad_id}.json"))
     }
 
-    /// Persist a TLE to disk along with the fetch timestamp.
+    /// Persist a TLE to disk atomically (same-directory temp file + sync + rename).
     pub fn store(&self, tle: &Tle, fetched_unix_s: u64) -> Result<PathBuf, OrbitError> {
         fs::create_dir_all(&self.dir)
             .map_err(|e| OrbitError::CacheIo(format!("create cache dir: {e}")))?;
@@ -514,20 +542,99 @@ impl TleDiskCache {
         };
         let json = serde_json::to_string_pretty(&entry)
             .map_err(|e| OrbitError::CacheIo(format!("serialize TLE: {e}")))?;
-        fs::write(&path, json).map_err(|e| OrbitError::CacheIo(format!("write TLE cache: {e}")))?;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let seq = TLE_CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = self.dir.join(format!(
+            ".norad-{}.{}.{nanos}.{seq}.tmp",
+            tle.norad_id,
+            std::process::id()
+        ));
+
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|e| OrbitError::CacheIo(format!("create temp TLE cache file: {e}")))?;
+
+        let write_res = (|| -> std::io::Result<()> {
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp_path, &path)?;
+            Ok(())
+        })();
+
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(OrbitError::CacheIo(format!("write TLE cache: {e}")));
+        }
+
         Ok(path)
     }
 
     /// Load a cached TLE by NORAD ID. Returns `(entry, is_stale)`.
+    ///
+    /// Rejects missing entries with [`OrbitError::NotCached`] and corrupted,
+    /// empty, truncated, oversized, non-file, or mismatched entries with
+    /// [`OrbitError::CacheIo`] without panicking.
     pub fn load(&self, norad_id: u32, now_unix_s: u64) -> Result<(CachedTle, bool), OrbitError> {
         let path = self.path_for(norad_id);
-        if !path.exists() {
-            return Err(OrbitError::NotCached(norad_id));
+        let meta = match fs::metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(OrbitError::NotCached(norad_id));
+            }
+            Err(e) => return Err(OrbitError::CacheIo(format!("stat TLE cache: {e}"))),
+        };
+        if !meta.is_file() {
+            return Err(OrbitError::CacheIo(format!(
+                "TLE cache path is not a regular file: {}",
+                path.display()
+            )));
         }
-        let raw = fs::read_to_string(&path)
+        if meta.len() > MAX_TLE_CACHE_BYTES as u64 {
+            return Err(OrbitError::CacheIo(format!(
+                "TLE cache file exceeds maximum size ({} bytes > {MAX_TLE_CACHE_BYTES})",
+                meta.len()
+            )));
+        }
+
+        let file = fs::File::open(&path)
+            .map_err(|e| OrbitError::CacheIo(format!("open TLE cache: {e}")))?;
+        let mut buf = Vec::with_capacity(meta.len() as usize);
+        file.take(MAX_TLE_CACHE_BYTES as u64 + 1)
+            .read_to_end(&mut buf)
             .map_err(|e| OrbitError::CacheIo(format!("read TLE cache: {e}")))?;
-        let entry: CachedTle = serde_json::from_str(&raw)
+        if buf.len() > MAX_TLE_CACHE_BYTES {
+            return Err(OrbitError::CacheIo(format!(
+                "TLE cache file exceeds maximum size ({} bytes > {MAX_TLE_CACHE_BYTES})",
+                buf.len()
+            )));
+        }
+
+        let raw = std::str::from_utf8(&buf)
+            .map_err(|e| OrbitError::CacheIo(format!("invalid UTF-8 in TLE cache: {e}")))?;
+        let entry: CachedTle = serde_json::from_str(raw)
             .map_err(|e| OrbitError::CacheIo(format!("parse TLE cache: {e}")))?;
+        if entry.tle.norad_id != norad_id {
+            return Err(OrbitError::CacheIo(format!(
+                "TLE cache NORAD ID mismatch: expected {norad_id}, got {}",
+                entry.tle.norad_id
+            )));
+        }
+        if !entry.tle.epoch_unix_s.is_finite()
+            || !entry.tle.mean_motion_rev_day.is_finite()
+            || entry.tle.mean_motion_rev_day <= 0.0
+        {
+            return Err(OrbitError::CacheIo(
+                "TLE cache contains invalid orbital parameters".to_string(),
+            ));
+        }
+
         let age = now_unix_s.saturating_sub(entry.fetched_unix_s);
         Ok((entry, age > self.ttl_secs))
     }
@@ -538,6 +645,12 @@ impl TleDiskCache {
 }
 
 fn validate_tle_line(line_num: u8, line: &str) -> Result<(), OrbitError> {
+    if !line.is_ascii() {
+        return Err(OrbitError::ParseField {
+            field: "tle_line",
+            value: format!("line {line_num} contains non-ASCII characters"),
+        });
+    }
     if line.len() < 69 {
         return Err(OrbitError::InvalidLineLength { line: line_num });
     }
@@ -586,10 +699,17 @@ fn parse_u32_field(field: &'static str, s: &str) -> Result<u32, OrbitError> {
 }
 
 fn parse_f64_field(field: &'static str, s: &str) -> Result<f64, OrbitError> {
-    s.parse::<f64>().map_err(|_| OrbitError::ParseField {
+    let val = s.parse::<f64>().map_err(|_| OrbitError::ParseField {
         field,
         value: s.to_string(),
-    })
+    })?;
+    if !val.is_finite() {
+        return Err(OrbitError::ParseField {
+            field,
+            value: s.to_string(),
+        });
+    }
+    Ok(val)
 }
 
 fn parse_tle_exponent(raw: &str) -> Result<f64, OrbitError> {
@@ -751,5 +871,219 @@ ISS (ZARYA)
         assert!(stale_later);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_cache_atomic_write_leaves_no_temp_files_and_overwrites_cleanly() {
+        let tle = sample_tle();
+        let dir = std::env::temp_dir().join(format!(
+            "cq-engine-tle-atomic-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = TleDiskCache::new(&dir, 3600);
+
+        let path = cache.store(&tle, 1_000_000).expect("initial store");
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .expect("read dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["norad-25544.json".to_string()]);
+
+        // Overwrite with newer timestamp and verify no leftover temp files.
+        let mut updated = tle.clone();
+        updated.name = "ISS (UPDATED)".to_string();
+        let path2 = cache.store(&updated, 1_002_000).expect("overwrite store");
+        assert_eq!(path, path2);
+        let entries_after: Vec<_> = fs::read_dir(&dir)
+            .expect("read dir after")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries_after, vec!["norad-25544.json".to_string()]);
+
+        let (loaded, stale) = cache.load(25544, 1_003_000).expect("load overwritten");
+        assert!(!stale);
+        assert_eq!(loaded.fetched_unix_s, 1_002_000);
+        assert_eq!(loaded.tle.name, "ISS (UPDATED)");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_cache_handles_corrupt_empty_truncated_and_invalid_entries() {
+        let tle = sample_tle();
+        let dir = std::env::temp_dir().join(format!(
+            "cq-engine-tle-corrupt-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create dir");
+        let cache = TleDiskCache::new(&dir, 3600);
+        let path = cache.path_for(25544);
+
+        // Empty file.
+        fs::write(&path, "").expect("write empty");
+        assert!(matches!(
+            cache.load(25544, 100),
+            Err(OrbitError::CacheIo(_))
+        ));
+
+        // Truncated JSON.
+        fs::write(&path, "{\"tle\": {\"name\": \"ISS\"").expect("write truncated");
+        assert!(matches!(
+            cache.load(25544, 100),
+            Err(OrbitError::CacheIo(_))
+        ));
+
+        // Invalid UTF-8 bytes.
+        fs::write(&path, [0xff_u8, 0xfe, 0x00, 0x80]).expect("write invalid utf8");
+        assert!(matches!(
+            cache.load(25544, 100),
+            Err(OrbitError::CacheIo(_))
+        ));
+
+        // Oversized file.
+        let huge = vec![b' '; MAX_TLE_CACHE_BYTES + 1];
+        fs::write(&path, huge).expect("write oversized");
+        assert!(matches!(
+            cache.load(25544, 100),
+            Err(OrbitError::CacheIo(_))
+        ));
+
+        // Mismatched NORAD ID.
+        let mut wrong = tle.clone();
+        wrong.norad_id = 43013;
+        let json = serde_json::to_string(&CachedTle {
+            tle: wrong,
+            fetched_unix_s: 100,
+        })
+        .expect("serialize");
+        fs::write(&path, json).expect("write wrong id");
+        assert!(matches!(
+            cache.load(25544, 100),
+            Err(OrbitError::CacheIo(_))
+        ));
+
+        // Zero mean motion inside otherwise valid JSON.
+        let mut bad_orbit = tle;
+        bad_orbit.mean_motion_rev_day = 0.0;
+        let bad_json = serde_json::to_string(&CachedTle {
+            tle: bad_orbit,
+            fetched_unix_s: 100,
+        })
+        .expect("serialize");
+        fs::write(&path, bad_json).expect("write bad orbit");
+        assert!(matches!(
+            cache.load(25544, 100),
+            Err(OrbitError::CacheIo(_))
+        ));
+
+        // Directory standing at cache file path.
+        fs::remove_file(&path).expect("remove file");
+        fs::create_dir(&path).expect("create dir at cache path");
+        assert!(matches!(
+            cache.load(25544, 100),
+            Err(OrbitError::CacheIo(_))
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sgp4_guards_non_ascii_tle_nan_interp_and_sub_ulp_step() {
+        // Non-ASCII UTF-8 line >= 69 bytes must not panic during slice/checksum check.
+        let non_ascii_l1 = format!("1 {}", "é".repeat(40));
+        let non_ascii_l2 = format!("2 {}", "é".repeat(40));
+        assert!(matches!(
+            Tle::parse(&format!("{non_ascii_l1}\n{non_ascii_l2}")),
+            Err(OrbitError::ParseField {
+                field: "tle_line",
+                ..
+            })
+        ));
+
+        // Zero mean motion must be rejected instead of producing NaN orbital state.
+        let mut lines = ISS_TLE.lines();
+        let _name = lines.next().expect("name");
+        let l1 = with_valid_checksum(lines.next().expect("l1"));
+        let l2 = lines.next().expect("l2");
+        let mut zero_mm = l2.as_bytes().to_vec();
+        zero_mm[52..63].copy_from_slice(b" 0.00000000");
+        let zero_mm_str = with_valid_checksum(std::str::from_utf8(&zero_mm).expect("ascii"));
+        assert!(matches!(
+            Tle::parse(&format!("{l1}\n{zero_mm_str}")),
+            Err(OrbitError::ParseField {
+                field: "mean_motion",
+                ..
+            })
+        ));
+
+        // Non-finite interpolation timestamps return None instead of panicking.
+        let tle = sample_tle();
+        let madrid = ObserverLocation {
+            lat_deg: 40.4168,
+            lon_deg: -3.7038,
+            alt_m: 667.0,
+        };
+        let sched = generate_doppler_schedule(
+            &tle,
+            madrid,
+            145_800_000.0,
+            tle.epoch_unix_s,
+            tle.epoch_unix_s + 10.0,
+            1.0,
+        )
+        .expect("schedule");
+        assert_eq!(sched.interpolate_freq_hz(f64::NAN), None);
+        assert_eq!(sched.interpolate_freq_hz(f64::INFINITY), None);
+        assert_eq!(sched.interpolate_freq_hz(f64::NEG_INFINITY), None);
+
+        // Sub-ULP step_s relative to Unix timestamp must return InvalidWindow rather than loop.
+        assert_eq!(
+            predict_passes(
+                &tle,
+                madrid,
+                tle.epoch_unix_s,
+                tle.epoch_unix_s + 60.0,
+                1.0e-12,
+                5.0,
+                145_800_000.0,
+            )
+            .err(),
+            Some(OrbitError::InvalidWindow)
+        );
+        assert_eq!(
+            generate_doppler_schedule(
+                &tle,
+                madrid,
+                145_800_000.0,
+                tle.epoch_unix_s,
+                tle.epoch_unix_s + 60.0,
+                1.0e-12,
+            )
+            .err(),
+            Some(OrbitError::InvalidWindow)
+        );
+        assert_eq!(
+            predict_passes(
+                &tle,
+                madrid,
+                tle.epoch_unix_s,
+                tle.epoch_unix_s + 60.0,
+                1.0,
+                f64::NAN,
+                145_800_000.0,
+            )
+            .err(),
+            Some(OrbitError::InvalidWindow)
+        );
     }
 }
