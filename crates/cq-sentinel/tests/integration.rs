@@ -1152,7 +1152,7 @@ fn cli_spectrum_and_scan_json_include_auto_id_metadata() {
 #[test]
 fn mcp_stdio_identify_and_survey_return_real_auto_id_within_budget() {
     let mut child = Command::new(bin_path())
-        .args(["mcp"])
+        .args(["mcp", "--device", "sim"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1193,6 +1193,11 @@ fn mcp_stdio_identify_and_survey_return_real_auto_id_within_budget() {
     assert_eq!(id_resp["id"], 1);
     assert_eq!(id_resp["result"]["isError"], false);
     assert_eq!(id_resp["result"]["_meta"]["truncated"], false);
+    assert_eq!(id_payload["simulated"], true);
+    assert!(id_payload["warning"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SIMULATED"));
     assert!(id_payload["obw99Hz"].as_f64().is_some_and(f64::is_finite));
     assert!(id_payload["paprDb"].as_f64().is_some_and(f64::is_finite));
     assert!(id_payload["spectralFlatness"]
@@ -1217,6 +1222,11 @@ fn mcp_stdio_identify_and_survey_return_real_auto_id_within_budget() {
     assert_eq!(sv_resp["id"], 2);
     assert_eq!(sv_resp["result"]["isError"], false);
     assert_eq!(sv_resp["result"]["_meta"]["truncated"], false);
+    assert_eq!(sv_payload["simulated"], true);
+    assert!(sv_payload["warning"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SIMULATED"));
     assert_auto_id_json_valid(&sv_payload["autoId"], "stdio rf_survey_band");
 
     let status = child.wait().expect("wait mcp");
