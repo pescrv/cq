@@ -256,6 +256,20 @@ export interface BridgeRpcEvent<T = unknown> {
   data: T;
 }
 
+/** Supported demodulation modes exposed by `VfoControls` and `rigctl`. */
+export type DemodMode = "NFM" | "WFM" | "AM" | "SAM" | "USB" | "LSB" | "CW";
+
+/** Normalized decoder / `SCON` event row rendered in `DecoderPanel`. */
+export interface DecoderEventRow {
+  id: string;
+  timestampMs: number;
+  decoderId: string;
+  freqHz?: number;
+  message: string;
+  snrDb?: number;
+  source: "scon" | "event";
+}
+
 export type ConnectionState =
   | "disconnected"
   | "connecting"
