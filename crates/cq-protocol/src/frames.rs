@@ -119,14 +119,34 @@ pub struct SaudFrame {
 
 impl SaudFrame {
     pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
-        let expected_samples = (self.frames as usize) * (self.channels as usize);
+        let expected_samples = (self.frames as usize)
+            .checked_mul(self.channels as usize)
+            .ok_or(ProtocolError::InvalidField {
+                tag: "SAUD",
+                field: "sample_count",
+            })?;
+        let declared_bytes =
+            expected_samples
+                .checked_mul(2)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SAUD",
+                    field: "sample_count",
+                })?;
         if expected_samples == 0 || self.pcm.len() != expected_samples {
+            let actual_bytes =
+                self.pcm
+                    .len()
+                    .checked_mul(2)
+                    .ok_or(ProtocolError::InvalidField {
+                        tag: "SAUD",
+                        field: "sample_count",
+                    })?;
             return Err(ProtocolError::LengthMismatch {
-                declared: expected_samples * 2,
-                actual: self.pcm.len() * 2,
+                declared: declared_bytes,
+                actual: actual_bytes,
             });
         }
-        let mut out = Vec::with_capacity(SAUD_HEADER_LEN + expected_samples * 2);
+        let mut out = Vec::with_capacity(SAUD_HEADER_LEN + declared_bytes);
         out.extend_from_slice(b"SAUD");
         out.extend_from_slice(&self.sample_rate_hz.to_le_bytes());
         out.extend_from_slice(&self.channels.to_le_bytes());
@@ -648,5 +668,540 @@ mod tests {
                 actual: 3
             })
         );
+    }
+
+    #[test]
+    fn sfft_non_finite_floats_round_trip_bits() {
+        let frame = SfftFrame {
+            center_freq_hz: f64::NAN,
+            sample_rate_hz: f64::INFINITY,
+            min_db: f32::NEG_INFINITY,
+            max_db: -0.0_f32,
+            bins: vec![
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                -0.0_f32,
+                0.0_f32,
+            ],
+        };
+        let bytes = frame.encode().expect("encode non-finite sfft");
+        let decoded = SfftFrame::decode(&bytes).expect("decode non-finite sfft");
+        assert!(decoded.center_freq_hz.is_nan());
+        assert_eq!(decoded.sample_rate_hz.to_bits(), f64::INFINITY.to_bits());
+        assert_eq!(decoded.min_db.to_bits(), f32::NEG_INFINITY.to_bits());
+        assert_eq!(decoded.max_db.to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(decoded.bins.len(), frame.bins.len());
+        for (got, expected) in decoded.bins.iter().zip(&frame.bins) {
+            assert_eq!(got.to_bits(), expected.to_bits());
+        }
+    }
+
+    #[test]
+    fn sfft_boundary_and_overflow_cases() {
+        let empty = SfftFrame {
+            center_freq_hz: 100.0,
+            sample_rate_hz: 200.0,
+            min_db: -100.0,
+            max_db: 0.0,
+            bins: Vec::new(),
+        };
+        assert_eq!(empty.encode(), Err(ProtocolError::EmptyPayload("SFFT")));
+
+        for len in 0..SFFT_HEADER_LEN {
+            assert_eq!(
+                SfftFrame::decode(&vec![0u8; len]),
+                Err(ProtocolError::TooShort {
+                    expected: SFFT_HEADER_LEN,
+                    actual: len,
+                })
+            );
+        }
+
+        let mut wrong_magic = vec![0u8; SFFT_HEADER_LEN];
+        wrong_magic[0..4].copy_from_slice(b"SAUD");
+        assert_eq!(
+            SfftFrame::decode(&wrong_magic),
+            Err(ProtocolError::UnknownTag(*b"SAUD"))
+        );
+
+        let mut zero_bins = vec![0u8; SFFT_HEADER_LEN];
+        zero_bins[0..4].copy_from_slice(b"SFFT");
+        assert_eq!(
+            SfftFrame::decode(&zero_bins),
+            Err(ProtocolError::EmptyPayload("SFFT"))
+        );
+
+        // Max u32 bin_count must fail cleanly without allocating or panicking.
+        let mut max_bins = vec![0u8; SFFT_HEADER_LEN];
+        max_bins[0..4].copy_from_slice(b"SFFT");
+        max_bins[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            SfftFrame::decode(&max_bins),
+            Err(ProtocolError::LengthMismatch { actual: 0, .. }
+                | ProtocolError::InvalidField {
+                    tag: "SFFT",
+                    field: "bin_count",
+                })
+        ));
+
+        // Trailing bytes are tolerated by SFFT decode (reads declared bin_count).
+        let mut one_bin_extra = SfftFrame {
+            center_freq_hz: 1.0,
+            sample_rate_hz: 2.0,
+            min_db: -10.0,
+            max_db: 10.0,
+            bins: vec![-5.0],
+        }
+        .encode()
+        .expect("encode sfft");
+        one_bin_extra.push(0xAA);
+        let decoded = SfftFrame::decode(&one_bin_extra).expect("trailing byte tolerated");
+        assert_eq!(decoded.bins, vec![-5.0]);
+
+        // Truncated by 1 byte fails.
+        let short_by_one = &one_bin_extra[..SFFT_HEADER_LEN + 3];
+        assert_eq!(
+            SfftFrame::decode(short_by_one),
+            Err(ProtocolError::LengthMismatch {
+                declared: 4,
+                actual: 3,
+            })
+        );
+    }
+
+    #[test]
+    fn saud_boundary_and_overflow_cases() {
+        let extremes = SaudFrame {
+            sample_rate_hz: u32::MAX,
+            channels: 2,
+            frames: 2,
+            seq: u32::MAX,
+            pcm: vec![i16::MIN, 0, i16::MAX, -1],
+        };
+        let wire = extremes.encode().expect("encode saud extremes");
+        assert_eq!(SaudFrame::decode(&wire).expect("decode saud"), extremes);
+
+        let zero_frames = SaudFrame {
+            sample_rate_hz: 48_000,
+            channels: 2,
+            frames: 0,
+            seq: 0,
+            pcm: Vec::new(),
+        };
+        assert_eq!(
+            zero_frames.encode(),
+            Err(ProtocolError::LengthMismatch {
+                declared: 0,
+                actual: 0,
+            })
+        );
+
+        let mismatched = SaudFrame {
+            sample_rate_hz: 48_000,
+            channels: 2,
+            frames: 2,
+            seq: 0,
+            pcm: vec![1, 2, 3],
+        };
+        assert_eq!(
+            mismatched.encode(),
+            Err(ProtocolError::LengthMismatch {
+                declared: 8,
+                actual: 6,
+            })
+        );
+
+        // Max u16 dimensions must not overflow or panic on encode or decode.
+        let huge_encode = SaudFrame {
+            sample_rate_hz: 48_000,
+            channels: u16::MAX,
+            frames: u16::MAX,
+            seq: 0,
+            pcm: Vec::new(),
+        };
+        assert!(matches!(
+            huge_encode.encode(),
+            Err(ProtocolError::LengthMismatch { actual: 0, .. }
+                | ProtocolError::InvalidField {
+                    tag: "SAUD",
+                    field: "sample_count",
+                })
+        ));
+
+        for len in 0..SAUD_HEADER_LEN {
+            assert_eq!(
+                SaudFrame::decode(&vec![0u8; len]),
+                Err(ProtocolError::TooShort {
+                    expected: SAUD_HEADER_LEN,
+                    actual: len,
+                })
+            );
+        }
+
+        let mut wrong_magic = vec![0u8; SAUD_HEADER_LEN];
+        wrong_magic[0..4].copy_from_slice(b"SFFT");
+        assert_eq!(
+            SaudFrame::decode(&wrong_magic),
+            Err(ProtocolError::UnknownTag(*b"SFFT"))
+        );
+
+        let mut zero_ch = vec![0u8; SAUD_HEADER_LEN];
+        zero_ch[0..4].copy_from_slice(b"SAUD");
+        zero_ch[10..12].copy_from_slice(&4u16.to_le_bytes());
+        assert_eq!(
+            SaudFrame::decode(&zero_ch),
+            Err(ProtocolError::EmptyPayload("SAUD"))
+        );
+
+        let mut max_dims = vec![0u8; SAUD_HEADER_LEN];
+        max_dims[0..4].copy_from_slice(b"SAUD");
+        max_dims[8..10].copy_from_slice(&u16::MAX.to_le_bytes());
+        max_dims[10..12].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(matches!(
+            SaudFrame::decode(&max_dims),
+            Err(ProtocolError::LengthMismatch { actual: 0, .. }
+                | ProtocolError::InvalidField {
+                    tag: "SAUD",
+                    field: "sample_count",
+                })
+        ));
+
+        let truncated = &wire[..wire.len() - 1];
+        assert_eq!(
+            SaudFrame::decode(truncated),
+            Err(ProtocolError::LengthMismatch {
+                declared: 8,
+                actual: 7,
+            })
+        );
+    }
+
+    #[test]
+    fn smtr_non_finite_and_boundary_cases() {
+        let frame = SmtrFrame {
+            peak_mag: f32::NAN,
+            rms_dbfs: f32::NEG_INFINITY,
+            clip_ratio: f32::INFINITY,
+            vfo_snr_db: -0.0_f32,
+        };
+        let wire = frame.encode();
+        let decoded = SmtrFrame::decode(&wire).expect("decode non-finite smtr");
+        assert!(decoded.peak_mag.is_nan());
+        assert_eq!(decoded.rms_dbfs.to_bits(), f32::NEG_INFINITY.to_bits());
+        assert_eq!(decoded.clip_ratio.to_bits(), f32::INFINITY.to_bits());
+        assert_eq!(decoded.vfo_snr_db.to_bits(), (-0.0_f32).to_bits());
+
+        for len in 0..SMTR_PACKET_LEN {
+            assert_eq!(
+                SmtrFrame::decode(&vec![0u8; len]),
+                Err(ProtocolError::TooShort {
+                    expected: SMTR_PACKET_LEN,
+                    actual: len,
+                })
+            );
+        }
+
+        let mut wrong_magic = [0u8; SMTR_PACKET_LEN];
+        wrong_magic[0..4].copy_from_slice(b"SCON");
+        assert_eq!(
+            SmtrFrame::decode(&wrong_magic),
+            Err(ProtocolError::UnknownTag(*b"SCON"))
+        );
+
+        let mut extra = wire.to_vec();
+        extra.push(0x42);
+        let decoded_extra = SmtrFrame::decode(&extra).expect("trailing byte tolerated");
+        assert_eq!(decoded_extra.vfo_snr_db.to_bits(), (-0.0_f32).to_bits());
+    }
+
+    #[test]
+    fn scon_non_finite_and_boundary_cases() {
+        let frame = SconFrame {
+            snr_db: f32::NAN,
+            flags: u32::MAX,
+            points: vec![
+                IqPoint {
+                    i: f32::INFINITY,
+                    q: f32::NEG_INFINITY,
+                },
+                IqPoint {
+                    i: f32::NAN,
+                    q: -0.0_f32,
+                },
+            ],
+        };
+        let wire = frame.encode().expect("encode non-finite scon");
+        let decoded = SconFrame::decode(&wire).expect("decode non-finite scon");
+        assert!(decoded.snr_db.is_nan());
+        assert_eq!(decoded.flags, u32::MAX);
+        assert_eq!(decoded.points[0].i.to_bits(), f32::INFINITY.to_bits());
+        assert_eq!(decoded.points[0].q.to_bits(), f32::NEG_INFINITY.to_bits());
+        assert!(decoded.points[1].i.is_nan());
+        assert_eq!(decoded.points[1].q.to_bits(), (-0.0_f32).to_bits());
+
+        let empty = SconFrame {
+            snr_db: 0.0,
+            flags: 0,
+            points: Vec::new(),
+        };
+        assert_eq!(empty.encode(), Err(ProtocolError::EmptyPayload("SCON")));
+
+        for len in 0..SCON_HEADER_LEN {
+            assert_eq!(
+                SconFrame::decode(&vec![0u8; len]),
+                Err(ProtocolError::TooShort {
+                    expected: SCON_HEADER_LEN,
+                    actual: len,
+                })
+            );
+        }
+
+        let mut wrong_magic = vec![0u8; SCON_HEADER_LEN];
+        wrong_magic[0..4].copy_from_slice(b"SIMG");
+        assert_eq!(
+            SconFrame::decode(&wrong_magic),
+            Err(ProtocolError::UnknownTag(*b"SIMG"))
+        );
+
+        let mut zero_count = vec![0u8; SCON_HEADER_LEN];
+        zero_count[0..4].copy_from_slice(b"SCON");
+        assert_eq!(
+            SconFrame::decode(&zero_count),
+            Err(ProtocolError::EmptyPayload("SCON"))
+        );
+
+        let mut max_count = vec![0u8; SCON_HEADER_LEN];
+        max_count[0..4].copy_from_slice(b"SCON");
+        max_count[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            SconFrame::decode(&max_count),
+            Err(ProtocolError::LengthMismatch { actual: 0, .. }
+                | ProtocolError::InvalidField {
+                    tag: "SCON",
+                    field: "count",
+                })
+        ));
+
+        let truncated = &wire[..SCON_HEADER_LEN + 7];
+        assert_eq!(
+            SconFrame::decode(truncated),
+            Err(ProtocolError::LengthMismatch {
+                declared: 16,
+                actual: 7,
+            })
+        );
+    }
+
+    #[test]
+    fn simg_boundary_cases() {
+        let max_meta = SimgFrame {
+            width: 1,
+            row_index: u32::MAX,
+            row_count: 1,
+            channels: 1,
+            flags: u16::MAX,
+            seq: u32::MAX,
+            timestamp_ms: u64::MAX,
+            pixels: vec![0xAB],
+        };
+        let wire = max_meta.encode().expect("encode simg max metadata");
+        assert_eq!(SimgFrame::decode(&wire).expect("decode simg"), max_meta);
+
+        // Zero-length dimensions fail on both encode and decode.
+        for (w, h, ch) in [(0, 4, 3), (4, 0, 3), (4, 4, 0)] {
+            let frame = SimgFrame {
+                width: w,
+                row_index: 0,
+                row_count: h,
+                channels: ch,
+                flags: 0,
+                seq: 0,
+                timestamp_ms: 0,
+                pixels: Vec::new(),
+            };
+            assert_eq!(
+                frame.encode(),
+                Err(ProtocolError::LengthMismatch {
+                    declared: 0,
+                    actual: 0,
+                })
+            );
+
+            let mut buf = vec![0u8; SIMG_HEADER_LEN];
+            buf[0..4].copy_from_slice(b"SIMG");
+            buf[4..8].copy_from_slice(&w.to_le_bytes());
+            buf[12..16].copy_from_slice(&h.to_le_bytes());
+            buf[16..18].copy_from_slice(&ch.to_le_bytes());
+            assert_eq!(
+                SimgFrame::decode(&buf),
+                Err(ProtocolError::EmptyPayload("SIMG"))
+            );
+        }
+
+        for len in 0..SIMG_HEADER_LEN {
+            assert_eq!(
+                SimgFrame::decode(&vec![0u8; len]),
+                Err(ProtocolError::TooShort {
+                    expected: SIMG_HEADER_LEN,
+                    actual: len,
+                })
+            );
+        }
+
+        let mut wrong_magic = vec![0u8; SIMG_HEADER_LEN];
+        wrong_magic[0..4].copy_from_slice(b"SMTR");
+        assert_eq!(
+            SimgFrame::decode(&wrong_magic),
+            Err(ProtocolError::UnknownTag(*b"SMTR"))
+        );
+
+        // Trailing extra byte is rejected for SIMG (strict equality).
+        let mut with_extra = wire;
+        with_extra.push(0xFF);
+        assert_eq!(
+            SimgFrame::decode(&with_extra),
+            Err(ProtocolError::LengthMismatch {
+                declared: 1,
+                actual: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn simg_mul_overflow_cases() {
+        // Integer multiplication overflow in width * row_count * channels.
+        for (w, h, ch) in [
+            (u32::MAX, u32::MAX, 2u16),
+            (u32::MAX, u32::MAX, u16::MAX),
+            (1u32 << 31, 1u32 << 31, 4u16),
+        ] {
+            let frame = SimgFrame {
+                width: w,
+                row_index: 0,
+                row_count: h,
+                channels: ch,
+                flags: 0,
+                seq: 0,
+                timestamp_ms: 0,
+                pixels: Vec::new(),
+            };
+            assert_eq!(
+                frame.encode(),
+                Err(ProtocolError::InvalidField {
+                    tag: "SIMG",
+                    field: "dimensions",
+                })
+            );
+
+            let mut buf = vec![0u8; SIMG_HEADER_LEN];
+            buf[0..4].copy_from_slice(b"SIMG");
+            buf[4..8].copy_from_slice(&w.to_le_bytes());
+            buf[12..16].copy_from_slice(&h.to_le_bytes());
+            buf[16..18].copy_from_slice(&ch.to_le_bytes());
+            assert_eq!(
+                SimgFrame::decode(&buf),
+                Err(ProtocolError::InvalidField {
+                    tag: "SIMG",
+                    field: "dimensions",
+                })
+            );
+        }
+
+        // (u32::MAX, u32::MAX, 0): must not overflow or allocate.
+        let mut zero_ch_max_dims = vec![0u8; SIMG_HEADER_LEN];
+        zero_ch_max_dims[0..4].copy_from_slice(b"SIMG");
+        zero_ch_max_dims[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        zero_ch_max_dims[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            SimgFrame::decode(&zero_ch_max_dims),
+            Err(ProtocolError::EmptyPayload("SIMG")
+                | ProtocolError::InvalidField {
+                    tag: "SIMG",
+                    field: "dimensions",
+                })
+        ));
+
+        // Large non-overflowing dimension fails with LengthMismatch without allocation.
+        let mut large_valid_dims = vec![0u8; SIMG_HEADER_LEN];
+        large_valid_dims[0..4].copy_from_slice(b"SIMG");
+        large_valid_dims[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        large_valid_dims[12..16].copy_from_slice(&1u32.to_le_bytes());
+        large_valid_dims[16..18].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(
+            SimgFrame::decode(&large_valid_dims),
+            Err(ProtocolError::LengthMismatch {
+                declared: u32::MAX as usize,
+                actual: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn wire_frame_encode_round_trips_and_rejects_short_or_bad_tags() {
+        let frames = vec![
+            WireFrame::Fft(SfftFrame {
+                center_freq_hz: 145_500_000.0,
+                sample_rate_hz: 2_048_000.0,
+                min_db: -110.0,
+                max_db: -20.0,
+                bins: vec![-80.0, -70.0],
+            }),
+            WireFrame::Audio(SaudFrame {
+                sample_rate_hz: 48_000,
+                channels: 1,
+                frames: 2,
+                seq: 1,
+                pcm: vec![-100, 100],
+            }),
+            WireFrame::Meter(SmtrFrame {
+                peak_mag: 0.5,
+                rms_dbfs: -20.0,
+                clip_ratio: 0.0,
+                vfo_snr_db: 12.0,
+            }),
+            WireFrame::Constellation(SconFrame {
+                snr_db: 9.5,
+                flags: 0,
+                points: vec![IqPoint { i: 1.0, q: 0.0 }],
+            }),
+            WireFrame::SatelliteImage(SimgFrame {
+                width: 2,
+                row_index: 0,
+                row_count: 1,
+                channels: 1,
+                flags: 0,
+                seq: 2,
+                timestamp_ms: 1234,
+                pixels: vec![10, 20],
+            }),
+        ];
+        for frame in frames {
+            let wire = frame.encode().expect("encode wireframe");
+            assert_eq!(WireFrame::decode(&wire).expect("decode wireframe"), frame);
+        }
+
+        for len in 0..4 {
+            assert_eq!(
+                WireFrame::decode(&vec![0u8; len]),
+                Err(ProtocolError::TooShort {
+                    expected: 4,
+                    actual: len,
+                })
+            );
+        }
+        assert_eq!(
+            WireFrame::decode(b"sfft\x00\x00"),
+            Err(ProtocolError::UnknownTag(*b"sfft"))
+        );
+
+        let empty_fft = WireFrame::Fft(SfftFrame {
+            center_freq_hz: 0.0,
+            sample_rate_hz: 0.0,
+            min_db: 0.0,
+            max_db: 0.0,
+            bins: Vec::new(),
+        });
+        assert_eq!(empty_fft.encode(), Err(ProtocolError::EmptyPayload("SFFT")));
     }
 }

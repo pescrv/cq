@@ -770,4 +770,371 @@ mod tests {
         assert_eq!(req.id, 42);
         assert_eq!(req.call, BridgeRpcCall::EngineGetState);
     }
+
+    fn rpc_core_and_source_cases() -> Vec<(&'static str, BridgeRpcCall)> {
+        vec![
+            ("bridge.ping", BridgeRpcCall::BridgePing),
+            ("engine.getState", BridgeRpcCall::EngineGetState),
+            (
+                "tuner.setFrequency",
+                BridgeRpcCall::TunerSetFrequency(TunerSetFrequencyParams {
+                    freq: 144_800_000.0,
+                    vfo: Some("APRS".to_string()),
+                    mode: Some("center".to_string()),
+                }),
+            ),
+            (
+                "source.select",
+                BridgeRpcCall::SourceSelect(SourceSelectParams {
+                    name: "RTL-SDR".to_string(),
+                }),
+            ),
+            ("source.start", BridgeRpcCall::SourceStart),
+            ("source.stop", BridgeRpcCall::SourceStop),
+            (
+                "source.getSchema",
+                BridgeRpcCall::SourceGetSchema(SourceQueryParams {
+                    source: Some("RTL-SDR".to_string()),
+                }),
+            ),
+            (
+                "source.setParams",
+                BridgeRpcCall::SourceSetParams(SourceSetParams {
+                    source: Some("RTL-SDR".to_string()),
+                    key: Some("gain".to_string()),
+                    value: Some(serde_json::json!(28.0)),
+                    params: Some(serde_json::json!({"agc": false})),
+                }),
+            ),
+            (
+                "source.refreshDevices",
+                BridgeRpcCall::SourceRefreshDevices(SourceQueryParams::default()),
+            ),
+            (
+                "audio.configure",
+                BridgeRpcCall::AudioConfigure(AudioConfigureParams {
+                    enabled: true,
+                    vfo: Some("Radio".to_string()),
+                }),
+            ),
+            (
+                "frontend.configure",
+                BridgeRpcCall::FrontendConfigure(FrontendConfigureParams {
+                    decimation: Some(2),
+                    dc_blocking: Some(true),
+                    invert_iq: Some(false),
+                    fft_size: Some(4096),
+                    fft_window: Some(FftWindow::Nuttall),
+                    fft_rate: Some(20),
+                }),
+            ),
+            (
+                "replay.configure",
+                BridgeRpcCall::ReplayConfigure(ReplayConfigureParams {
+                    enabled: Some(true),
+                    seconds: Some(30),
+                }),
+            ),
+            (
+                "replay.dumpLast",
+                BridgeRpcCall::ReplayDumpLast(ReplayDumpLastParams { seconds: Some(10) }),
+            ),
+            ("sigmf.start", BridgeRpcCall::SigmfStart),
+            ("sigmf.stop", BridgeRpcCall::SigmfStop),
+            (
+                "sigmf.load",
+                BridgeRpcCall::SigmfLoad(SigmfLoadParams {
+                    path: "/tmp/capture.sigmf-meta".to_string(),
+                    auto_start: Some(true),
+                }),
+            ),
+        ]
+    }
+
+    fn rpc_tx_rigctl_and_vfo_cases() -> Vec<(&'static str, BridgeRpcCall)> {
+        vec![
+            ("tx.getStatus", BridgeRpcCall::TxGetStatus),
+            (
+                "tx.configure",
+                BridgeRpcCall::TxConfigure(TxConfigureParams {
+                    backend: Some(TxBackend::Loopback),
+                    mode: Some(TxModMode::SigmfReplay),
+                    freq_hz: Some(433_920_000.0),
+                    tx_gain_db: Some(-10.0),
+                    cw_wpm: Some(18),
+                    tot_sec: Some(60),
+                    replay_path: Some("/tmp/tx.sigmf-meta".to_string()),
+                }),
+            ),
+            (
+                "tx.setArmed",
+                BridgeRpcCall::TxSetArmed(TxSetArmedParams { armed: false }),
+            ),
+            (
+                "tx.setPtt",
+                BridgeRpcCall::TxSetPtt(TxSetPttParams { ptt: true }),
+            ),
+            (
+                "tx.sendCw",
+                BridgeRpcCall::TxSendCw(TxSendCwParams {
+                    text: "CQ DE EA1TEST".to_string(),
+                }),
+            ),
+            ("rigctl.getStatus", BridgeRpcCall::RigctlGetStatus),
+            (
+                "rigctl.setEnabled",
+                BridgeRpcCall::RigctlSetEnabled(RigctlSetEnabledParams {
+                    enabled: true,
+                    host: Some("127.0.0.1".to_string()),
+                    port: Some(4532),
+                    vfo: Some("Radio".to_string()),
+                }),
+            ),
+            (
+                "vfo.create",
+                BridgeRpcCall::VfoCreate(VfoCreateParams {
+                    name: "WX".to_string(),
+                    offset: Some(12_500.0),
+                    mode: Some("NFM".to_string()),
+                    bandwidth: Some(12_500.0),
+                }),
+            ),
+            (
+                "vfo.remove",
+                BridgeRpcCall::VfoRemove(VfoRemoveParams {
+                    name: "WX".to_string(),
+                }),
+            ),
+            (
+                "vfo.select",
+                BridgeRpcCall::VfoSelect(VfoSelectParams {
+                    vfo: Some("WX".to_string()),
+                    name: None,
+                }),
+            ),
+            (
+                "vfo.setOffset",
+                BridgeRpcCall::VfoSetOffset(VfoSetOffsetParams {
+                    vfo: Some("WX".to_string()),
+                    offset: -25_000.0,
+                }),
+            ),
+            (
+                "vfo.setBandwidth",
+                BridgeRpcCall::VfoSetBandwidth(VfoSetBandwidthParams {
+                    vfo: None,
+                    bandwidth: 40_000.0,
+                }),
+            ),
+        ]
+    }
+
+    fn rpc_radio_decoder_and_aprs_cases() -> Vec<(&'static str, BridgeRpcCall)> {
+        vec![
+            (
+                "radio.setMode",
+                BridgeRpcCall::RadioSetMode(RadioSetModeParams {
+                    mode: "WFM".to_string(),
+                    radio_name: Some("Radio".to_string()),
+                }),
+            ),
+            (
+                "radio.setBandwidth",
+                BridgeRpcCall::RadioSetBandwidth(RadioSetBandwidthParams {
+                    bandwidth: 200_000.0,
+                    radio_name: None,
+                }),
+            ),
+            (
+                "radio.setSquelch",
+                BridgeRpcCall::RadioSetSquelch(RadioSetSquelchParams {
+                    enabled: Some(true),
+                    level: Some(-45.5),
+                    radio_name: Some("Radio".to_string()),
+                }),
+            ),
+            (
+                "radio.setDeemphasis",
+                BridgeRpcCall::RadioSetDeemphasis(RadioSetDeemphasisParams {
+                    us: 50,
+                    radio_name: None,
+                }),
+            ),
+            (
+                "radio.setDsp",
+                BridgeRpcCall::RadioSetDsp(RadioSetDspParams {
+                    nb_enabled: Some(true),
+                    fmnr_enabled: Some(false),
+                    high_pass: Some(true),
+                    radio_name: None,
+                }),
+            ),
+            (
+                "recorder.start",
+                BridgeRpcCall::RecorderStart(RecorderControlParams {
+                    instance: Some("rec0".to_string()),
+                    mode: Some("audio".to_string()),
+                }),
+            ),
+            (
+                "recorder.stop",
+                BridgeRpcCall::RecorderStop(RecorderControlParams::default()),
+            ),
+            (
+                "fft.setRange",
+                BridgeRpcCall::FftSetRange(FftSetRangeParams {
+                    min: -120.0,
+                    max: -10.0,
+                }),
+            ),
+            ("decoders.list", BridgeRpcCall::DecodersList),
+            (
+                "decoders.setEnabled",
+                BridgeRpcCall::DecodersSetEnabled(DecoderSetEnabledParams {
+                    instance: "aprs0".to_string(),
+                    enabled: true,
+                }),
+            ),
+            (
+                "decoders.activate",
+                BridgeRpcCall::DecodersActivate(DecoderActivateParams {
+                    module: "aprs".to_string(),
+                    instance: Some("aprs0".to_string()),
+                    enabled: Some(true),
+                }),
+            ),
+            ("aprs.igate.getStatus", BridgeRpcCall::AprsIgateGetStatus),
+            (
+                "aprs.igate.configure",
+                BridgeRpcCall::AprsIgateConfigure(AprsIgateConfigureParams {
+                    enabled: Some(true),
+                    host: Some("rotate.aprs2.net".to_string()),
+                    port: Some(14580),
+                    callsign: Some("EA1TEST-10".to_string()),
+                    passcode: Some(-1),
+                    filter: Some("r/40.4/-3.7/100".to_string()),
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn rpc_all_41_variants_round_trip_with_exact_method_names() {
+        let mut cases = rpc_core_and_source_cases();
+        cases.extend(rpc_tx_rigctl_and_vfo_cases());
+        cases.extend(rpc_radio_decoder_and_aprs_cases());
+
+        assert_eq!(cases.len(), 41);
+        for (idx, (expected_method, call)) in cases.into_iter().enumerate() {
+            let value = serde_json::to_value(&call).expect("serialize call to value");
+            assert_eq!(
+                value.get("method").and_then(Value::as_str),
+                Some(expected_method),
+                "unexpected wire method for case {idx}"
+            );
+            let round_tripped_call: BridgeRpcCall =
+                serde_json::from_value(value).expect("deserialize call from value");
+            assert_eq!(round_tripped_call, call);
+
+            let req = BridgeRpcRequest {
+                id: idx as u64,
+                call,
+            };
+            let json = serde_json::to_string(&req).expect("serialize request");
+            let parsed: BridgeRpcRequest =
+                serde_json::from_str(&json).expect("deserialize request");
+            assert_eq!(parsed, req);
+        }
+    }
+
+    #[test]
+    fn rpc_rejects_unknown_methods_and_malformed_json_cleanly() {
+        let invalid_inputs = [
+            "",
+            "not json",
+            "null",
+            "[]",
+            "42",
+            r#"{"id":1,"method":"unknown.method"}"#,
+            r#"{"id":1,"method":""}"#,
+            r#"{"id":1}"#,
+            r#"{"method":"bridge.ping"}"#,
+            r#"{"id":"one","method":"bridge.ping"}"#,
+            r#"{"id":1,"method":"tuner.setFrequency"}"#,
+            r#"{"id":1,"method":"tuner.setFrequency","params":{}}"#,
+            r#"{"id":1,"method":"tuner.setFrequency","params":{"freq":"145M"}}"#,
+            r#"{"id":1,"method":"tuner.setFrequency","params":{"freq":NaN}}"#,
+            r#"{"id":1,"method":"tx.setArmed","params":{"armed":"true"}}"#,
+            r#"{"id":1,"method":"tx.configure","params":{"backend":"sdrplay"}}"#,
+            r#"{"id":1,"method":"tx.configure","params":{"mode":"am"}}"#,
+            r#"{"id":1,"method":"frontend.configure","params":{"fftWindow":"hann"}}"#,
+            r#"{"id":1,"method":"bridge.ping","params":{"unexpected":true}}"#,
+            r#"{"id":1,"method":"engine.getState""#,
+        ];
+
+        for raw in invalid_inputs {
+            assert!(
+                serde_json::from_str::<BridgeRpcRequest>(raw).is_err(),
+                "expected error for malformed RPC input: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn rpc_response_and_event_serde_round_trip() {
+        let ok = BridgeRpcResponse::success(Some(9), serde_json::json!({"ok": true})).unwrap();
+        let ok_json = serde_json::to_string(&ok).expect("serialize ok response");
+        assert!(!ok_json.contains("\"error\""));
+        assert_eq!(
+            serde_json::from_str::<BridgeRpcResponse>(&ok_json).expect("parse ok"),
+            ok
+        );
+
+        let err = BridgeRpcResponse::failure(None, "bad request");
+        let err_json = serde_json::to_string(&err).expect("serialize err response");
+        assert!(!err_json.contains("\"result\""));
+        assert_eq!(
+            serde_json::from_str::<BridgeRpcResponse>(&err_json).expect("parse err"),
+            err
+        );
+
+        let ev = BridgeRpcEvent {
+            event: "decoder.frame".to_string(),
+            data: serde_json::json!({"decoder": "aprs", "payload": {"from": "EA1TEST"}}),
+        };
+        let ev_json = serde_json::to_string(&ev).expect("serialize event");
+        assert_eq!(
+            serde_json::from_str::<BridgeRpcEvent>(&ev_json).expect("parse event"),
+            ev
+        );
+    }
+
+    #[test]
+    fn rpc_invert_iq_and_enum_wire_casing() {
+        let fe = FrontendConfigureParams {
+            invert_iq: Some(true),
+            fft_window: Some(FftWindow::Blackman),
+            ..FrontendConfigureParams::default()
+        };
+        let fe_json = serde_json::to_string(&fe).expect("serialize frontend");
+        assert!(fe_json.contains("\"invertIQ\":true"));
+        assert!(fe_json.contains("\"fftWindow\":\"blackman\""));
+        assert_eq!(
+            serde_json::from_str::<FrontendConfigureParams>(&fe_json).expect("parse frontend"),
+            fe
+        );
+
+        let tx_cfg = TxConfigureParams {
+            backend: Some(TxBackend::Hackrf),
+            mode: Some(TxModMode::SigmfReplay),
+            ..TxConfigureParams::default()
+        };
+        let tx_json = serde_json::to_string(&tx_cfg).expect("serialize tx");
+        assert!(tx_json.contains("\"backend\":\"hackrf\""));
+        assert!(tx_json.contains("\"mode\":\"SIGMF_REPLAY\""));
+        assert_eq!(
+            serde_json::from_str::<TxConfigureParams>(&tx_json).expect("parse tx"),
+            tx_cfg
+        );
+    }
 }
