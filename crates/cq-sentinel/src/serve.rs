@@ -1703,13 +1703,9 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
     }
 
     if cfg.json_ready {
-        println!(
-            "{}",
-            serde_json::to_string(&session_info).unwrap_or_default()
-        );
-        let _ = std::io::stdout().flush();
+        let _ = crate::stdout_writeln(&serde_json::to_string(&session_info).unwrap_or_default());
     } else {
-        println!(
+        let _ = crate::stdout_writeln(&format!(
             "cq-sentinel serve: ws={} rigctl={} thin_stream={} session={}",
             session_info.ws_url,
             bound_rigctl_port.map_or_else(
@@ -1718,7 +1714,7 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
             ),
             cfg.thin_stream,
             session_path.display()
-        );
+        ));
     }
 
     let rigctl_handle = rigctl_listener.map(|rig_listener| {

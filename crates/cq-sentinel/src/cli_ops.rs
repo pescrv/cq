@@ -15,13 +15,14 @@ use cq_engine::{
     InstantReplayBuffer, InstantReplayConfig, JsonlEventLog, MemoryEventLog, MultiVfoChannelizer,
     ObserverLocation, Tle, VfoChannelConfig, VfoDemodKind, WatchConfig, WatchMachine, WavWriter,
 };
-use cq_hw::{SdrBackend, SigMfDataType, SigMfSink, SimDevice, TxSafetyInterlock};
+use cq_hw::{SdrBackend, SigMfDataType, SigMfSink, TxSafetyInterlock};
 use cq_protocol::{ItuRegion, LeasePriority};
 use serde_json::{json, Map, Value};
 
 use crate::input::{
     open_decode_input, open_device, resolve_device_uri, DecodedInput, MAX_IN_MEMORY_SAMPLES,
 };
+use crate::{stdout_exit_code, stdout_writeln, StdoutStatus};
 
 const DECODE_STREAM_CHUNK_SAMPLES: usize = 65_536;
 
@@ -327,17 +328,20 @@ pub fn cmd_spectrum(
         obj.insert("peaks".to_string(), json!(peaks_annotated));
         obj.insert("autoId".to_string(), auto_id);
         let payload = Value::Object(obj);
-        println!("{payload}");
+        stdout_exit_code(stdout_writeln(&payload.to_string()))
     } else {
         let top = report.top_candidate();
-        println!(
+        match stdout_writeln(&format!(
             "spectrum: device={} center={} Hz sr={} Hz floor={noise_floor:.1} dBFS peaks={}",
             source.info().id,
             freq_hz,
             sample_rate_hz,
             peaks.len()
-        );
-        println!(
+        )) {
+            StdoutStatus::Ok => {}
+            other => return stdout_exit_code(other),
+        }
+        match stdout_writeln(&format!(
             "  auto-id: {} ({:.0}%) obw99={:.0} Hz papr={:.1} dB flatness={:.2} carrier={}",
             top.mode.as_str(),
             top.confidence * 100.0,
@@ -345,17 +349,23 @@ pub fn cmd_spectrum(
             report.features.papr_db,
             report.features.spectral_flatness,
             report.features.carrier_present,
-        );
+        )) {
+            StdoutStatus::Ok => {}
+            other => return stdout_exit_code(other),
+        }
         for p in &peaks {
-            println!(
+            match stdout_writeln(&format!(
                 "  {:.0} Hz  power={:.1} dBFS  snr={:.1} dB",
                 p["freqHz"].as_f64().unwrap_or(0.0),
                 p["powerDbfs"].as_f64().unwrap_or(0.0),
                 p["snrDb"].as_f64().unwrap_or(0.0),
-            );
+            )) {
+                StdoutStatus::Ok => {}
+                other => return stdout_exit_code(other),
+            }
         }
+        ExitCode::SUCCESS
     }
-    ExitCode::SUCCESS
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -462,9 +472,8 @@ pub fn cmd_tune(
     }
 
     if json_out {
-        println!(
-            "{}",
-            json!({
+        stdout_exit_code(stdout_writeln(
+            &json!({
                 "command": "tune",
                 "device": dev_id,
                 "freqHz": freq_hz,
@@ -476,14 +485,14 @@ pub fn cmd_tune(
                 "ctcssHz": last_ctcss,
                 "outputPath": output,
             })
-        );
+            .to_string(),
+        ))
     } else {
-        println!(
+        stdout_exit_code(stdout_writeln(&format!(
             "tune: device={dev_id} freq={freq_hz} Hz mode={mode} power={last_power:.1} dBFS frames={audio_frames}{}",
             output.map_or(String::new(), |p| format!(" saved={p}"))
-        );
+        )))
     }
-    ExitCode::SUCCESS
 }
 
 pub fn cmd_scan(
@@ -556,15 +565,19 @@ pub fn cmd_scan(
             }
             hit_obj.insert("autoId".to_string(), auto_id_to_json(&report));
             let hit = Value::Object(hit_obj);
-            if json_out {
-                println!("{hit}");
+            let status = if json_out {
+                stdout_writeln(&hit.to_string())
             } else {
-                println!(
+                stdout_writeln(&format!(
                     "  hit {:.0} Hz  power={peak_db:.1} dBFS  snr={:.1} dB  mode={}",
                     peak_freq,
                     peak_db - floor,
                     report.top_mode().as_str(),
-                );
+                ))
+            };
+            match status {
+                StdoutStatus::Ok => {}
+                other => return stdout_exit_code(other),
             }
             hits.push(hit);
         }
@@ -573,10 +586,10 @@ pub fn cmd_scan(
     }
 
     if !json_out {
-        println!(
+        return stdout_exit_code(stdout_writeln(&format!(
             "scan: scanned {hops} hop(s) across {start_hz}..={end_hz} Hz, hits={}",
             hits.len()
-        );
+        )));
     }
     ExitCode::SUCCESS
 }
@@ -826,7 +839,7 @@ fn run_decode_on_device(
     Ok((events, sample_rate, target_freq, complex_count, dev_id))
 }
 
-fn print_decoder_list(reg: &DecoderRegistry, json_out: bool) {
+fn print_decoder_list(reg: &DecoderRegistry, json_out: bool) -> StdoutStatus {
     if json_out {
         let items: Vec<Value> = reg
             .all()
@@ -843,22 +856,25 @@ fn print_decoder_list(reg: &DecoderRegistry, json_out: bool) {
                 })
             })
             .collect();
-        println!("{}", json!({ "decoders": items }));
+        stdout_writeln(&json!({ "decoders": items }).to_string())
     } else {
         for s in reg.all() {
-            println!(
+            match stdout_writeln(&format!(
                 "  {:<12} {:<12?} {} Hz  {}",
                 s.id, s.status, s.default_freq_r1_hz, s.display_name
-            );
+            )) {
+                StdoutStatus::Ok => {}
+                other => return other,
+            }
         }
+        StdoutStatus::Ok
     }
 }
 
 pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
     let reg = DecoderRegistry;
     if args.list {
-        print_decoder_list(&reg, args.json_out);
-        return ExitCode::SUCCESS;
+        return stdout_exit_code(print_decoder_list(&reg, args.json_out));
     }
 
     let Some(spec) = reg.get(args.decoder) else {
@@ -875,9 +891,8 @@ pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
             spec.id, spec.display_name
         );
         if args.json_out {
-            println!(
-                "{}",
-                json!({
+            return stdout_exit_code(stdout_writeln(
+                &json!({
                     "command": "decode",
                     "protocol": spec.id,
                     "decoder": spec.id,
@@ -886,10 +901,10 @@ pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
                     "events": [],
                     "message": msg,
                 })
-            );
-        } else {
-            eprintln!("decode: {msg}");
+                .to_string(),
+            ));
         }
+        eprintln!("decode: {msg}");
         return ExitCode::SUCCESS;
     }
 
@@ -925,23 +940,24 @@ pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
             device_id.as_deref(),
             &events,
         );
-        println!("{payload}");
+        stdout_exit_code(stdout_writeln(&payload.to_string()))
     } else {
-        println!(
+        stdout_exit_code(stdout_writeln(&format!(
             "decode: decoder={} freq={target_freq} Hz sr={sample_rate} Hz samples={samples_processed} events={}",
             spec.id,
             events.len()
-        );
+        )))
     }
-    ExitCode::SUCCESS
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_record(
     freq_hz: u64,
     sample_rate_hz: u32,
     duration_s: f64,
     output: &str,
     replay_secs: Option<u32>,
+    device: Option<&str>,
     sigmf: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
@@ -955,7 +971,7 @@ pub fn cmd_record(
             json_out,
         );
     }
-    let mut source = match open_source(None, sigmf, freq_hz, sample_rate_hz) {
+    let mut source = match open_source(device, sigmf, freq_hz, sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("record", &err, json_out),
     };
@@ -983,15 +999,16 @@ pub fn cmd_record(
             Ok(s) => s,
             Err(err) => return emit_err("record", &err.to_string(), json_out),
         };
-        if json_out {
-            println!("{}", serde_json::to_string(&summary).unwrap_or_default());
+        return if json_out {
+            stdout_exit_code(stdout_writeln(
+                &serde_json::to_string(&summary).unwrap_or_default(),
+            ))
         } else {
-            println!(
+            stdout_exit_code(stdout_writeln(&format!(
                 "record (replay): meta={} data={} samples={}",
                 summary.meta_path, summary.data_path, summary.samples_written
-            );
-        }
-        return ExitCode::SUCCESS;
+            )))
+        };
     }
 
     let mut sink = match SigMfSink::create(output, SigMfDataType::Ci16Le, sample_rate_hz, freq_hz) {
@@ -1023,10 +1040,10 @@ pub fn cmd_record(
     }
 
     if json_out {
-        println!(
-            "{}",
-            json!({
+        stdout_exit_code(stdout_writeln(
+            &json!({
                 "command": "record",
+                "device": source.info().id,
                 "metaPath": paths.meta.display().to_string(),
                 "dataPath": paths.data.display().to_string(),
                 "samplesWritten": written,
@@ -1035,15 +1052,16 @@ pub fn cmd_record(
                 "rmsDbfs": (last_rms * 100.0).round() / 100.0,
                 "peakDbfs": (last_peak * 100.0).round() / 100.0,
             })
-        );
+            .to_string(),
+        ))
     } else {
-        println!(
-            "record: meta={} data={} samples={written}",
+        stdout_exit_code(stdout_writeln(&format!(
+            "record: device={} meta={} data={} samples={written}",
+            source.info().id,
             paths.meta.display(),
             paths.data.display()
-        );
+        )))
     }
-    ExitCode::SUCCESS
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1123,9 +1141,8 @@ pub fn cmd_sat(
     });
 
     if json_out {
-        println!(
-            "{}",
-            json!({
+        stdout_exit_code(stdout_writeln(
+            &json!({
                 "command": "sat",
                 "satellite": tle.name,
                 "noradId": tle.norad_id,
@@ -1134,39 +1151,52 @@ pub fn cmd_sat(
                 "passes": passes,
                 "dopplerSamplePoints": sample_doppler.map_or(0, |d| d.entries.len()),
             })
-        );
+            .to_string(),
+        ))
     } else {
-        println!(
+        match stdout_writeln(&format!(
             "sat: {} (NORAD {}) — {} pass(es) above {min_el_deg:.1}°",
             tle.name,
             tle.norad_id,
             passes.len()
-        );
+        )) {
+            StdoutStatus::Ok => {}
+            other => return stdout_exit_code(other),
+        }
         for p in &passes {
-            println!(
+            match stdout_writeln(&format!(
                 "  AOS={:.0} TCA={:.0} LOS={:.0} max_el={:.1}° freq={:.0} Hz",
                 p.aos_unix_s, p.tca_unix_s, p.los_unix_s, p.max_elevation_deg, p.downlink_freq_hz
-            );
+            )) {
+                StdoutStatus::Ok => {}
+                other => return stdout_exit_code(other),
+            }
         }
+        ExitCode::SUCCESS
     }
-    ExitCode::SUCCESS
 }
 
 pub fn cmd_watch(
     freq_hz: u64,
     sample_rate_hz: u32,
     ticks: u32,
+    device: Option<&str>,
     log_path: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
     if sample_rate_hz == 0 {
         return emit_err("watch", "--sample-rate must be greater than 0", json_out);
     }
-    let sim = SimDevice::new(freq_hz, sample_rate_hz);
+    let source = match open_source(device, None, freq_hz, sample_rate_hz) {
+        Ok(s) => s,
+        Err(err) => return emit_err("watch", &err, json_out),
+    };
+    let dev_info = source.info().clone();
+    let dev_id = dev_info.id.clone();
     let mut arb = DeviceArbiter::new();
-    arb.register_device(sim.info().clone());
+    arb.register_device(dev_info);
 
-    let mut cfg = WatchConfig::new(sim.info().id.clone(), ItuRegion::ItuR1Es, freq_hz);
+    let mut cfg = WatchConfig::new(dev_id.clone(), ItuRegion::ItuR1Es, freq_hz);
     cfg.idle_sample_rate_hz = sample_rate_hz;
 
     let mut machine = match WatchMachine::new(cfg) {
@@ -1188,10 +1218,14 @@ pub fn cmd_watch(
         Ok(e) => e,
         Err(err) => return emit_err("watch", &err.to_string(), json_out),
     };
-    if json_out {
-        println!("{}", serde_json::to_string(&start_ev).unwrap_or_default());
+    let start_status = if json_out {
+        stdout_writeln(&serde_json::to_string(&start_ev).unwrap_or_default())
     } else {
-        println!("watch: started on {} @ {freq_hz} Hz", sim.info().id);
+        stdout_writeln(&format!("watch: started on {dev_id} @ {freq_hz} Hz"))
+    };
+    match start_status {
+        StdoutStatus::Ok => {}
+        other => return stdout_exit_code(other),
     }
 
     let total_ticks = ticks.max(1);
@@ -1199,10 +1233,14 @@ pub fn cmd_watch(
         match machine.tick(&mut arb, now + f64::from(i)) {
             Ok(events) => {
                 for ev in events {
-                    if json_out {
-                        println!("{}", serde_json::to_string(&ev).unwrap_or_default());
+                    let ev_status = if json_out {
+                        stdout_writeln(&serde_json::to_string(&ev).unwrap_or_default())
                     } else {
-                        println!("watch: event {:?}", ev.event);
+                        stdout_writeln(&format!("watch: event {:?}", ev.event))
+                    };
+                    match ev_status {
+                        StdoutStatus::Ok => {}
+                        other => return stdout_exit_code(other),
                     }
                 }
             }
@@ -1211,18 +1249,21 @@ pub fn cmd_watch(
     }
 
     if let Ok(stop_ev) = machine.stop(&mut arb, now + f64::from(total_ticks) + 1.0) {
-        if json_out {
-            println!("{}", serde_json::to_string(&stop_ev).unwrap_or_default());
+        let stop_status = if json_out {
+            stdout_writeln(&serde_json::to_string(&stop_ev).unwrap_or_default())
         } else {
-            println!("watch: stopped cleanly after {total_ticks} tick(s)");
-        }
+            stdout_writeln(&format!(
+                "watch: stopped cleanly after {total_ticks} tick(s)"
+            ))
+        };
+        return stdout_exit_code(stop_status);
     }
     ExitCode::SUCCESS
 }
 
 fn emit_err(command: &str, message: &str, json_out: bool) -> ExitCode {
     if json_out {
-        println!("{}", json!({ "error": message, "command": command }));
+        let _ = stdout_writeln(&json!({ "error": message, "command": command }).to_string());
     } else {
         eprintln!("cq-sentinel {command}: {message}");
     }
@@ -1281,7 +1322,7 @@ mod tests {
             ExitCode::FAILURE
         );
         assert_eq!(
-            cmd_record(145_775_000, 0, 0.1, "out", None, None, true),
+            cmd_record(145_775_000, 0, 0.1, "out", None, None, None, true),
             ExitCode::FAILURE
         );
         assert_eq!(
@@ -1292,11 +1333,15 @@ mod tests {
                 "out",
                 None,
                 None,
+                None,
                 true
             ),
             ExitCode::FAILURE
         );
-        assert_eq!(cmd_watch(145_775_000, 0, 1, None, true), ExitCode::FAILURE);
+        assert_eq!(
+            cmd_watch(145_775_000, 0, 1, None, None, true),
+            ExitCode::FAILURE
+        );
         assert_eq!(
             cmd_sat(None, 91.0, 0.0, 0.0, 1.0, 10.0, 137_100_000.0, true),
             ExitCode::FAILURE
