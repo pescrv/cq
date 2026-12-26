@@ -49,6 +49,9 @@ pub fn find_single_bit_fix_112(syndrome: u32) -> Option<usize> {
 
 /// Number of longitude zones `NL(lat)` for Compact Position Reporting (CPR).
 pub fn cpr_nl(lat_deg: f64) -> i32 {
+    if !lat_deg.is_finite() {
+        return 1;
+    }
     let alat = lat_deg.abs();
     if alat >= 87.0 {
         return 1;
@@ -71,6 +74,9 @@ pub fn cpr_nl(lat_deg: f64) -> i32 {
 
 /// Mathematical positive modulo helper for CPR.
 pub fn cpr_mod(a: f64, b: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() || b == 0.0 {
+        return 0.0;
+    }
     let res = a % b;
     if res < 0.0 {
         res + b
@@ -156,7 +162,8 @@ impl CprPair {
         if !self.has_even || !self.has_odd {
             return None;
         }
-        if (self.even_ts - self.odd_ts).abs() > 10.0 {
+        let dt = (self.even_ts - self.odd_ts).abs();
+        if !dt.is_finite() || dt > 10.0 {
             return None;
         }
         let scale = 131_072.0_f64;
@@ -272,8 +279,11 @@ impl AdsbDecoder {
             let i0 = self.resample_phase as usize;
             let frac = (self.resample_phase - i0 as f64) as f32;
             let m0 = iq[i0 * 2].hypot(iq[i0 * 2 + 1]);
+            let m0 = if m0.is_finite() { m0 } else { 0.0 };
             let m1 = iq[(i0 + 1) * 2].hypot(iq[(i0 + 1) * 2 + 1]);
-            self.mag_buf.push(m0 + frac * (m1 - m0));
+            let m1 = if m1.is_finite() { m1 } else { 0.0 };
+            let mag = m0 + frac * (m1 - m0);
+            self.mag_buf.push(if mag.is_finite() { mag } else { 0.0 });
             self.resample_phase += step;
         }
         self.resample_phase -= count as f64;

@@ -387,4 +387,127 @@ mod tests {
         assert!(reg.create_streaming("vor").is_some());
         assert!(reg.create_utc_windowed("vor").is_none());
     }
+
+    #[test]
+    fn wave1_non_finite_and_zero_boundary_safety() {
+        let reg = DecoderRegistry;
+        let poison = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            f32::MAX,
+            f32::MIN,
+            1.0,
+            -1.0,
+        ];
+        let one = [0.5f32];
+        let empty: [f32; 0] = [];
+
+        for id in ["adsb", "ais", "aprs", "acars", "cw", "pocsag", "noaa-apt"] {
+            let mut dec = reg.create_streaming(id).expect("wave 1 streaming decoder");
+            for sr in [0u32, 1, 8_000, 12_000, 24_000, 48_000, 2_000_000, u32::MAX] {
+                assert_eq!(dec.push_audio_or_iq(&empty, sr), []);
+                assert_eq!(dec.push_audio_or_iq(&one, sr), []);
+                let _ = dec.push_audio_or_iq(&poison, sr);
+            }
+            dec.reset();
+        }
+
+        for id in ["ft8", "ft4"] {
+            let mut dec = reg
+                .create_utc_windowed(id)
+                .expect("wave 1 windowed decoder");
+            for sr in [0u32, 1, 12_000, 48_000] {
+                assert_eq!(dec.decode_window(&empty, sr, "00:00:00"), []);
+                assert_eq!(dec.decode_window(&one, sr, "00:00:00"), []);
+                assert_eq!(dec.decode_window(&poison, sr, "00:00:00"), []);
+            }
+        }
+
+        let mut pocsag_zero =
+            pocsag::PocsagDecoder::with_baud(reg.get("pocsag").unwrap().clone(), 0);
+        assert_eq!(pocsag_zero.process_discriminator(&poison, 24_000), []);
+        assert_eq!(pocsag_zero.flush(), []);
+
+        let mut apt = noaa_apt::NoaaAptDecoder::new(reg.get("noaa-apt").unwrap().clone());
+        assert_eq!(apt.push_am_audio(&poison, 16_000), []);
+        assert_eq!(apt.process_interleaved_iq(&poison, 48_000), []);
+
+        let mut cw = cw::CwDecoder::new(reg.get("cw").unwrap().clone());
+        let _ = cw.process_audio(&poison, 12_000);
+        let _ = cw.flush();
+    }
+
+    #[test]
+    fn wave1_malformed_helpers_do_not_panic_or_poison() {
+        // ACARS
+        assert_eq!(acars::crc16_arinc618(&[]), 0);
+
+        // ADS-B
+        assert_eq!(adsb::cpr_nl(f64::NAN), 1);
+        assert_eq!(adsb::cpr_nl(f64::INFINITY), 1);
+        assert_eq!(adsb::cpr_nl(f64::NEG_INFINITY), 1);
+        assert_eq!(adsb::cpr_mod(f64::NAN, 60.0), 0.0);
+        assert_eq!(adsb::cpr_mod(10.0, 0.0), 0.0);
+        assert!(adsb::AdsbDecoder::parse_short_frame(&[0; 7], -10.0).is_none());
+
+        // AIS bitfield bounds
+        assert_eq!(ais::get_bits_unsigned(&[], 0, 8), 0);
+        assert_eq!(ais::get_bits_unsigned(&[0xFF], 0, 0), 0);
+        assert_eq!(ais::get_bits_unsigned(&[0xFF], usize::MAX, 8), 0);
+        assert_eq!(ais::get_bits_unsigned(&[0xFF; 8], 0, 40), 0xFFFF_FFFF);
+        assert_eq!(ais::get_bits_signed(&[], 0, 0), 0);
+        assert_eq!(
+            ais::get_bits_signed(&[0x80, 0x00, 0x00, 0x00], 0, 32),
+            i32::MIN
+        );
+        assert_eq!(ais::get_bits_signed(&[0xFF], 4, 16), -4096);
+        let _ = ais::decode_six_bit_string(&[0x41], 0, 10);
+
+        // APRS truncated callsign & multi-byte UTF-8 / out-of-range position
+        assert_eq!(aprs::decode_ax25_callsign(&[]), "");
+        assert_eq!(aprs::decode_ax25_callsign(&[0x82; 6]), "");
+        assert!(aprs::parse_aprs_position("!éééééééééééééééé").is_none());
+        assert!(aprs::parse_aprs_position("!9999.99N/19999.99W-").is_none());
+        assert!(aprs::parse_aprs_position("!4065.00N/00300.00W-").is_none());
+        assert!(aprs::parse_aprs_position("!4000.00N/00365.00W-").is_none());
+
+        // FT8/FT4 common
+        assert_eq!(
+            ft8_common::compute_crc14(&[0xAA], 82),
+            ft8_common::compute_crc14(&[0xAA, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 82)
+        );
+        let mut nan_llr = [1.0f32; ft8_common::LDPC_N];
+        nan_llr[5] = f32::NAN;
+        nan_llr[10] = f32::INFINITY;
+        let mut plain = [0u8; ft8_common::LDPC_N];
+        assert_eq!(
+            ft8_common::bp_decode(&nan_llr, 10, &mut plain),
+            ft8_common::LDPC_M
+        );
+        ft8_common::normalize_llrs(&mut nan_llr);
+        assert!(nan_llr.iter().all(|v| v.is_finite()));
+        assert_eq!(
+            ft8_common::resample_linear(&[1.0, 2.0], 12_000, 0),
+            [] as [f32; 0]
+        );
+        let _ = ft8_common::pack_std_message_77("CQ", "EA1ABC", "AA");
+
+        // NOAA APT
+        assert_eq!(
+            noaa_apt::normalized_sync_corr(&[0.0; 40], usize::MAX, &noaa_apt::SYNC_A_TEMPLATE),
+            -1.0
+        );
+        let mut nan_buf = [0.0f32; 39];
+        nan_buf[10] = f32::NAN;
+        assert_eq!(
+            noaa_apt::normalized_sync_corr(&nan_buf, 0, &noaa_apt::SYNC_A_TEMPLATE),
+            -1.0
+        );
+
+        // POCSAG
+        let _ = pocsag::correct_codeword(0);
+        let _ = pocsag::correct_codeword(u32::MAX);
+    }
 }
