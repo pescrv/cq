@@ -1,0 +1,229 @@
+/*
+ * CQ Studio — Yaesu FT-710 / FTDX10 / FT-991A Inspired Transceiver Theme
+ *
+ * Usage:
+ *   1. Built-in preset: select "Yaesu FT-710 / DX" in CQ Studio's Theme bar,
+ *      or open Studio with `?theme=./themes/yaesu.css`.
+ *   2. Standalone GitHub Gist snippet: upload this file to a public Gist,
+ *      copy the raw URL (`https://gist.githubusercontent.com/.../raw/yaesu.css`),
+ *      and paste it into Studio's Custom CSS URL input or `?theme=<raw-url>`.
+ *
+ * No external fonts, images, or remote assets are referenced.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Brushed anodized charcoal chassis surfaces */
+  --bg: #0c0e11;
+  --panel: #181b20;
+  --panel-alt: #13161b;
+  --surface-overlay: rgba(10, 12, 15, 0.92);
+  --panel-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.65),
+    0 3px 10px rgba(0, 0, 0, 0.45);
+  --bezel-highlight: rgba(255, 255, 255, 0.08);
+
+  /* Machined bezel borders */
+  --border: #323740;
+  --border-subtle: #23272f;
+  --border-ok: #1b6b59;
+  --border-warn: #7c5210;
+  --border-warn-strong: #d98a1c;
+  --border-danger: #7a2626;
+  --radius-sm: 3px;
+  --radius-md: 5px;
+
+  /* Typography & cockpit accents */
+  --text: #eef1f5;
+  --muted: #939ca8;
+  --text-on-accent: #180e02;
+  --text-on-warn: #1a1002;
+  --accent: #ff9f2e;
+  --accent-dim: #3e280d;
+  --danger: #ff5c5c;
+  --warn: #ffb830;
+  --ok: #3ce6b0;
+
+  /* Status & safety banners */
+  --sim-banner-bg: #2a1a05;
+  --sim-banner-text: #ffd88a;
+  --pill-sim-bg: #3b2406;
+  --error-bg: #2b1112;
+
+  /* Tactile hardware buttons */
+  --btn-bg: linear-gradient(180deg, #2a2f38 0%, #1b1f26 100%);
+  --btn-text: #edf1f6;
+  --btn-border: #3c424d;
+  --btn-hover-border: #ff9f2e;
+  --btn-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+  --btn-active-bg: linear-gradient(180deg, #4b300d 0%, #2c1b07 100%);
+  --btn-active-text: #ffbf5e;
+  --btn-active-border: #ff9f2e;
+  --btn-primary-bg: linear-gradient(180deg, #ffb347 0%, #e67e12 100%);
+  --btn-primary-text: #180e02;
+  --btn-primary-border: #ffbf66;
+
+  /* Badges & brand emblem */
+  --badge-bg: #111418;
+  --badge-metric-bg: #0e1014;
+  --brand-mark-bg: linear-gradient(180deg, #ffae38 0%, #d97706 100%);
+  --brand-mark-text: #180e02;
+
+  /* Recessed phosphor amber VFO display */
+  --vfo-bg: #0a0805;
+  --vfo-border: #4a3316;
+  --vfo-padding: 6px 12px;
+  --vfo-color: #ffab38;
+  --vfo-glow: 0 0 10px rgba(255, 159, 46, 0.45), 0 0 2px rgba(255, 210, 130, 0.55);
+  --vfo-unit-color: #c88d42;
+  --vfo-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.85), 0 1px 0 rgba(255, 255, 255, 0.05);
+
+  /* Cool cyan / emerald phosphor S-meter */
+  --smeter-bg: #070b0d;
+  --smeter-border: #2c4045;
+  --smeter-fill: linear-gradient(90deg, #00b8c9 0%, #00e5c3 65%, #38f2a8 100%);
+  --smeter-fill-hot: linear-gradient(90deg, #00e5c3 0%, #38f2a8 65%, #ffd24d 100%);
+  --smeter-fill-clip: linear-gradient(90deg, #ff8c1a 0%, #ff4747 100%);
+  --smeter-peak: #ffcf66;
+  --smeter-squelch: #6e4e18;
+  --smeter-squelch-on: #ffaa2b;
+  --smeter-glow: 0 0 10px rgba(0, 229, 195, 0.48);
+  --smeter-track-shadow: inset 0 1px 5px rgba(0, 0, 0, 0.85);
+
+  /* Inputs */
+  --input-bg: #090b0e;
+  --input-border: #383e48;
+  --input-text: #eef1f5;
+}
+
+/* Brushed dark-anodized metal chassis backdrop */
+body,
+#root {
+  background-color: var(--bg);
+  background-image:
+    repeating-linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.012) 0px,
+      rgba(255, 255, 255, 0.012) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    radial-gradient(ellipse at 50% 0%, #191d24 0%, #0b0d10 72%);
+}
+
+/* Machined panel bezels */
+.topbar,
+.panel,
+.diagnostics-bar,
+.theme-bar,
+.shortcut-bar {
+  background-image:
+    repeating-linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.014) 0px,
+      rgba(255, 255, 255, 0.014) 1px,
+      rgba(0, 0, 0, 0.06) 1px,
+      rgba(0, 0, 0, 0.06) 2px
+    );
+  box-shadow: var(--panel-shadow);
+}
+
+.panel-header {
+  background: linear-gradient(180deg, #21252d 0%, #16191f 100%);
+  border-bottom: 1px solid #2b303a;
+  color: #d6dce6;
+}
+
+/* Recessed amber VFO cockpit display */
+.vfo-readout {
+  border-radius: 4px;
+  border-top-color: #24190a;
+  border-bottom-color: #5c401c;
+  letter-spacing: 0.04em;
+}
+
+/* Tactile front-panel keycaps */
+.btn,
+.mode-btn,
+.step-preset-btn,
+.smeter-decay-btn {
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.65);
+}
+
+.btn:active:not(:disabled),
+.mode-btn:active:not(:disabled),
+.step-preset-btn:active:not(:disabled),
+.smeter-decay-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.75);
+}
+
+.btn-primary {
+  text-shadow: none;
+}
+
+/* Cool cyan/emerald S-meter segmented phosphor look */
+.smeter-track {
+  height: 14px;
+  border-radius: 3px;
+}
+
+.smeter-fill {
+  box-shadow: var(--smeter-glow);
+  mask-image: repeating-linear-gradient(
+    90deg,
+    #000 0px,
+    #000 5px,
+    rgba(0, 0, 0, 0.32) 5px,
+    rgba(0, 0, 0, 0.32) 6.5px
+  );
+  -webkit-mask-image: repeating-linear-gradient(
+    90deg,
+    #000 0px,
+    #000 5px,
+    rgba(0, 0, 0, 0.32) 5px,
+    rgba(0, 0, 0, 0.32) 6.5px
+  );
+}
+
+.smeter-peak {
+  box-shadow: 0 0 6px rgba(255, 207, 102, 0.75);
+}
+
+.smeter-scale {
+  color: #6fd8c6;
+  opacity: 0.88;
+}
+
+/* Recessed input wells */
+.url-input,
+.select-mono {
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.75);
+}
+
+.url-input:focus,
+.select-mono:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.75),
+    0 0 0 1px rgba(255, 159, 46, 0.35);
+}
+
+/* Subtle Yaesu badge styling */
+.badge-safety {
+  color: #3ce6b0;
+  border-color: #1f6454;
+  background: rgba(0, 229, 195, 0.08);
+}
+
+.badge-connected {
+  color: #3ce6b0;
+  border-color: #1f6454;
+  background: rgba(60, 230, 176, 0.08);
+}
