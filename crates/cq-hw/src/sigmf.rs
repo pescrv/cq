@@ -2,6 +2,7 @@
 //! and `.sigmf-meta` JSON schema validation.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,12 @@ pub const SIGMF_VERSION: &str = "1.0.0";
 
 /// Maximum byte size accepted in a single `SigMfSource::read_block` request.
 const MAX_SIGMF_BLOCK_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum byte size accepted for a `.sigmf-meta` JSON metadata file.
+const MAX_SIGMF_META_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Exact IEEE-754 `f64` representation of `2^64` (exclusive upper bound for `u64` frequencies).
+const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
 
 /// Supported `SigMF` complex IQ sample datatypes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -274,9 +281,9 @@ impl SigMfMeta {
                 )));
             }
             if let Some(freq) = cap.frequency {
-                if !freq.is_finite() || freq < 0.0 {
+                if !freq.is_finite() || freq < 0.0 || freq.round() >= TWO_POW_64 {
                     return Err(HwError::InvalidSigMf(format!(
-                        "captures[{idx}].core:frequency must be finite and >= 0, got {freq}"
+                        "captures[{idx}].core:frequency must be finite and in 0..=u64::MAX, got {freq}"
                     )));
                 }
             }
@@ -322,16 +329,29 @@ impl SigMfPathPair {
     /// Resolve a `.sigmf-meta` path, `.sigmf-data` path, or bare stem into both companion paths.
     pub fn resolve(path: impl AsRef<Path>) -> Self {
         let p = path.as_ref();
-        let file_name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        let stem_name = file_name
-            .strip_suffix(".sigmf-meta")
-            .or_else(|| file_name.strip_suffix(".sigmf-data"))
-            .unwrap_or(file_name);
-
-        let parent = p.parent().unwrap_or_else(|| Path::new(""));
-        Self {
-            meta: parent.join(format!("{stem_name}.sigmf-meta")),
-            data: parent.join(format!("{stem_name}.sigmf-data")),
+        let file_name = p.file_name().unwrap_or_default();
+        if file_name == OsStr::new(".sigmf-meta") || file_name == OsStr::new(".sigmf-data") {
+            let parent = p.parent().unwrap_or_else(|| Path::new(""));
+            return Self {
+                meta: parent.join(".sigmf-meta"),
+                data: parent.join(".sigmf-data"),
+            };
+        }
+        let ext = p.extension();
+        if ext == Some(OsStr::new("sigmf-meta")) || ext == Some(OsStr::new("sigmf-data")) {
+            Self {
+                meta: p.with_extension("sigmf-meta"),
+                data: p.with_extension("sigmf-data"),
+            }
+        } else {
+            let mut meta_os = p.as_os_str().to_os_string();
+            meta_os.push(".sigmf-meta");
+            let mut data_os = p.as_os_str().to_os_string();
+            data_os.push(".sigmf-data");
+            Self {
+                meta: PathBuf::from(meta_os),
+                data: PathBuf::from(data_os),
+            }
         }
     }
 }
@@ -356,9 +376,7 @@ impl SigMfSource {
     /// Open and validate a `SigMF` v1.0.0 recording from `.sigmf-meta`, `.sigmf-data`, or stem path.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, HwError> {
         let pair = SigMfPathPair::resolve(path);
-        let meta_raw = fs::read_to_string(&pair.meta).map_err(|err| {
-            HwError::Io(format!("failed to read '{}': {err}", pair.meta.display()))
-        })?;
+        let meta_raw = read_meta_bounded(&pair.meta)?;
         let meta = SigMfMeta::from_json_str(&meta_raw)?;
         let datatype = meta.validate()?;
 
@@ -392,10 +410,16 @@ impl SigMfSource {
         let file = File::open(&pair.data).map_err(|err| {
             HwError::Io(format!("failed to open '{}': {err}", pair.data.display()))
         })?;
-        let data_len = file
-            .metadata()
-            .map_err(|err| HwError::Io(format!("failed to stat '{}': {err}", pair.data.display())))?
-            .len();
+        let data_meta = file.metadata().map_err(|err| {
+            HwError::Io(format!("failed to stat '{}': {err}", pair.data.display()))
+        })?;
+        if data_meta.is_dir() {
+            return Err(HwError::InvalidSigMf(format!(
+                "data path '{}' is a directory",
+                pair.data.display()
+            )));
+        }
+        let data_len = data_meta.len();
         let bps = datatype.bytes_per_sample() as u64;
         if data_len % bps != 0 {
             return Err(HwError::InvalidSigMf(format!(
@@ -570,6 +594,13 @@ impl SdrBackend for SigMfSource {
             }
 
             if filled < remaining_bytes + aligned {
+                if filled != aligned {
+                    return Err(HwError::InvalidSigMf(format!(
+                        "truncated sample at EOF in '{}' ({} trailing bytes, expected multiple of {bps})",
+                        self.data_path.display(),
+                        filled - aligned
+                    )));
+                }
                 if self.loop_on_eof && (self.sample_cursor > 0 || !samples.is_empty()) {
                     self.rewind()?;
                     discontinuity = true;
@@ -771,6 +802,43 @@ impl Drop for SigMfSink {
             let _ = self.flush_meta();
         }
     }
+}
+
+fn read_meta_bounded(path: &Path) -> Result<String, HwError> {
+    let file = File::open(path)
+        .map_err(|err| HwError::Io(format!("failed to read '{}': {err}", path.display())))?;
+    let meta = file
+        .metadata()
+        .map_err(|err| HwError::Io(format!("failed to stat '{}': {err}", path.display())))?;
+    if meta.is_dir() {
+        return Err(HwError::InvalidSigMf(format!(
+            "metadata path '{}' is a directory",
+            path.display()
+        )));
+    }
+    if meta.len() > MAX_SIGMF_META_BYTES {
+        return Err(HwError::InvalidSigMf(format!(
+            "metadata file '{}' size {} exceeds limit {MAX_SIGMF_META_BYTES}",
+            path.display(),
+            meta.len()
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_SIGMF_META_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| HwError::Io(format!("failed to read '{}': {err}", path.display())))?;
+    if (bytes.len() as u64) > MAX_SIGMF_META_BYTES {
+        return Err(HwError::InvalidSigMf(format!(
+            "metadata file '{}' exceeds limit {MAX_SIGMF_META_BYTES} bytes",
+            path.display()
+        )));
+    }
+    String::from_utf8(bytes).map_err(|err| {
+        HwError::InvalidSigMf(format!(
+            "metadata file '{}' is not valid UTF-8: {err}",
+            path.display()
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -1033,5 +1101,126 @@ mod tests {
             Err(HwError::InvalidSigMf(_))
         ));
         cleanup_pair(&ov_pair);
+    }
+
+    #[test]
+    fn handles_non_utf8_paths_and_huge_capture_frequency() {
+        // Non-ASCII UTF-8 stem and dot-containing stem preserve full filename.
+        let non_ascii = SigMfPathPair::resolve("/tmp/grabación_μ.v2.sigmf-meta");
+        assert_eq!(
+            non_ascii.meta,
+            PathBuf::from("/tmp/grabación_μ.v2.sigmf-meta")
+        );
+        assert_eq!(
+            non_ascii.data,
+            PathBuf::from("/tmp/grabación_μ.v2.sigmf-data")
+        );
+        let dotted_stem = SigMfPathPair::resolve("/tmp/cap.v2");
+        assert_eq!(dotted_stem.meta, PathBuf::from("/tmp/cap.v2.sigmf-meta"));
+        assert_eq!(dotted_stem.data, PathBuf::from("/tmp/cap.v2.sigmf-data"));
+        let dotfile = SigMfPathPair::resolve("/tmp/.sigmf-meta");
+        assert_eq!(dotfile.meta, PathBuf::from("/tmp/.sigmf-meta"));
+        assert_eq!(dotfile.data, PathBuf::from("/tmp/.sigmf-data"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let raw_meta = Path::new(OsStr::from_bytes(b"/tmp/rec_\xff.sigmf-meta"));
+            let resolved = SigMfPathPair::resolve(raw_meta);
+            assert_eq!(
+                resolved.meta.as_os_str().as_bytes(),
+                b"/tmp/rec_\xff.sigmf-meta"
+            );
+            assert_eq!(
+                resolved.data.as_os_str().as_bytes(),
+                b"/tmp/rec_\xff.sigmf-data"
+            );
+
+            let raw_stem = Path::new(OsStr::from_bytes(b"/tmp/rec_\xff"));
+            let resolved_stem = SigMfPathPair::resolve(raw_stem);
+            assert_eq!(
+                resolved_stem.meta.as_os_str().as_bytes(),
+                b"/tmp/rec_\xff.sigmf-meta"
+            );
+            assert_eq!(
+                resolved_stem.data.as_os_str().as_bytes(),
+                b"/tmp/rec_\xff.sigmf-data"
+            );
+        }
+
+        // Capture frequency exceeding u64::MAX rejected instead of saturating.
+        let huge_freq = r#"{"global":{"core:datatype":"cf32_le","core:version":"1.0.0","core:sample_rate":1000},"captures":[{"core:sample_start":0,"core:frequency":1e25}]}"#;
+        assert!(matches!(
+            SigMfMeta::from_json_str(huge_freq),
+            Err(HwError::InvalidSigMf(_))
+        ));
+    }
+
+    #[test]
+    fn handles_missing_files_directories_and_midstream_truncation() {
+        // Missing .sigmf-meta and missing .sigmf-data return Io errors.
+        let missing = unique_temp_stem("missing");
+        let missing_pair = SigMfPathPair::resolve(&missing);
+        assert!(matches!(
+            SigMfSource::open(&missing_pair.meta),
+            Err(HwError::Io(_))
+        ));
+        fs::write(
+            &missing_pair.meta,
+            r#"{"global":{"core:datatype":"cu8","core:version":"1.0.0","core:sample_rate":1000000},"captures":[]}"#,
+        )
+        .expect("write meta");
+        assert!(matches!(
+            SigMfSource::open(&missing_pair.meta),
+            Err(HwError::Io(_))
+        ));
+        cleanup_pair(&missing_pair);
+
+        // Non-UTF-8 .sigmf-meta rejected with InvalidSigMf.
+        let bad_utf8 = unique_temp_stem("bad_utf8");
+        let bad_utf8_pair = SigMfPathPair::resolve(&bad_utf8);
+        fs::write(&bad_utf8_pair.meta, [0xFFu8, 0xFE, 0x80, 0x00]).expect("write bad utf8");
+        fs::write(&bad_utf8_pair.data, []).expect("write data");
+        assert!(matches!(
+            SigMfSource::open(&bad_utf8_pair.meta),
+            Err(HwError::InvalidSigMf(_))
+        ));
+        cleanup_pair(&bad_utf8_pair);
+
+        // Directory passed as .sigmf-meta or .sigmf-data rejected cleanly with InvalidSigMf.
+        let dir_stem = unique_temp_stem("dir");
+        let dir_pair = SigMfPathPair::resolve(&dir_stem);
+        fs::create_dir(&dir_pair.meta).expect("mkdir meta");
+        assert!(matches!(
+            SigMfSource::open(&dir_pair.meta),
+            Err(HwError::InvalidSigMf(_))
+        ));
+        let _ = fs::remove_dir(&dir_pair.meta);
+        fs::write(
+            &dir_pair.meta,
+            r#"{"global":{"core:datatype":"cu8","core:version":"1.0.0","core:sample_rate":1000000},"captures":[]}"#,
+        )
+        .expect("write meta");
+        fs::create_dir(&dir_pair.data).expect("mkdir data");
+        assert!(matches!(
+            SigMfSource::open(&dir_pair.meta),
+            Err(HwError::InvalidSigMf(_))
+        ));
+        let _ = fs::remove_dir(&dir_pair.data);
+        let _ = fs::remove_file(&dir_pair.meta);
+
+        // Truncation mid-sample after open() surfaces InvalidSigMf rather than silently dropping bytes.
+        let trunc_stem = unique_temp_stem("midtrunc");
+        let trunc_pair = SigMfPathPair::resolve(&trunc_stem);
+        fs::write(
+            &trunc_pair.meta,
+            r#"{"global":{"core:datatype":"ci16_le","core:version":"1.0.0","core:sample_rate":1000000},"captures":[]}"#,
+        )
+        .expect("write meta");
+        fs::write(&trunc_pair.data, [0u8; 8]).expect("write 2 samples");
+        let mut src = SigMfSource::open(&trunc_pair.meta).expect("open");
+        fs::write(&trunc_pair.data, [0u8; 5]).expect("truncate mid-sample");
+        assert!(matches!(src.read_block(2), Err(HwError::InvalidSigMf(_))));
+        cleanup_pair(&trunc_pair);
     }
 }

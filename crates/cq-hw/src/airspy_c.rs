@@ -20,6 +20,7 @@ use crate::{HwError, SdrBackend};
 
 const AIRSPY_SAMPLE_FLOAT32_IQ: c_int = 0;
 const MAX_CALLBACK_SAMPLES: usize = 2 * 1024 * 1024;
+const MAX_READ_BLOCK_SAMPLES: usize = 16 * 1024 * 1024;
 const DEFAULT_AIRSPY_RATE_HZ: u32 = 2_500_000;
 const DEFAULT_AIRSPY_FREQ_HZ: u64 = 145_775_000;
 
@@ -90,7 +91,11 @@ unsafe extern "C" fn airspy_rx_callback(transfer: *mut AirspyTransfer) -> c_int 
         return 0;
     }
     let count = tr.sample_count as usize;
-    let floats = std::slice::from_raw_parts(tr.samples.cast::<f32>(), count.saturating_mul(2));
+    let Some(float_len) = count.checked_mul(2) else {
+        queue.discontinuity.store(true, Ordering::Relaxed);
+        return 0;
+    };
+    let floats = std::slice::from_raw_parts(tr.samples.cast::<f32>(), float_len);
 
     if let Ok(mut guard) = queue.samples.lock() {
         for pair in floats.chunks_exact(2) {
@@ -271,11 +276,23 @@ impl SdrBackend for AirspyDevice {
     }
 
     fn set_gain(&mut self, gain_db: Option<f32>) -> Result<(), HwError> {
+        if let Some(db) = gain_db {
+            if !db.is_finite() {
+                return Err(HwError::DeviceError(format!(
+                    "Airspy gain must be finite, got {db}"
+                )));
+            }
+        }
         let idx = gain_db.unwrap_or(10.0).clamp(0.0, 21.0).round() as u8;
         self.set_linearity_gain(idx)
     }
 
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
+        if num_samples > MAX_READ_BLOCK_SAMPLES {
+            return Err(HwError::DeviceError(format!(
+                "Airspy read_block size {num_samples} exceeds limit {MAX_READ_BLOCK_SAMPLES}"
+            )));
+        }
         self.ensure_streaming()?;
         let mut samples = Vec::with_capacity(num_samples);
         while samples.len() < num_samples {

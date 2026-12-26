@@ -349,10 +349,24 @@ impl SdrBackend for RtlSdrDevice {
                 check_rc("rtlsdr_set_tuner_gain_mode(auto)", rc)
             }
             Some(db) => {
+                if !db.is_finite() {
+                    return Err(HwError::DeviceError(format!(
+                        "RTL-SDR gain must be finite, got {db}"
+                    )));
+                }
+                let scaled = (f64::from(db) * 10.0).round();
+                if !scaled.is_finite()
+                    || scaled < f64::from(c_int::MIN)
+                    || scaled > f64::from(c_int::MAX)
+                {
+                    return Err(HwError::DeviceError(format!(
+                        "RTL-SDR gain {db} dB out of c_int tenth-dB range"
+                    )));
+                }
                 // SAFETY: `self.dev` is valid.
                 let rc = unsafe { rtlsdr_set_tuner_gain_mode(self.dev, 1) };
                 check_rc("rtlsdr_set_tuner_gain_mode(manual)", rc)?;
-                let tenth_db = (db * 10.0).round() as c_int;
+                let tenth_db = scaled as c_int;
                 // SAFETY: `self.dev` is valid and manual mode is enabled.
                 let rc = unsafe { rtlsdr_set_tuner_gain(self.dev, tenth_db) };
                 check_rc("rtlsdr_set_tuner_gain", rc)
@@ -361,7 +375,9 @@ impl SdrBackend for RtlSdrDevice {
     }
 
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
-        let needed_bytes = num_samples.saturating_mul(2);
+        let needed_bytes = num_samples.checked_mul(2).ok_or_else(|| {
+            HwError::DeviceError(format!("requested read size {num_samples} overflows"))
+        })?;
         let len_c = c_int::try_from(needed_bytes).map_err(|_| {
             HwError::DeviceError(format!("requested read size {needed_bytes} exceeds c_int"))
         })?;

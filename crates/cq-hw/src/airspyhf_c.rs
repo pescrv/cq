@@ -19,6 +19,7 @@ use num_complex::Complex32;
 use crate::{HwError, SdrBackend};
 
 const MAX_CALLBACK_SAMPLES: usize = 2 * 1024 * 1024;
+const MAX_READ_BLOCK_SAMPLES: usize = 16 * 1024 * 1024;
 const DEFAULT_AIRSPYHF_RATE_HZ: u32 = 768_000;
 const DEFAULT_AIRSPYHF_FREQ_HZ: u64 = 7_074_000;
 
@@ -271,6 +272,11 @@ impl SdrBackend for AirspyHfDevice {
         match gain_db {
             None => self.set_hf_agc(true),
             Some(db) => {
+                if !db.is_finite() {
+                    return Err(HwError::DeviceError(format!(
+                        "Airspy HF+ gain must be finite, got {db}"
+                    )));
+                }
                 self.set_hf_agc(false)?;
                 // Map requested dB relative to 0 dB into HF step attenuator (0..=8 × 6 dB).
                 let att_steps = ((-db.min(0.0)) / 6.0).round().clamp(0.0, 8.0) as u8;
@@ -281,6 +287,11 @@ impl SdrBackend for AirspyHfDevice {
     }
 
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
+        if num_samples > MAX_READ_BLOCK_SAMPLES {
+            return Err(HwError::DeviceError(format!(
+                "Airspy HF+ read_block size {num_samples} exceeds limit {MAX_READ_BLOCK_SAMPLES}"
+            )));
+        }
         self.ensure_streaming()?;
         let mut samples = Vec::with_capacity(num_samples);
         while samples.len() < num_samples {
