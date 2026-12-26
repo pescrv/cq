@@ -379,6 +379,66 @@ body,
   font-size: 10px;
 }
 
+.diagnostics-bar {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.diagnostics-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 12px;
+}
+
+.diagnostics-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.diagnostics-toggle:hover {
+  color: var(--accent);
+}
+
+.diagnostics-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.diagnostics-feedback-ok {
+  color: var(--ok);
+  font-size: 10px;
+}
+
+.diagnostics-preview {
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .shortcut-bar {
   display: flex;
   align-items: center;
