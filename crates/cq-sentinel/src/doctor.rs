@@ -172,9 +172,9 @@ pub fn build_doctor_report(fix: bool) -> DoctorReport {
     }
 }
 
-/// Render a [`DoctorReport`] in human-readable form.
-pub fn print_doctor_human(report: &DoctorReport) {
-    println!(
+/// Render a [`DoctorReport`] in human-readable form without panicking on `BrokenPipe`.
+pub(crate) fn print_doctor_human(report: &DoctorReport) -> crate::StdoutStatus {
+    let header = format!(
         "cq-sentinel doctor v{} ({}/{}) — {}",
         report.version,
         report.os,
@@ -185,6 +185,10 @@ pub fn print_doctor_human(report: &DoctorReport) {
             "unhealthy"
         }
     );
+    match crate::stdout_writeln(&header) {
+        crate::StdoutStatus::Ok => {}
+        other => return other,
+    }
     for check in &report.checks {
         let tag = match check.status {
             CheckStatus::Pass => "PASS",
@@ -192,11 +196,20 @@ pub fn print_doctor_human(report: &DoctorReport) {
             CheckStatus::Fail => "FAIL",
             CheckStatus::Info => "INFO",
         };
-        println!("  [{tag}] {}: {}", check.id, check.summary);
+        let line = format!("  [{tag}] {}: {}", check.id, check.summary);
+        match crate::stdout_writeln(&line) {
+            crate::StdoutStatus::Ok => {}
+            other => return other,
+        }
         if let Some(rem) = &check.remediation {
-            println!("         remediation: {rem}");
+            let rem_line = format!("         remediation: {rem}");
+            match crate::stdout_writeln(&rem_line) {
+                crate::StdoutStatus::Ok => {}
+                other => return other,
+            }
         }
     }
+    crate::StdoutStatus::Ok
 }
 
 #[cfg(test)]
