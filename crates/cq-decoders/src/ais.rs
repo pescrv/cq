@@ -68,9 +68,15 @@ pub fn get_bits_signed(payload: &[u8], bit_offset: usize, bit_len: usize) -> i32
 
 /// Decodes a 6-bit AIS ASCII string (ITU-R M.1371 Table 44).
 pub fn decode_six_bit_string(payload: &[u8], bit_offset: usize, char_count: usize) -> String {
-    let mut out = String::with_capacity(char_count);
-    for i in 0..char_count {
-        let code = get_bits_unsigned(payload, bit_offset + i * 6, 6) as u8;
+    let total_bits = payload.len().saturating_mul(8);
+    let max_chars = total_bits.saturating_sub(bit_offset).div_ceil(6);
+    let count = char_count.min(max_chars);
+    let mut out = String::with_capacity(count);
+    for i in 0..count {
+        let Some(pos) = bit_offset.checked_add(i.saturating_mul(6)) else {
+            break;
+        };
+        let code = get_bits_unsigned(payload, pos, 6) as u8;
         let ch = if code < 32 { code + 64 } else { code } as char;
         if ch != '@' {
             out.push(ch);
@@ -176,9 +182,9 @@ impl AisDecoder {
             let len = samples.len();
             while self.resample_phase < len.saturating_sub(1) as f64 {
                 let i0 = self.resample_phase as usize;
-                let frac = (self.resample_phase - i0 as f64) as f32;
-                let s = samples[i0] + frac * (samples[i0 + 1] - samples[i0]);
-                self.push_sample_48k(if s.is_finite() { s } else { 0.0 }, &mut out);
+                let frac = self.resample_phase - i0 as f64;
+                let s = (1.0 - frac) * f64::from(samples[i0]) + frac * f64::from(samples[i0 + 1]);
+                self.push_sample_48k(if s.is_finite() { s as f32 } else { 0.0 }, &mut out);
                 self.resample_phase += step;
             }
             self.resample_phase -= len as f64;
@@ -193,14 +199,17 @@ impl AisDecoder {
         const TAPS: [f32; 5] = [0.1, 0.2, 0.4, 0.2, 0.1];
         let x = if x.is_finite() { x } else { 0.0 };
         self.fir_hist[self.fir_pos] = x;
-        let mut y = 0.0f32;
+        let mut y = 0.0f64;
         for (k, &tap) in TAPS.iter().enumerate() {
-            y += self.fir_hist[(self.fir_pos + 5 - k) % 5] * tap;
+            y += f64::from(self.fir_hist[(self.fir_pos + 5 - k) % 5]) * f64::from(tap);
         }
         self.fir_pos = (self.fir_pos + 1) % 5;
 
-        self.dc_mean = self.dc_mean * 0.995 + y * 0.005;
-        let level = (y - self.dc_mean) >= 0.0;
+        let next_dc = f64::from(self.dc_mean) * 0.995 + y * 0.005;
+        if next_dc.is_finite() {
+            self.dc_mean = next_dc as f32;
+        }
+        let level = (y - f64::from(self.dc_mean)) >= 0.0;
 
         if level != self.prev_level {
             self.prev_level = level;
@@ -254,7 +263,10 @@ impl AisDecoder {
         self.cur_byte = (self.cur_byte >> 1) | if bit != 0 { 0x80 } else { 0 };
         self.cur_bit_pos += 1;
         if self.cur_bit_pos == 8 {
-            if self.frame_bytes.len() < 256 {
+            if self.frame_bytes.len() >= 256 {
+                self.in_frame = false;
+                self.frame_bytes.clear();
+            } else {
                 self.frame_bytes.push(self.cur_byte);
             }
             self.cur_byte = 0;

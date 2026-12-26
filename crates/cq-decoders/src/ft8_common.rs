@@ -377,21 +377,23 @@ pub fn bp_decode(llr: &[f32; LDPC_N], max_iters: usize, plain: &mut [u8; LDPC_N]
 
 /// Normalizes a 174-element LLR vector to variance `24.0` (matching WSJT-X / `ft8_lib` scale).
 pub fn normalize_llrs(llr: &mut [f32; LDPC_N]) {
-    let mut sum = 0.0f32;
-    let mut sum2 = 0.0f32;
+    let mut sum = 0.0f64;
+    let mut sum2 = 0.0f64;
     for v in llr.iter_mut() {
         if !v.is_finite() {
             *v = 0.0;
         }
-        sum += *v;
-        sum2 += *v * *v;
+        let vf = f64::from(*v);
+        sum += vf;
+        sum2 += vf * vf;
     }
-    let n = LDPC_N as f32;
-    let var = (sum2 - (sum * sum / n)) / n;
+    let n = LDPC_N as f64;
+    let var = ((sum2 - (sum * sum / n)) / n).max(0.0);
     if var.is_finite() && var > 1e-6 {
         let scale = (24.0 / var).sqrt();
         for v in llr.iter_mut() {
-            *v *= scale;
+            let scaled = (f64::from(*v) * scale) as f32;
+            *v = if scaled.is_finite() { scaled } else { 0.0 };
         }
     }
 }
@@ -658,7 +660,7 @@ pub fn unpack_std_message(payload: &[u8; 10]) -> Option<UnpackedStdMessage> {
     let to = unpack_call28(word_to >> 1, (word_to & 1) as u8, i3)?;
     let de = unpack_call28(word_de >> 1, (word_de & 1) as u8, i3)?;
 
-    let (grid, extra) = if igrid4 <= MAX_GRID4 {
+    let (grid, extra) = if igrid4 < MAX_GRID4 {
         let mut n = igrid4;
         let g3 = (b'0' + (n % 10) as u8) as char;
         n /= 10;
@@ -673,6 +675,7 @@ pub fn unpack_std_message(payload: &[u8; 10]) -> Option<UnpackedStdMessage> {
     } else {
         let irpt = i32::from(igrid4) - i32::from(MAX_GRID4);
         let ex = match irpt {
+            0 => return None,
             1 => String::new(),
             2 => "RRR".to_string(),
             3 => "RR73".to_string(),
@@ -702,20 +705,27 @@ pub fn unpack_std_message(payload: &[u8; 10]) -> Option<UnpackedStdMessage> {
 
 /// Linearly resamples mono audio to `target_sr_hz`.
 pub fn resample_linear(samples: &[f32], src_sr_hz: u32, target_sr_hz: u32) -> Vec<f32> {
-    if target_sr_hz == 0 {
+    const MAX_RESAMPLED_SAMPLES: usize = 16_000_000;
+    if src_sr_hz == 0 || target_sr_hz == 0 {
         return Vec::new();
     }
-    if src_sr_hz == target_sr_hz || samples.len() < 2 || src_sr_hz == 0 {
+    if src_sr_hz == target_sr_hz || samples.len() < 2 {
         return samples.to_vec();
     }
     let step = f64::from(src_sr_hz) / f64::from(target_sr_hz);
-    let out_len = ((samples.len() - 1) as f64 / step).floor() as usize;
+    let est = (samples.len() - 1) as f64 / step;
+    if !est.is_finite() || est < 0.0 || est > MAX_RESAMPLED_SAMPLES as f64 {
+        return Vec::new();
+    }
+    let out_len = est.floor() as usize;
     let mut out = Vec::with_capacity(out_len);
     let mut pos = 0.0f64;
-    while pos < (samples.len() - 1) as f64 {
+    let last = (samples.len() - 1) as f64;
+    while pos < last {
         let i0 = pos as usize;
-        let frac = (pos - i0 as f64) as f32;
-        out.push(samples[i0] + frac * (samples[i0 + 1] - samples[i0]));
+        let frac = pos - i0 as f64;
+        let s = (1.0 - frac) * f64::from(samples[i0]) + frac * f64::from(samples[i0 + 1]);
+        out.push(if s.is_finite() { s as f32 } else { 0.0 });
         pos += step;
     }
     out

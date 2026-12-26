@@ -105,7 +105,7 @@ impl Ft4Decoder {
 
     /// Decodes a single 7.5 s FT4 audio slot at `sample_rate_hz`.
     pub fn decode_slot(&mut self, audio: &[f32], sample_rate_hz: u32) -> Vec<Ft4Decode> {
-        if sample_rate_hz == 0 || audio.is_empty() {
+        if sample_rate_hz < 6_000 || audio.is_empty() {
             return Vec::new();
         }
         let mut resampled = resample_linear(audio, sample_rate_hz, AUDIO_SR_HZ);
@@ -136,8 +136,14 @@ impl Ft4Decoder {
 
             let row = &mut wf_db[blk * bin_span..(blk + 1) * bin_span];
             for (b, slot) in row.iter_mut().enumerate() {
-                let pwr = self.fft_buf[MIN_BIN + b].mag_sq();
-                *slot = 10.0 * (pwr + 1e-12).log10();
+                let c = self.fft_buf[MIN_BIN + b];
+                let pwr = c.mag_sq();
+                let db = if pwr.is_finite() {
+                    10.0 * (pwr + 1e-12).log10()
+                } else {
+                    20.0 * c.mag().max(1e-6).log10()
+                };
+                *slot = if db.is_finite() { db } else { -120.0 };
             }
         }
 
