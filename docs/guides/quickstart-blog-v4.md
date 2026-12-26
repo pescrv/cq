@@ -154,6 +154,7 @@ If a check warns or fails on your setup, attach the output of `cq-sentinel docto
 
 ## Related Engineering Docs
 
+- [`remote-pi-thin-stream.md`](remote-pi-thin-stream.md) — All-in-One Desktop vs Split Headless Raspberry Pi/Bazzite Thin-Stream topologies.
 - [`docs/architecture/lockfree-ring-buffer.md`](../architecture/lockfree-ring-buffer.md) — Zero-allocation IQ pool & discontinuity tracking used in `doctor`.
 - [`docs/architecture/device-arbiter-leases.md`](../architecture/device-arbiter-leases.md) — Single-LO `HardwareLease` and `VfoSlice` ownership rules.
 - [`benchmarks/COMPARE_REFERENCES.md`](../../benchmarks/COMPARE_REFERENCES.md) — Reference comparison methodology and CI gates.
