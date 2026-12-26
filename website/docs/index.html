@@ -57,14 +57,24 @@
       </p>
 
       <div class="callout">
-        <strong>Wave 10 status (<code>origin/main</code> <code>403afa7</code>, 208 workspace tests):</strong> <code>cq-sentinel</code> ships
-        <code>doctor [--json] [--fix]</code>, <code>spectrum</code>, <code>tune</code>, <code>scan</code>,
-        <code>decode</code>, <code>record</code>, <code>sat</code>, <code>watch</code>, RX-only <code>mcp</code>
-        (stdio JSON-RPC 2.0, async <code>JobId</code>, ~4 KB cap, <code>session.json</code>), and <code>serve</code>
-        (pure-Rust RFC 6455 Bridge WebSocket with exhaustive <code>41/41</code> <code>BridgeRpcCall</code> dispatch + <code>rigctl</code> TCP <code>:4532</code>).
-        Experimental decoders (<code>dmr</code>, <code>lora</code>, <code>vor</code>) remain synthetic RF only; physical hardware HIL (<code>B-03</code>)
-        and external reference benchmark measurements remain pending.
+        <strong>State at <code>89fced2</code> (private pre-release):</strong> Without <code>--device</code>, every command (including <code>serve</code>) uses the built-in simulator. MCP never touches hardware,
+        <code>serve</code> sends no audio and runs no decoders, and <code>watch</code> reads no samples.
       </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Area</th><th>State</th><th>Evidence</th></tr></thead>
+          <tbody>
+          <tr><td>Spectrum, scan, IQ record</td><td><span class="badge badge-ok">Works</span></td><td>Real samples from the selected device</td></tr>
+          <tr><td>ADS-B decoding</td><td><span class="badge badge-ok">Works</span></td><td>Real 1090 MHz capture</td></tr>
+          <tr><td>APRS, FT8 decoding</td><td><span class="badge badge-warn">Partial</span></td><td>Audio input. APRS 55/100 (gen_packets rising noise); FT8 10/10 at &minus;15 dB, 2/10 at &minus;18 dB</td></tr>
+          <tr><td>Waterfall in <code>serve</code> / CQ Studio</td><td><span class="badge badge-warn">Partial</span></td><td>Falls behind real time on <code>rtl_tcp</code></td></tr>
+          <tr><td>Audio, decoders, images in <code>serve</code></td><td><span class="badge badge-muted">Not yet</span></td><td>Audio is zeros; no decoder runs; image is a placeholder</td></tr>
+          <tr><td>MCP and <code>watch</code></td><td><span class="badge badge-muted">Not yet</span></td><td>MCP is simulator-only; <code>watch</code> reads no samples</td></tr>
+          <tr><td>Native USB, HackRF, Airspy, soak test</td><td><span class="badge badge-muted">Not yet</span></td><td>RTL-SDR works only via <code>rtl_tcp</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Our decoder test vectors come from our own encoders: they are self-consistency tests. The APRS and FT8 numbers come from independent generators (Dire Wolf <code>gen_packets</code>, WSJT-X <code>ft8sim</code>).</p>
 
       <h2>Operator Guides</h2>
       <div class="family-grid">
@@ -82,17 +92,17 @@
         </a>
       </div>
 
-      <h2>Active CLI Surface (<code>origin/main</code> <code>245b532</code>)</h2>
-      <pre><code>cq-sentinel doctor --json --fix                          # host checks + dry-run plan
-cq-sentinel spectrum --freq 145775000 --json             # FFT sweep &amp; peak detection
-cq-sentinel tune --freq 145775000 --mode nfm --json      # demod to audio / WAV
-cq-sentinel scan --start 144000000 --end 146000000       # thresholded band scan (NDJSON)
-cq-sentinel decode --protocol adsb --json                # clean-room decoders (--list)
-cq-sentinel record --freq 144800000 --output capture     # SigMF v1.0.0 + replay window
-cq-sentinel sat --hours 24 --json                        # SGP4 + Doppler prediction
-cq-sentinel watch --ticks 3 --json                       # autonomous watch state machine
-cq-sentinel mcp [--allow-loopback-tx]                    # RX-only stdio JSON-RPC 2.0 MCP
-cq-sentinel serve --port 5259 --rigctl-port 4532         # RFC 6455 WS + rigctl TCP</code></pre>
+      <h2>CLI</h2>
+      <pre><code>cq-sentinel doctor --json
+cq-sentinel spectrum --freq 100000000 --device rtl_tcp://127.0.0.1:1234 --json
+cq-sentinel scan --start 144000000 --end 146000000 --device rtl_tcp://127.0.0.1:1234
+cq-sentinel record --freq 144800000 --output capture --device rtl_tcp://127.0.0.1:1234
+cq-sentinel tune --freq 145775000 --mode nfm --output out.wav --device rtl_tcp://127.0.0.1:1234
+cq-sentinel decode --decoder aprs --input packets.wav --json
+cq-sentinel sat --hours 24 --json                        # from the TLE epoch, not now
+cq-sentinel watch --ticks 3 --json                       # simulated ticks
+cq-sentinel mcp                                          # simulator only
+cq-sentinel serve --port 5259 --device rtl_tcp://127.0.0.1:1234</code></pre>
     </article>
   </main>
 
