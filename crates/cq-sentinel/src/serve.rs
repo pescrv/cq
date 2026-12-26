@@ -2304,16 +2304,22 @@ enum FollowUp {
     Audio(bool),
 }
 
-/// Parse a request; `params` may be omitted when every parameter is optional.
+/// Parse a request; `params` may be omitted or `{}` when no parameter is required.
 fn parse_rpc(mut req: Value) -> Option<BridgeRpcRequest> {
     if let Ok(rpc) = serde_json::from_value(req.clone()) {
         return Some(rpc);
     }
     let fields = req.as_object_mut()?;
-    if fields.contains_key("params") {
-        return None;
+    match fields.get("params") {
+        None => {
+            fields.insert("params".to_string(), json!({}));
+        }
+        // Methods without parameters are unit variants, which serde only accepts bare.
+        Some(Value::Object(p)) if p.is_empty() => {
+            fields.remove("params");
+        }
+        Some(_) => return None,
     }
-    fields.insert("params".to_string(), json!({}));
     serde_json::from_value(req).ok()
 }
 
@@ -3316,6 +3322,22 @@ mod tests {
             )
             .ok
         );
+    }
+
+    #[test]
+    fn empty_params_are_the_same_as_none() {
+        for method in ["sigmf.start", "engine.getState", "recorder.start"] {
+            for req in [
+                json!({ "id": 1, "method": method }),
+                json!({ "id": 1, "method": method, "params": {} }),
+            ] {
+                assert!(parse_rpc(req.clone()).is_some(), "{req}");
+            }
+        }
+        assert!(
+            parse_rpc(json!({ "id": 1, "method": "tuner.setFrequency", "params": {} })).is_none()
+        );
+        assert!(parse_rpc(json!({ "id": 1, "method": "sigmf.start", "params": [1] })).is_none());
     }
 
     #[test]
