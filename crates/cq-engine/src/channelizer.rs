@@ -3,8 +3,12 @@
 //! Reuses `cq_dsp` NCO, SIMD half-band ×2 decimator cascade, and analog demodulators.
 //! Every attached channel must lie strictly within `±0.42 * sample_rate_hz` of the active LO.
 
-use cq_dsp::demod::{AmDemod, AmMode, CwDemod, NfmConfig, NfmDemod, Sideband, SsbDemod, WfmDemod};
-use cq_dsp::{mean_power_dbfs, HalfBandCascade, HalfBandOrder, IqBlock, Nco, SimpleSquelch};
+use cq_dsp::demod::{
+    AmDemod, AmMode, CwDemod, DeEmphasis, NfmConfig, NfmDemod, Sideband, SsbDemod, WfmDemod,
+};
+use cq_dsp::{
+    mean_power_dbfs, ChannelFilter, HalfBandCascade, HalfBandOrder, IqBlock, Nco, SimpleSquelch,
+};
 use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -81,6 +85,15 @@ impl VfoChannelConfig {
     }
 }
 
+/// Optional per-channel behaviour beyond [`VfoChannelConfig`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VfoChannelOptions {
+    /// Overrides the FM de-emphasis implied by [`VfoDemodKind`].
+    pub de_emphasis: Option<DeEmphasis>,
+    /// Also return the filtered channel IQ of demodulated channels in [`VfoOutput::iq`].
+    pub emit_iq: bool,
+}
+
 /// Per-channel output produced for one input [`IqBlock`].
 #[derive(Debug, Clone)]
 pub struct VfoOutput {
@@ -107,14 +120,36 @@ enum DemodEngine {
 }
 
 impl DemodEngine {
-    fn from_kind(kind: VfoDemodKind, channel_rate_hz: u32, bandwidth_hz: u32) -> Self {
+    fn from_kind(
+        kind: VfoDemodKind,
+        channel_rate_hz: u32,
+        bandwidth_hz: u32,
+        de_emphasis: Option<DeEmphasis>,
+    ) -> Self {
         let sr = channel_rate_hz as f32;
+        // SSB occupies one side of the carrier, so its audio spans the whole bandwidth.
+        let ssb_cutoff = (bandwidth_hz as f32).clamp(1_200.0, (sr * 0.45).max(1_200.0));
         let audio_cutoff = (bandwidth_hz as f32 * 0.5).clamp(1_200.0, (sr * 0.45).max(1_200.0));
         match kind {
             VfoDemodKind::RawIq => Self::RawIq,
-            VfoDemodKind::Nfm => Self::Nfm(Box::new(NfmDemod::new(NfmConfig::standard(sr)))),
-            VfoDemodKind::WfmEu => Self::Wfm(Box::new(WfmDemod::broadcast_eu(sr))),
-            VfoDemodKind::WfmUs => Self::Wfm(Box::new(WfmDemod::broadcast_us(sr))),
+            VfoDemodKind::Nfm => {
+                let mut cfg = NfmConfig::standard(sr);
+                // The channel squelch is the only gate: the demodulator's own -50 dBFS
+                // default would silently mute weak stations.
+                cfg.squelch_threshold_dbfs = f32::MIN;
+                cfg.de_emphasis = de_emphasis.unwrap_or(cfg.de_emphasis);
+                Self::Nfm(Box::new(NfmDemod::new(cfg)))
+            }
+            VfoDemodKind::WfmEu => Self::Wfm(Box::new(WfmDemod::new(
+                sr,
+                75_000.0,
+                de_emphasis.unwrap_or(DeEmphasis::Eu50us),
+            ))),
+            VfoDemodKind::WfmUs => Self::Wfm(Box::new(WfmDemod::new(
+                sr,
+                75_000.0,
+                de_emphasis.unwrap_or(DeEmphasis::Us75us),
+            ))),
             VfoDemodKind::Am => {
                 Self::Am(Box::new(AmDemod::new(sr, audio_cutoff, AmMode::Envelope)))
             }
@@ -123,12 +158,8 @@ impl DemodEngine {
                 audio_cutoff,
                 AmMode::Synchronous,
             ))),
-            VfoDemodKind::Usb => {
-                Self::Ssb(Box::new(SsbDemod::new(sr, Sideband::Usb, audio_cutoff)))
-            }
-            VfoDemodKind::Lsb => {
-                Self::Ssb(Box::new(SsbDemod::new(sr, Sideband::Lsb, audio_cutoff)))
-            }
+            VfoDemodKind::Usb => Self::Ssb(Box::new(SsbDemod::new(sr, Sideband::Usb, ssb_cutoff))),
+            VfoDemodKind::Lsb => Self::Ssb(Box::new(SsbDemod::new(sr, Sideband::Lsb, ssb_cutoff))),
             VfoDemodKind::Cw => {
                 let bw = (bandwidth_hz as f32).clamp(100.0, 2_400.0);
                 Self::Cw(Box::new(CwDemod::new(sr, 700.0, bw)))
@@ -148,10 +179,30 @@ impl DemodEngine {
     }
 }
 
+/// Longest channel-selection FIR (bounds CPU for very narrow CW filters).
+const MAX_CHANNEL_TAPS: usize = 511;
+
+/// Filter restricting a demodulated channel to its VFO bandwidth, so that audio, squelch and
+/// reported power all refer to that channel and not to the wider decimated rate.
+fn channel_filter(kind: VfoDemodKind, bandwidth_hz: u32, rate_hz: u32) -> Option<ChannelFilter> {
+    let bw = f64::from(bandwidth_hz);
+    let rate = f64::from(rate_hz);
+    let (low, high) = match kind {
+        VfoDemodKind::RawIq => return None,
+        VfoDemodKind::Usb => (100.0_f64.min(bw * 0.25), bw),
+        VfoDemodKind::Lsb => (-bw, -(100.0_f64.min(bw * 0.25))),
+        _ => (-bw * 0.5, bw * 0.5),
+    };
+    (low.abs().max(high.abs()) < rate * 0.5)
+        .then(|| ChannelFilter::new(low, high, (bw * 0.2).max(200.0), rate, MAX_CHANNEL_TAPS))
+}
+
 struct VfoChannelState {
     config: VfoChannelConfig,
+    emit_iq: bool,
     nco: Nco,
     decimator: HalfBandCascade,
+    filter: Option<ChannelFilter>,
     channel_rate_hz: u32,
     squelch: Option<SimpleSquelch>,
     demod: DemodEngine,
@@ -164,6 +215,7 @@ struct VfoChannelState {
 impl VfoChannelState {
     fn new(
         config: VfoChannelConfig,
+        options: VfoChannelOptions,
         center_freq_hz: u64,
         sample_rate_hz: u32,
         max_block_samples: usize,
@@ -183,14 +235,21 @@ impl VfoChannelState {
             let safe_th = if th.is_finite() { th } else { f32::MAX };
             SimpleSquelch::new(safe_th, config.squelch_hysteresis_db)
         });
-        let demod =
-            DemodEngine::from_kind(config.demod, channel_rate_hz, config.slice.bandwidth_hz);
+        let demod = DemodEngine::from_kind(
+            config.demod,
+            channel_rate_hz,
+            config.slice.bandwidth_hz,
+            options.de_emphasis,
+        );
+        let filter = channel_filter(config.demod, config.slice.bandwidth_hz, channel_rate_hz);
 
         let max_decim = max_block_samples.div_ceil(decimation as usize).max(64);
         Self {
             config,
+            emit_iq: options.emit_iq,
             nco,
             decimator,
+            filter,
             channel_rate_hz,
             squelch,
             demod,
@@ -205,12 +264,18 @@ impl VfoChannelState {
         let freq_offset_hz = self.config.slice.freq_hz as f64 - center_freq_hz as f64;
         self.nco = Nco::new((-freq_offset_hz) as f32, sample_rate_hz as f32);
         self.decimator.reset();
+        if let Some(f) = self.filter.as_mut() {
+            f.reset();
+        }
         self.demod.reset();
     }
 
     fn process_block(&mut self, block: &IqBlock) -> VfoOutput {
         if block.discontinuity {
             self.decimator.reset();
+            if let Some(f) = self.filter.as_mut() {
+                f.reset();
+            }
             self.demod.reset();
             if let Some(sq) = self.squelch.as_mut() {
                 sq.reset();
@@ -235,6 +300,9 @@ impl VfoChannelState {
         let n_out = self
             .decimator
             .process(&self.shift_scratch, &mut self.decim_scratch);
+        if let Some(f) = self.filter.as_mut() {
+            f.process_in_place(&mut self.decim_scratch[..n_out]);
+        }
         let decimated = &self.decim_scratch[..n_out];
 
         let raw_power_dbfs = mean_power_dbfs(decimated);
@@ -254,48 +322,28 @@ impl VfoChannelState {
 
         let mut ctcss_tone_hz = None;
         let mut iq_out = Vec::new();
-        let mut audio_out = Vec::new();
+        if self.emit_iq && !matches!(self.demod, DemodEngine::RawIq) {
+            iq_out.extend_from_slice(decimated);
+        }
 
-        match &mut self.demod {
+        let audio = &mut self.audio_scratch[..n_out];
+        let audio_len = match &mut self.demod {
             DemodEngine::RawIq => {
                 iq_out.extend_from_slice(decimated);
+                0
             }
             DemodEngine::Nfm(d) => {
-                let stats = d.process(decimated, &mut self.audio_scratch[..n_out]);
-                ctcss_tone_hz = stats.ctcss_hz;
-                audio_out.extend_from_slice(&self.audio_scratch[..n_out]);
-                if !squelch_open {
-                    audio_out.fill(0.0);
-                }
+                ctcss_tone_hz = d.process(decimated, audio).ctcss_hz;
+                n_out
             }
-            DemodEngine::Wfm(d) => {
-                let n = d.process(decimated, &mut self.audio_scratch[..n_out]);
-                audio_out.extend_from_slice(&self.audio_scratch[..n]);
-                if !squelch_open {
-                    audio_out.fill(0.0);
-                }
-            }
-            DemodEngine::Am(d) => {
-                let n = d.process(decimated, &mut self.audio_scratch[..n_out]);
-                audio_out.extend_from_slice(&self.audio_scratch[..n]);
-                if !squelch_open {
-                    audio_out.fill(0.0);
-                }
-            }
-            DemodEngine::Ssb(d) => {
-                let n = d.process(decimated, &mut self.audio_scratch[..n_out]);
-                audio_out.extend_from_slice(&self.audio_scratch[..n]);
-                if !squelch_open {
-                    audio_out.fill(0.0);
-                }
-            }
-            DemodEngine::Cw(d) => {
-                let n = d.process(decimated, &mut self.audio_scratch[..n_out]);
-                audio_out.extend_from_slice(&self.audio_scratch[..n]);
-                if !squelch_open {
-                    audio_out.fill(0.0);
-                }
-            }
+            DemodEngine::Wfm(d) => d.process(decimated, audio),
+            DemodEngine::Am(d) => d.process(decimated, audio),
+            DemodEngine::Ssb(d) => d.process(decimated, audio),
+            DemodEngine::Cw(d) => d.process(decimated, audio),
+        };
+        let mut audio_out = audio[..audio_len].to_vec();
+        if !squelch_open {
+            audio_out.fill(0.0);
         }
 
         self.blocks_processed = self.blocks_processed.saturating_add(1);
@@ -398,6 +446,15 @@ impl MultiVfoChannelizer {
     /// Attach a [`VfoChannelConfig`], verifying the zero-retune `±0.42 * Fs` constraint
     /// and rejecting duplicate `slice_id` values.
     pub fn add_channel(&mut self, config: VfoChannelConfig) -> Result<(), ChannelizerError> {
+        self.add_channel_with(config, VfoChannelOptions::default())
+    }
+
+    /// [`Self::add_channel`] with explicit [`VfoChannelOptions`].
+    pub fn add_channel_with(
+        &mut self,
+        config: VfoChannelConfig,
+        options: VfoChannelOptions,
+    ) -> Result<(), ChannelizerError> {
         if self
             .channels
             .iter()
@@ -420,6 +477,7 @@ impl MultiVfoChannelizer {
         }
         let state = VfoChannelState::new(
             config,
+            options,
             self.center_freq_hz,
             self.sample_rate_hz,
             self.max_block_samples,

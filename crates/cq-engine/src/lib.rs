@@ -3,8 +3,10 @@
 //! `SigMF` v1.0.0 pre-trigger Instant Replay, autonomous `watch`, WAV/Opus recording,
 //! and supervised `TxPipeline`.
 
+pub mod audio_chain;
 pub mod bandplan;
 pub mod channelizer;
+pub mod live;
 pub mod recorder;
 pub mod replay;
 pub mod sgp4;
@@ -17,14 +19,20 @@ use cq_protocol::{DeviceInfo, LeasePriority};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use audio_chain::{AudioChain, ChannelReading, ChannelSettings, LiveMode, LIVE_AUDIO_RATE_HZ};
 pub use bandplan::{
     BandAllocation, BandLookup, BandSegment, Bandplan, BandplanError, BandplanMeta, RepeaterEntry,
     RepeaterMatch, UtilityService, DEFAULT_REPEATER_TOLERANCE_HZ,
 };
 
 pub use channelizer::{
-    within_usable_passband, ChannelizerError, MultiVfoChannelizer, VfoChannelConfig, VfoDemodKind,
-    VfoOutput,
+    within_usable_passband, ChannelizerError, MultiVfoChannelizer, VfoChannelConfig,
+    VfoChannelOptions, VfoDemodKind, VfoOutput,
+};
+pub use live::{
+    AudioChunk, AudioSubscription, ChannelStatus, DiskStatus, LiveError, LiveFrame, LiveHandle,
+    LivePipeline, LiveSource, LiveStats, LiveStatus, RecordingInfo, SourceClock, SourceOpener,
+    SpectrumSettings, AUDIO_CHUNK_SAMPLES,
 };
 pub use recorder::{
     AudioFormat, AudioRecorder, OpusEncoder, OpusEncoderStub, RecorderError, WavWriter,
