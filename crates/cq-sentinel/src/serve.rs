@@ -4,14 +4,14 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cq_decoders::DecoderRegistry;
 use cq_dsp::{CwModulator, SpectrumConfig, SpectrumEngine, WindowType};
@@ -1068,9 +1068,20 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
     }
 }
 
+/// Frequency range advertised by `\dump_state` and enforced by `rigctl` `F`/`\set_freq`.
+const RIGCTL_MIN_FREQ_HZ: u64 = 100_000;
+const RIGCTL_MAX_FREQ_HZ: u64 = 6_000_000_000;
+
+/// Maximum accepted `rigctl` TCP command line length before disconnecting.
+const MAX_RIGCTL_LINE_BYTES: usize = 4096;
+
 /// Process a single `rigctl` command line against shared `ServeState`.
 /// Returns `(wire_response, should_close)`.
+#[allow(clippy::too_many_lines)]
 pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) {
+    if line.trim().is_empty() {
+        return (String::new(), false);
+    }
     let Ok(cmd) = parse_rigctl_command(line) else {
         return (RigctlResponse::Report(-1).format_wire(), false);
     };
@@ -1080,6 +1091,9 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
             false,
         ),
         RigctlCommand::SetFreq(hz) => {
+            if !(RIGCTL_MIN_FREQ_HZ..=RIGCTL_MAX_FREQ_HZ).contains(&hz) {
+                return (RigctlResponse::Report(-1).format_wire(), false);
+            }
             state.center_freq_hz = hz as f64;
             let _ = state.sim.tune(hz);
             (RigctlResponse::Report(0).format_wire(), false)
@@ -1325,25 +1339,49 @@ fn handle_ws_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_
 }
 
 fn handle_rigctl_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>) {
-    let reader = match stream.try_clone() {
+    let mut reader = match stream.try_clone() {
         Ok(s) => BufReader::new(s),
         Err(_) => return,
     };
     if let Ok(mut st) = state.lock() {
         st.rigctl.client_connected = Some(true);
     }
-    for line in reader.lines() {
-        let Ok(line) = line else {
-            break;
-        };
-        let (reply, close) = {
-            let mut st = state.lock().expect("state lock");
-            handle_rigctl_line(&mut st, &line)
-        };
-        if !reply.is_empty() && stream.write_all(reply.as_bytes()).is_err() {
+    let mut buf = Vec::with_capacity(128);
+    loop {
+        buf.clear();
+        let read_res = reader
+            .by_ref()
+            .take(MAX_RIGCTL_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut buf);
+        match read_res {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if buf.len() > MAX_RIGCTL_LINE_BYTES && !buf.ends_with(b"\n") {
+            let err_reply = RigctlResponse::Report(-1).format_wire();
+            let _ = stream.write_all(err_reply.as_bytes());
+            let _ = stream.flush();
             break;
         }
-        let _ = stream.flush();
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            let err_reply = RigctlResponse::Report(-1).format_wire();
+            if stream.write_all(err_reply.as_bytes()).is_err() || stream.flush().is_err() {
+                break;
+            }
+            continue;
+        };
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        let (reply, close) = {
+            let Ok(mut st) = state.lock() else {
+                break;
+            };
+            handle_rigctl_line(&mut st, trimmed)
+        };
+        if !reply.is_empty()
+            && (stream.write_all(reply.as_bytes()).is_err() || stream.flush().is_err())
+        {
+            break;
+        }
         if close {
             break;
         }
@@ -1353,13 +1391,57 @@ fn handle_rigctl_client(mut stream: TcpStream, state: &Arc<Mutex<ServeState>>) {
     }
 }
 
-fn write_session_file(path: &PathBuf, info: &SessionInfo) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+static SESSION_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically write `session.json` via a uniquely named sibling temp file
+/// (restricted to `0o600` on Unix), synced to disk, and renamed into place.
+pub fn write_session_file(path: &Path, info: &SessionInfo) -> io::Result<()> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {
+            fs::create_dir_all(p)?;
+            p
+        }
+        _ => Path::new("."),
+    };
+    let json = serde_json::to_string_pretty(info)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+
+    let seq = SESSION_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("session.json");
+    let tmp_path = parent.join(format!(
+        ".{file_name}.{}.{nanos}.{seq}.tmp",
+        std::process::id()
+    ));
+
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
-    if let Ok(json) = serde_json::to_string_pretty(info) {
-        let _ = fs::write(path, json);
+
+    let mut file = opts.open(&tmp_path)?;
+    let write_res = (|| -> io::Result<()> {
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
+    Ok(())
 }
 
 /// Remove `session.json` idempotently.
@@ -1431,7 +1513,12 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         thin_stream: cfg.thin_stream,
         safety_mode: McpSafetyMode::RxOnly,
     };
-    write_session_file(&session_path, &session_info);
+    if let Err(err) = write_session_file(&session_path, &session_info) {
+        eprintln!(
+            "cq-sentinel serve: warning: failed to write session file {}: {err}",
+            session_path.display()
+        );
+    }
 
     if cfg.json_ready {
         println!(
@@ -2476,6 +2563,240 @@ mod tests {
         drop(c1_tx);
         drop(c2_rx);
         drop(c2_tx);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_session_file_is_atomic_restrictive_and_leaves_no_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "cq-sentinel-atomic-session-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let session_path = dir.join("nested").join("session.json");
+        let make_info = |port: u16| SessionInfo {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            pid: std::process::id(),
+            ws_url: format!("ws://127.0.0.1:{port}"),
+            ws_port: port,
+            rigctl_port: Some(4532),
+            thin_stream: false,
+            safety_mode: McpSafetyMode::RxOnly,
+        };
+
+        let first = make_info(5259);
+        write_session_file(&session_path, &first).expect("initial atomic write");
+        assert_eq!(
+            crate::mcp::load_session_info(&session_path),
+            Some(first.clone())
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&session_path)
+                .expect("stat session.json")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "session.json must have 0o600 permissions");
+        }
+
+        // No leftover .tmp files in parent directory.
+        let parent = session_path.parent().expect("parent");
+        let entries: Vec<_> = fs::read_dir(parent)
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries, vec!["session.json".to_string()]);
+
+        // Failed rename (target is a directory) returns Err and cleans up temp file.
+        assert!(write_session_file(parent, &first).is_err());
+        let after_fail: Vec<_> = fs::read_dir(dir.as_path())
+            .expect("read_dir parent")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(after_fail, vec!["nested".to_string()]);
+
+        // Concurrent writer + reader never observe empty or partial JSON.
+        let done = Arc::new(AtomicBool::new(false));
+        let reader_done = Arc::clone(&done);
+        let reader_path = session_path.clone();
+        let reader = thread::spawn(move || {
+            let mut reads = 0usize;
+            while !reader_done.load(Ordering::Relaxed) {
+                match fs::read_to_string(&reader_path) {
+                    Ok(raw) => {
+                        let parsed: SessionInfo =
+                            serde_json::from_str(&raw).expect("never observe partial JSON");
+                        assert!(parsed.ws_port == 5259 || parsed.ws_port == 5260);
+                        reads += 1;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => panic!("unexpected read error: {err}"),
+                }
+            }
+            reads
+        });
+
+        for i in 0..80u16 {
+            let port = if i % 2 == 0 { 5259 } else { 5260 };
+            write_session_file(&session_path, &make_info(port)).expect("atomic overwrite");
+        }
+        done.store(true, Ordering::Relaxed);
+        let reads = reader.join().expect("reader thread");
+        assert!(reads > 0, "expected reader to observe session.json");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handle_rigctl_line_handles_empty_malformed_and_out_of_range_frequencies() {
+        let mut st = ServeState::new(5259, "127.0.0.1".to_string(), 4532, true);
+        let initial_freq = st.center_freq_hz;
+
+        // Empty / whitespace-only lines emit no reply and keep connection open.
+        for blank in ["", "   ", "\t"] {
+            assert_eq!(handle_rigctl_line(&mut st, blank), (String::new(), false));
+        }
+
+        // Malformed commands return RPRT -1\n without closing or mutating state.
+        for bad in [
+            "Z",
+            "M FM",
+            "F",
+            "F not_a_num",
+            "F -145000000",
+            "F NaN",
+            "F inf",
+            "S 2 VFOA",
+            "L SQL abc",
+            "l",
+        ] {
+            assert_eq!(
+                handle_rigctl_line(&mut st, bad),
+                ("RPRT -1\n".to_string(), false),
+                "for command {bad:?}"
+            );
+            assert_eq!(st.center_freq_hz, initial_freq);
+        }
+
+        // Out-of-range frequencies outside \dump_state bounds [100 kHz, 6 GHz] are rejected.
+        for oob in ["F 0", "F 99999", "F 6000000001", "F 1e20"] {
+            assert_eq!(
+                handle_rigctl_line(&mut st, oob),
+                ("RPRT -1\n".to_string(), false),
+                "for out-of-range command {oob:?}"
+            );
+            assert_eq!(st.center_freq_hz, initial_freq);
+        }
+
+        // Exact lower and upper advertised boundaries are accepted.
+        assert_eq!(
+            handle_rigctl_line(&mut st, "F 100000"),
+            ("RPRT 0\n".to_string(), false)
+        );
+        assert_eq!(st.center_freq_hz, 100_000.0);
+        assert_eq!(
+            handle_rigctl_line(&mut st, "F 6000000000"),
+            ("RPRT 0\n".to_string(), false)
+        );
+        assert_eq!(st.center_freq_hz, 6_000_000_000.0);
+
+        // Both short and long quit forms request clean disconnect.
+        assert_eq!(handle_rigctl_line(&mut st, "q"), (String::new(), true));
+        assert_eq!(handle_rigctl_line(&mut st, "\\quit"), (String::new(), true));
+    }
+
+    #[test]
+    fn rigctl_tcp_handles_burst_empty_lines_malformed_invalid_utf8_and_clean_disconnect() {
+        let dir = std::env::temp_dir().join(format!(
+            "cq-sentinel-rigctl-edge-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let session_path = dir.join("session.json");
+        let shutdown = ServeShutdownHandle::new();
+        let trigger = shutdown.clone();
+        let cfg = ServeConfig {
+            ws_host: "127.0.0.1".to_string(),
+            ws_port: 0,
+            rigctl_host: "127.0.0.1".to_string(),
+            rigctl_port: 0,
+            enable_rigctl: true,
+            thin_stream: false,
+            session_path: Some(session_path.clone()),
+            json_ready: false,
+        };
+
+        let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let info = loop {
+            if let Some(info) = crate::mcp::load_session_info(&session_path) {
+                break info;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for serve");
+            thread::sleep(Duration::from_millis(10));
+        };
+        let rigctl_port = info.rigctl_port.expect("rigctl port");
+
+        // 1. Multi-command burst with blank lines, CRLF, out-of-range F, malformed cmd, valid ops, and q.
+        let mut s1 = TcpStream::connect(("127.0.0.1", rigctl_port)).expect("connect rigctl 1");
+        s1.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        s1.write_all(
+            b"\n   \r\nF 99999\r\nZ\nF 145500000\nf\nM FM 12500\r\nm\nF 6000000001\nf\nq\n",
+        )
+        .expect("write burst");
+        s1.flush().expect("flush burst");
+        let mut out1 = String::new();
+        s1.read_to_string(&mut out1).expect("read burst until EOF");
+        assert_eq!(
+            out1,
+            "RPRT -1\nRPRT -1\nRPRT 0\n145500000\nRPRT 0\nFM\n12500\nRPRT -1\n145500000\n"
+        );
+
+        // 2. Invalid UTF-8 line returns RPRT -1 and leaves connection usable for follow-up commands.
+        let mut s2 = TcpStream::connect(("127.0.0.1", rigctl_port)).expect("connect rigctl 2");
+        s2.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let mut r2 = BufReader::new(s2.try_clone().expect("clone"));
+        s2.write_all(&[0xff, 0xfe, b'\n']).expect("write bad utf8");
+        s2.flush().expect("flush");
+        let mut line = String::new();
+        r2.read_line(&mut line).expect("read utf8 err");
+        assert_eq!(line, "RPRT -1\n");
+        s2.write_all(b"f\nq\n").expect("write follow-up");
+        s2.flush().expect("flush");
+        line.clear();
+        r2.read_line(&mut line).expect("read freq");
+        assert_eq!(line, "145500000\n");
+        line.clear();
+        assert_eq!(r2.read_line(&mut line).expect("read eof"), 0);
+
+        // 3. Oversized line (> MAX_RIGCTL_LINE_BYTES) returns RPRT -1 and closes cleanly.
+        let mut s3 = TcpStream::connect(("127.0.0.1", rigctl_port)).expect("connect rigctl 3");
+        s3.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        s3.write_all(&vec![b'A'; MAX_RIGCTL_LINE_BYTES + 128])
+            .expect("write oversized");
+        s3.flush().expect("flush");
+        let mut out3 = String::new();
+        s3.read_to_string(&mut out3).expect("read oversized reply");
+        assert_eq!(out3, "RPRT -1\n");
+
+        trigger.request_shutdown();
+        let exit = handle.join().expect("serve thread exits cleanly");
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(!session_path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }
