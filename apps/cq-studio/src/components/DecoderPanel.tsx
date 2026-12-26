@@ -10,13 +10,14 @@ import {
   formatDecoderEventsCsv,
   formatDecoderEventsJsonl,
 } from "../lib/exportFormat";
+import { canUseVfo } from "../lib/decoderPlan";
 
 export interface DecoderPanelProps {
   decoders: DecoderStatus[];
   events: DecoderEventRow[];
   connected: boolean;
   simulated?: boolean;
-  onToggleDecoder: (decoder: DecoderStatus) => void;
+  onToggleDecoder: (decoder: DecoderStatus, onVfo?: boolean) => void;
   onClearEvents: () => void;
 }
 
@@ -47,6 +48,9 @@ export default function DecoderPanel({
   const [filter, setFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [minSnrInput, setMinSnrInput] = useState<string>("");
+
+  // The last NOAA APT satellites were switched off in 2025.
+  const shown = decoders.filter((d) => d.module !== "noaa-apt");
 
   const counts = useMemo(() => summarizeDecoderCounts(events), [events]);
 
@@ -119,7 +123,7 @@ export default function DecoderPanel({
             {isFiltered
               ? `${filteredEvents.length} / ${counts.total}`
               : `${counts.total}`}{" "}
-            events · {decoders.length} modules
+            events · {decoders.filter((d) => d.enabled).length} active
           </span>
           <button
             type="button"
@@ -220,9 +224,7 @@ export default function DecoderPanel({
               <tr>
                 <td colSpan={5} className="empty-row muted">
                   {events.length === 0 ? (
-                    <>
-                      No live <code>SCON</code> or decoder events received yet.
-                    </>
+                    "No messages yet."
                   ) : (
                     "No decoder events match the active filter."
                   )}
@@ -256,21 +258,43 @@ export default function DecoderPanel({
         </table>
       </div>
 
-      {decoders.length > 0 && (
-        <div className="decoder-chips" aria-label="Registered decoders">
-          {decoders.map((dec) => (
-            <button
-              key={dec.instance}
-              type="button"
-              className={`pill decoder-toggle ${dec.enabled ? "pill-on" : "pill-off"}`}
-              disabled={!connected}
-              aria-pressed={dec.enabled}
-              onClick={() => onToggleDecoder(dec)}
-              title={`${dec.module} (${dec.instance}) — click to ${dec.enabled ? "disable" : "enable"}`}
-            >
-              {dec.module.toUpperCase()} {dec.enabled ? "ON" : "OFF"}
-            </button>
-          ))}
+      {shown.length > 0 && (
+        <div className="decoder-grid" role="group" aria-label="Decoders">
+          {shown.map((dec) => {
+            const freqs = dec.enabled && dec.frequencies?.length ? dec.frequencies : null;
+            const freqHz = freqs?.[0] ?? dec.defaultFrequency;
+            const blocked = !dec.enabled && dec.unavailable !== undefined;
+            return (
+              <div key={dec.instance} className={`decoder-cell${dec.enabled ? " decoder-cell-on" : ""}`}>
+                <button
+                  type="button"
+                  className="decoder-main"
+                  disabled={!connected || blocked}
+                  aria-pressed={dec.enabled}
+                  title={dec.unavailable ?? (dec.enabled ? "Stop" : "Tune and decode")}
+                  onClick={() => onToggleDecoder(dec)}
+                >
+                  <span className="decoder-name">{dec.module.toUpperCase()}</span>
+                  <span className="decoder-freq">
+                    {blocked ? "out of range" : freqHz ? (freqHz / 1e6).toFixed(3) : "—"}
+                  </span>
+                  {dec.enabled && <span className="decoder-count">{dec.messageCount ?? 0}</span>}
+                </button>
+                {!dec.enabled && canUseVfo(dec) && (
+                  <button
+                    type="button"
+                    className="decoder-vfo"
+                    disabled={!connected}
+                    title="Decode at the current VFO frequency"
+                    aria-label={`Decode ${dec.module.toUpperCase()} at the VFO frequency`}
+                    onClick={() => onToggleDecoder(dec, true)}
+                  >
+                    VFO
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </section>

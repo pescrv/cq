@@ -1102,7 +1102,7 @@ impl ServeState {
             audio_vfo: self.audio_vfo.clone(),
             vfos: self.vfos.clone(),
             radio: self.radio.clone(),
-            decoders: Some(self.decoders.statuses()),
+            decoders: Some(self.decoders.statuses(&self.live)),
             replay: Some(ReplayState {
                 enabled: disk.replay_seconds.is_some(),
                 seconds: self.replay.seconds,
@@ -2115,7 +2115,7 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
         BridgeRpcCall::DecodersList => BridgeRpcResponse::success(
             id,
             DecodersListResult {
-                decoders: state.decoders.statuses(),
+                decoders: state.decoders.statuses(&state.live),
             },
         )
         .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
@@ -3698,7 +3698,7 @@ mod tests {
                 false,
             ),
             ("decoders.activate", json!({"module": "cw"}), true),
-            ("decoders.activate", json!({"module": "meteor-lrpt"}), false),
+            ("decoders.activate", json!({"module": "meteor-lrpt"}), true),
             (
                 "decoders.activate",
                 json!({"module": "aprs", "freqHz": 1_000_000}),
@@ -3721,6 +3721,12 @@ mod tests {
                 assert_eq!(result["simulated"], true, "{method} must be labelled");
             }
         }
+        rpc(
+            &mut st,
+            "decoders.setEnabled",
+            json!({"instance": "meteor-lrpt", "enabled": false}),
+        )
+        .expect("meteor off");
         // Nothing that failed left a trace.
         let snap = rpc(&mut st, "engine.getState", Value::Null).expect("state");
         assert_eq!(snap["centerFreq"], json!(145_500_000.0));
@@ -5385,6 +5391,28 @@ mod tests {
             256_000,
         );
         (st, tone, log)
+    }
+
+    #[test]
+    fn decoders_report_where_to_tune_and_what_the_receiver_cannot_reach() {
+        let (mut st, _, _) = radio_state(0.0, 0.1);
+        let list = rpc(&mut st, "decoders.list", Value::Null).expect("list");
+        let get = |id: &str| {
+            list["decoders"]
+                .as_array()
+                .expect("decoders")
+                .iter()
+                .find(|d| d["instance"] == id)
+                .cloned()
+                .expect("decoder")
+        };
+        assert_eq!(get("adsb")["defaultFrequency"], 1_090_000_000);
+        assert_eq!(get("ais")["defaultFrequency"], 162_000_000);
+        assert!(get("adsb").get("unavailable").is_none());
+        assert_eq!(
+            get("ft8")["unavailable"],
+            "7.074 MHz is outside this receiver's range (24-1766 MHz)"
+        );
     }
 
     #[test]

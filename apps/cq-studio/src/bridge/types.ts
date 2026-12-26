@@ -128,6 +128,8 @@ export interface DecoderStatus {
   messageCount?: number;
   droppedBlocks?: number;
   lastError?: string;
+  defaultFrequency?: number;
+  unavailable?: string;
 }
 
 export interface ReplayState {

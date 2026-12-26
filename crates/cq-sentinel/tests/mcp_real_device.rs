@@ -406,11 +406,6 @@ fn mcp_sigmf_decodes_real_aprs_listens_and_enforces_bounds() {
         "expected decoded APRS frames from SigMF: {dec}"
     );
 
-    // meteor-lrpt remains honestly unimplemented.
-    let (lrpt, is_err) = client.call_tool("rf_decode", &json!({ "protocol": "meteor-lrpt" }));
-    assert!(is_err);
-    assert_eq!(lrpt["implemented"], false);
-
     // Listen writes a real 48 kHz mono WAV with non-silent demodulated audio.
     let (listen, is_err) = client.call_tool(
         "rf_listen",

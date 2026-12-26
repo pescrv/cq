@@ -316,10 +316,10 @@ impl SdrBackend for RtlTcpSource {
                     "rtl_tcp direct-sampling frequency {center_freq_hz} Hz exceeds {RTLSDR_DIRECT_SAMPLING_MAX_HZ} Hz"
                 )));
             }
-        } else if center_freq_hz == 0 || center_freq_hz > self.info.max_freq_hz {
+        } else if !(self.info.min_freq_hz..=self.info.max_freq_hz).contains(&center_freq_hz) {
             return Err(HwError::Protocol(format!(
-                "rtl_tcp frequency {center_freq_hz} Hz out of range (1..={} Hz)",
-                self.info.max_freq_hz
+                "rtl_tcp frequency {center_freq_hz} Hz out of range ({}..={} Hz)",
+                self.info.min_freq_hz, self.info.max_freq_hz
             )));
         }
         self.send_command(RtlTcpCommand::SetFreq(freq_u32))?;
@@ -771,6 +771,7 @@ mod tests {
         ));
 
         // Direct sampling allows HF frequencies up to 28.8 MHz and rejects higher.
+        assert!(client.tune(7_074_000).is_err(), "below the R820T range");
         client.set_direct_sampling(2).expect("direct sampling on");
         assert!(matches!(client.tune(28_800_001), Err(HwError::Protocol(_))));
         client.tune(7_074_000).expect("hf direct tune");

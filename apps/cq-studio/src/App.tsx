@@ -33,9 +33,16 @@ import {
   parseRetryDelayMs,
 } from "./lib/connectionHealth";
 import { activeVisualDecoders } from "./lib/decoderFilter";
+import { decodersToStop, planDecoder, type ReceiverSettings } from "./lib/decoderPlan";
 import { formatByteRate } from "./lib/exportFormat";
 import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
-import { findSeekPeak, SEEK_THRESHOLD_DB } from "./lib/seek";
+import {
+  SpectrumAverager,
+  findStations,
+  nextStation,
+  seekGuardHz,
+  seekHops,
+} from "./lib/seek";
 import {
   DEFAULT_SYNC_RATE_HZ,
   SYNC_RATE_PRESETS,
@@ -59,6 +66,8 @@ import {
   validateWsUrl,
 } from "./lib/wsUrl";
 
+/** How long a seek waits for settled spectrum lines on one frequency. */
+const SEEK_FRAME_TIMEOUT_MS = 4000;
 const MAX_DECODER_EVENTS = 200;
 
 function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
@@ -88,7 +97,8 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
     typeof data.callsign === "string"
       ? `${data.callsign}${typeof data.summary === "string" ? ` · ${data.summary}` : ""}`
       : typeof data.message === "string"
-        ? data.message
+        ? // Time and frequency have their own columns.
+          data.message.replace(/^\S+Z\s+\d+ Hz\s+/, "")
         : typeof data.summary === "string"
           ? data.summary
           : typeof data.payload === "string"
@@ -147,6 +157,9 @@ export default function App() {
   const [stepHz, setStepHz] = useState(DEFAULT_TUNING_STEP_HZ);
   const [bookmarkFormOpen, setBookmarkFormOpen] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [seekDirection, setSeekDirection] = useState<-1 | 1 | null>(null);
+  const averagerRef = useRef(new SpectrumAverager());
+  const seekCancelRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     return () => {
@@ -282,6 +295,7 @@ export default function App() {
           switch (frame.magic) {
             case "SFFT":
               setLastSfft(frame);
+              averagerRef.current.push(frame);
               break;
             case "SMTR":
               setLastSmtr(frame);
@@ -352,11 +366,30 @@ export default function App() {
   const handleStartSource = () => runRpc((c) => c.startSource());
   const handleStopSource = () => runRpc((c) => c.stopSource());
 
+  /** Receiver settings from before the first decoder retuned it. */
+  const beforeDecodersRef = useRef<ReceiverSettings | null>(null);
+
+  /** The user tuned away from the decoders' spectrum: undo their gain, keep the new frequency. */
+  const leaveDecoders = useCallback(
+    async (client: CqBridgeClient, freqHz: number) => {
+      const before = beforeDecodersRef.current;
+      const span = engineState?.sampleRate ?? 0;
+      if (!before || Math.abs(freqHz - (engineState?.centerFreq ?? 0)) < span / 2) return;
+      beforeDecodersRef.current = null;
+      if (before.gain) await client.setSourceParam(before.gain.key, before.gain.value);
+    },
+    [engineState?.centerFreq, engineState?.sampleRate],
+  );
+
   const handleTune = useCallback(
     (freqHz: number) => {
-      runRpc((c) => c.tune(freqHz, engineState?.selectedVfo));
+      seekCancelRef.current?.();
+      runRpc(async (c) => {
+        await c.tune(freqHz, engineState?.selectedVfo);
+        await leaveDecoders(c, freqHz);
+      });
     },
-    [runRpc, engineState?.selectedVfo],
+    [runRpc, leaveDecoders, engineState?.selectedVfo],
   );
 
   const handleSetMode = useCallback(
@@ -370,14 +403,16 @@ export default function App() {
     (entry: BookmarkEntry) => {
       const client = clientRef.current;
       if (!client) return;
+      seekCancelRef.current?.();
       setLastError(null);
       void client
         .tune(entry.freqHz, engineState?.selectedVfo)
         .then(() => client.setRadioMode(entry.mode, engineState?.radio.instance))
+        .then(() => leaveDecoders(client, entry.freqHz))
         .then(() => refreshState(client))
         .catch((err) => setLastError(err instanceof Error ? err.message : String(err)));
     },
-    [engineState?.selectedVfo, engineState?.radio.instance, refreshState],
+    [engineState?.selectedVfo, engineState?.radio.instance, leaveDecoders, refreshState],
   );
 
   const handleSetSquelch = (enabled: boolean, levelDb: number) => {
@@ -406,8 +441,46 @@ export default function App() {
     runRpc((c) => c.configureAudio(enabled, engineState?.selectedVfo), false);
   };
 
-  const handleToggleDecoder = (dec: DecoderStatus) => {
-    runRpc((c) => c.setDecoderEnabled(dec.instance, !dec.enabled));
+  const restoreReceiver = async (client: CqBridgeClient) => {
+    const before = beforeDecodersRef.current;
+    beforeDecodersRef.current = null;
+    if (!before) return;
+    await client.tune(before.freqHz, engineState?.selectedVfo);
+    if (before.gain) await client.setSourceParam(before.gain.key, before.gain.value);
+  };
+
+  const handleToggleDecoder = (dec: DecoderStatus, onVfo = false) => {
+    seekCancelRef.current?.();
+    const state = engineState;
+    if (!state) return;
+    const decoders = state.decoders ?? [];
+    runRpc(async (c) => {
+      try {
+        if (dec.enabled) {
+          await c.setDecoderEnabled(dec.instance, false);
+          if (!decoders.some((d) => d.enabled && d.instance !== dec.instance)) await restoreReceiver(c);
+          return;
+        }
+        const plan = planDecoder(dec, state, onVfo);
+        if (plan.tuneHz !== null) {
+          for (const other of decodersToStop(decoders, plan.tuneHz, plan.sampleRateHz)) {
+            await c.setDecoderEnabled(other, false);
+          }
+          beforeDecodersRef.current ??= plan.before;
+          await c.tune(plan.tuneHz, state.selectedVfo);
+          const gain = plan.gain ?? beforeDecodersRef.current.gain;
+          if (gain) await c.setSourceParam(gain.key, gain.value);
+        }
+        try {
+          await c.setDecoderEnabled(dec.instance, true, plan.decodeHz ?? undefined);
+        } catch (err) {
+          if (plan.tuneHz !== null) await restoreReceiver(c);
+          throw err;
+        }
+      } finally {
+        await refreshState(c);
+      }
+    }, false);
   };
 
   const isConnected = connState === "connected";
@@ -436,6 +509,16 @@ export default function App() {
 
     return () => window.clearInterval(timer);
   }, [isConnected, isSourceRunning, waterfallFrozen, syncRateHz]);
+
+  // Keeps the per-decoder message counters current.
+  const anyDecoderEnabled = (engineState?.decoders ?? []).some((d) => d.enabled);
+  useEffect(() => {
+    if (!isConnected || !anyDecoderEnabled) return;
+    const timer = window.setInterval(() => {
+      if (clientRef.current) void refreshState(clientRef.current);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [isConnected, anyDecoderEnabled, refreshState]);
 
   const latencyTier = classifyLatencyHealth(pingRttMs);
   const connBadgeLabel = formatConnectionBadgeLabel(
@@ -521,6 +604,77 @@ export default function App() {
     ],
   );
 
+  /** Tune to the next station, moving on through the band when the visible span has no more. */
+  const handleSeek = async (direction: -1 | 1) => {
+    const client = clientRef.current;
+    if (!client || !engineState?.running || centerFreq === undefined) return;
+    // A second press stops a running seek.
+    if (seekCancelRef.current) {
+      seekCancelRef.current();
+      return;
+    }
+    let cancelled = false;
+    seekCancelRef.current = () => {
+      cancelled = true;
+    };
+    setSeekDirection(direction);
+    setLastError(null);
+    const averager = averagerRef.current;
+    const averageAt = async (centerHz: number | null) => {
+      const deadline = Date.now() + SEEK_FRAME_TIMEOUT_MS;
+      while (!cancelled && clientRef.current === client && Date.now() < deadline) {
+        const avg = averager.average();
+        if (avg && (centerHz === null || Math.abs(avg.centerFreqHz - centerHz) < 1)) return avg;
+        await new Promise((resolve) => window.setTimeout(resolve, 50));
+      }
+      return null;
+    };
+    const vfo = engineState.selectedVfo;
+    const offsetHz = activeVfo?.offset ?? 0;
+    const mode = engineState.radio.mode ?? "NFM";
+    const guardHz = seekGuardHz(mode, activeVfo?.bandwidth ?? engineState.radio.bandwidth ?? 0);
+    const decoding = (engineState.decoders ?? []).some((d) => d.enabled);
+    const startHz = centerFreq;
+    let moved = false;
+    try {
+      const here = await averageAt(null);
+      if (!here) {
+        if (!cancelled) setLastError("Seek: no spectrum is arriving.");
+        return;
+      }
+      let target = nextStation(findStations(here, mode), startHz + offsetHz, direction, guardHz);
+      // Moving the receiver would stop active decoders, so then only the visible span counts.
+      const hops = decoding ? [] : seekHops(mode, startHz, here.sampleRateHz, direction);
+      for (const centerHz of hops) {
+        if (target !== null || cancelled) break;
+        moved = true;
+        await client.tune(centerHz, vfo);
+        const span = await averageAt(centerHz);
+        if (!span) break;
+        const edge = direction > 0 ? -Infinity : Infinity;
+        target = nextStation(
+          findStations(span, mode).filter((f) => Math.abs(f - startHz - offsetHz) > guardHz),
+          edge,
+          direction,
+          guardHz,
+        );
+      }
+      if (cancelled) return;
+      if (target !== null) {
+        await client.tune(target - offsetHz, vfo);
+      } else {
+        if (moved) await client.tune(startHz, vfo);
+        setLastError(decoding ? "Seek: no other signal in view." : "Seek: no other signal found.");
+      }
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    } finally {
+      seekCancelRef.current = null;
+      setSeekDirection(null);
+      if (clientRef.current === client) await refreshState(client);
+    }
+  };
+
   useEffect(() => {
     const onKeyDown = (ev: globalThis.KeyboardEvent) => {
       // The modal owns the keyboard (and its native Escape) while open.
@@ -559,20 +713,9 @@ export default function App() {
       if (ev.defaultPrevented) return;
 
       if (action.type === "seek") {
-        if (!isConnected || centerFreq === undefined || !lastSfft) return;
+        if (!isConnected || centerFreq === undefined) return;
         ev.preventDefault();
-        const offsetHz = activeVfo?.offset ?? 0;
-        const peak = findSeekPeak(lastSfft, centerFreq + offsetHz, action.direction, {
-          guardHz: (activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0) / 2,
-        });
-        if (peak === null) {
-          setLastError(
-            `Seek: no signal ${SEEK_THRESHOLD_DB} dB above the noise floor further ${action.direction > 0 ? "right" : "left"} in the visible span.`,
-          );
-          return;
-        }
-        // Tuning moves the center, so keep the VFO offset on the peak.
-        handleTune(peak - offsetHz);
+        void handleSeek(action.direction);
         return;
       }
 
@@ -594,9 +737,9 @@ export default function App() {
     audio,
     bookmarkFormOpen,
     engineState?.radio.bandwidth,
-    lastSfft,
     settingsOpen,
     centerFreq,
+    engineState,
     handleTune,
     isConnected,
     lastError,
@@ -791,6 +934,8 @@ export default function App() {
             audioMuted={audio.muted}
             audioVolume={audio.volume}
             stepHz={stepHz}
+            seekDirection={seekDirection}
+            onSeek={(direction) => void handleSeek(direction)}
             onStepChange={setStepHz}
             onTune={handleTune}
             onSetMode={handleSetMode}
