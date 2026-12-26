@@ -192,7 +192,14 @@ impl Default for OqpskDemodConfig {
 
 /// Generates unit-energy Root-Raised-Cosine (RRC) filter taps.
 pub fn rrc_taps(sps: f64, alpha: f64, span_symbols: usize) -> Vec<f32> {
-    let half = (sps * span_symbols as f64 / 2.0).round() as usize;
+    if !sps.is_finite() || sps <= 0.0 || !alpha.is_finite() || span_symbols == 0 {
+        return vec![1.0];
+    }
+    let half_f = (sps * span_symbols as f64 * 0.5).round();
+    if !half_f.is_finite() || half_f < 0.0 || half_f > 4096.0 {
+        return vec![1.0];
+    }
+    let half = half_f as usize;
     let len = half * 2 + 1;
     let mut taps = Vec::with_capacity(len);
     let four_alpha = 4.0 * alpha;
@@ -215,6 +222,9 @@ pub fn rrc_taps(sps: f64, alpha: f64, span_symbols: usize) -> Vec<f32> {
     }
 
     let energy: f32 = taps.iter().map(|t| t * t).sum::<f32>().sqrt();
+    if !energy.is_finite() || taps.iter().any(|t| !t.is_finite()) {
+        return vec![1.0];
+    }
     if energy > 1e-9 {
         for t in &mut taps {
             *t /= energy;
@@ -283,6 +293,24 @@ pub struct OqpskDemodulator {
 
 impl OqpskDemodulator {
     pub fn new(config: OqpskDemodConfig) -> Self {
+        let config = OqpskDemodConfig {
+            rrc_alpha: if config.rrc_alpha.is_finite() {
+                config.rrc_alpha.clamp(0.0, 1.0)
+            } else {
+                0.6
+            },
+            costas_bw: if config.costas_bw.is_finite() && config.costas_bw >= 0.0 {
+                config.costas_bw
+            } else {
+                0.0
+            },
+            gardner_gain: if config.gardner_gain.is_finite() && config.gardner_gain >= 0.0 {
+                config.gardner_gain
+            } else {
+                0.0
+            },
+            ..config
+        };
         let sps = (f64::from(config.sample_rate_hz) / config.symbol_rate.baud()).max(2.0);
         let taps = rrc_taps(sps, f64::from(config.rrc_alpha), config.rrc_span_symbols);
         let n_taps = taps.len();
@@ -339,16 +367,8 @@ impl OqpskDemodulator {
         self.lock_metric = 0.0;
     }
 
-    /// Demodulates interleaved complex IQ `[I0, Q0, ...]` into aligned soft OQPSK symbol pairs.
-    pub fn push_iq(&mut self, iq: &[f32]) -> Vec<(f32, f32)> {
-        let count = iq.len() / 2;
-        if count == 0 || self.config.sample_rate_hz == 0 {
-            return Vec::new();
-        }
-        let sps = f64::from(self.config.sample_rate_hz) / self.config.symbol_rate.baud();
-        let half_sps = sps * 0.5;
+    fn filter_iq_into_buf(&mut self, iq: &[f32], count: usize) {
         let n_taps = self.taps.len();
-
         self.filtered_buf.clear();
         self.filtered_buf.reserve(count);
 
@@ -369,9 +389,14 @@ impl OqpskDemodulator {
             let derot_i = re.mul_add(c as f32, im * s as f32);
             let derot_q = im.mul_add(c as f32, -re * s as f32);
 
-            // RRC matched FIR filter
-            self.delay_i[self.delay_pos] = derot_i;
-            self.delay_q[self.delay_pos] = derot_q;
+            // RRC matched FIR filter (guard against finite-input overflow like f32::MAX)
+            if derot_i.is_finite() && derot_q.is_finite() {
+                self.delay_i[self.delay_pos] = derot_i;
+                self.delay_q[self.delay_pos] = derot_q;
+            } else {
+                self.delay_i[self.delay_pos] = 0.0;
+                self.delay_q[self.delay_pos] = 0.0;
+            }
             let mut acc_i = 0.0f32;
             let mut acc_q = 0.0f32;
             let mut idx = self.delay_pos;
@@ -383,6 +408,20 @@ impl OqpskDemodulator {
             self.delay_pos = (self.delay_pos + 1) % n_taps;
             self.filtered_buf.push((acc_i, acc_q));
         }
+    }
+
+    /// Demodulates interleaved complex IQ `[I0, Q0, ...]` into aligned soft OQPSK symbol pairs.
+    pub fn push_iq(&mut self, iq: &[f32]) -> Vec<(f32, f32)> {
+        let count = iq.len() / 2;
+        if count == 0 || self.config.sample_rate_hz == 0 {
+            return Vec::new();
+        }
+        let sps = f64::from(self.config.sample_rate_hz) / self.config.symbol_rate.baud();
+        if !sps.is_finite() || sps < 1.0 {
+            return Vec::new();
+        }
+        let half_sps = sps * 0.5;
+        self.filter_iq_into_buf(iq, count);
 
         // Half-symbol strobing with Gardner TED + OQPSK I/Q re-alignment
         let mut symbols = Vec::new();
@@ -413,9 +452,9 @@ impl OqpskDemodulator {
                 // Gardner timing error detector (non-data-aided)
                 let ted =
                     (sym_i - self.prev_sym_i) * self.mid_i + (sym_q - self.prev_sym_q) * self.mid_q;
-                if ted.is_finite() {
-                    self.mu = (f64::from(ted) * f64::from(self.config.gardner_gain))
-                        .clamp(-half_sps * 0.25, half_sps * 0.25);
+                let next_mu = f64::from(ted) * f64::from(self.config.gardner_gain);
+                if next_mu.is_finite() {
+                    self.mu = next_mu.clamp(-half_sps * 0.25, half_sps * 0.25);
                 }
 
                 // 4th-order / decision-directed Costas phase error detector
@@ -424,9 +463,13 @@ impl OqpskDemodulator {
                 let phase_err_raw = f64::from(sym_q * err_i - sym_i * err_q);
                 if phase_err_raw.is_finite() {
                     let phase_err = phase_err_raw.clamp(-1.0, 1.0);
-                    self.carrier_freq =
+                    let next_freq =
                         (self.carrier_freq + self.costas_integ * phase_err).clamp(-0.2, 0.2);
-                    self.carrier_phase += self.carrier_freq + self.costas_prop * phase_err;
+                    let next_phase = self.carrier_phase + next_freq + self.costas_prop * phase_err;
+                    if next_freq.is_finite() && next_phase.is_finite() {
+                        self.carrier_freq = next_freq;
+                        self.carrier_phase = next_phase;
+                    }
                 }
 
                 // Smooth lock detector
@@ -454,7 +497,7 @@ impl OqpskDemodulator {
             self.sample_acc += half_sps + self.mu;
         }
         self.sample_acc -= buf_len as f64;
-        if self.sample_acc < 0.0 {
+        if !self.sample_acc.is_finite() || self.sample_acc < 0.0 {
             self.sample_acc = 0.0;
         }
 
@@ -492,7 +535,7 @@ impl OqpskDemodulator {
 /// Soft bit convention: negative = bit `0`, positive = bit `1`.
 /// Returns an unnormalized correlation score in `[-32 * 127, +32 * 127]`.
 pub fn correlate_asm_soft(soft_bits: &[i8], offset: usize) -> i32 {
-    if offset + 32 > soft_bits.len() {
+    if soft_bits.len().saturating_sub(offset) < 32 {
         return 0;
     }
     let mut score = 0i32;
@@ -1402,9 +1445,18 @@ pub fn rectify_swath_row(
     dst_width: usize,
     max_scan_rad: f64,
 ) -> Vec<u8> {
-    if row.is_empty() || channels == 0 || dst_width == 0 {
+    if row.is_empty()
+        || channels == 0
+        || dst_width == 0
+        || !max_scan_rad.is_finite()
+        || max_scan_rad <= 0.0
+        || max_scan_rad >= std::f64::consts::FRAC_PI_2
+    {
         return Vec::new();
     }
+    let Some(out_len) = dst_width.checked_mul(channels) else {
+        return Vec::new();
+    };
     let src_width = row.len() / channels;
     if src_width < 2 {
         return row.to_vec();
@@ -1413,9 +1465,13 @@ pub fn rectify_swath_row(
     let half_dst = (dst_width - 1) as f64 * 0.5;
     let max_tan = max_scan_rad.tan().max(1e-6);
 
-    let mut out = vec![0u8; dst_width * channels];
+    let mut out = vec![0u8; out_len];
     for x in 0..dst_width {
-        let norm_ground = (x as f64 - half_dst) / half_dst;
+        let norm_ground = if half_dst > 0.0 {
+            (x as f64 - half_dst) / half_dst
+        } else {
+            0.0
+        };
         let scan_angle = (norm_ground * max_tan).atan();
         let src_x =
             ((scan_angle / max_scan_rad) * half_src + half_src).clamp(0.0, (src_width - 1) as f64);
@@ -1468,7 +1524,7 @@ impl SimgTileAssembler {
 
     /// Pushes one scanline row and emits a `SimgFrame` whenever `strip_rows` accumulate.
     pub fn push_row(&mut self, row: &[u8], timestamp_ms: u64) -> Option<SimgFrame> {
-        let expected = self.width as usize * usize::from(self.channels);
+        let expected = (self.width as usize).checked_mul(usize::from(self.channels))?;
         if row.len() != expected {
             return None;
         }
@@ -1691,7 +1747,7 @@ impl StreamingDecoder for MeteorLrptDecoder {
 
     fn push_audio_or_iq(&mut self, samples: &[f32], sample_rate_hz: u32) -> Vec<DecodedEvent> {
         let count = samples.len() / 2;
-        if count == 0 || sample_rate_hz == 0 {
+        if count == 0 || sample_rate_hz < self.symbol_rate.baud() as u32 {
             return Vec::new();
         }
         let ts = self.elapsed_sec;

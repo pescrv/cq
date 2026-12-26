@@ -30,7 +30,7 @@ pub const MIN_COMPOSITE_SR_HZ: u32 = 22_050;
 
 /// Single-frequency complex DFT `(re, im)` and normalized magnitude at `freq_hz`.
 fn tone_dft(signal: &[f32], freq_hz: f64, sample_rate_hz: f64) -> (f64, f64, f64) {
-    if signal.is_empty() || sample_rate_hz <= 0.0 {
+    if signal.is_empty() || !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
         return (0.0, 0.0, 0.0);
     }
     let mut re = 0.0f64;
@@ -60,7 +60,11 @@ pub fn estimate_bearing_deg(
     sample_rate_hz: u32,
 ) -> Option<f32> {
     let n = ref_30hz.len().min(var_30hz.len());
-    if n < 32 || sample_rate_hz == 0 {
+    if n < 32
+        || sample_rate_hz == 0
+        || !ref_30hz[..n].iter().all(|x| x.is_finite())
+        || !var_30hz[..n].iter().all(|x| x.is_finite())
+    {
         return None;
     }
     let sr = f64::from(sample_rate_hz);
@@ -128,8 +132,16 @@ fn tone_30hz_snr_db(signal: &[f32], sample_rate_hz: f64) -> (f64, f64, f64) {
         noise_sq += m * m;
     }
     let noise_rms = (noise_sq / refs.len() as f64).sqrt().max(1e-9);
+    if !mag30.is_finite() || !noise_sq.is_finite() || !noise_rms.is_finite() {
+        return (0.0, 0.0, f64::NAN);
+    }
     let snr_db = 20.0 * (mag30.max(1e-9) / noise_rms).log10();
-    (im.atan2(re), mag30, snr_db.clamp(-10.0, 60.0))
+    let snr_db = if snr_db.is_finite() {
+        snr_db.clamp(-10.0, 60.0)
+    } else {
+        f64::NAN
+    };
+    (im.atan2(re), mag30, snr_db)
 }
 
 /// Estimates 9960 Hz subcarrier power vs adjacent quiet-band power (around 6000 Hz & 7500 Hz).
@@ -148,21 +160,29 @@ fn subcarrier_snr_db(samples: &[f32], sample_rate_hz: f64) -> f64 {
         let (_, _, m) = tone_dft(samples, f, sample_rate_hz);
         noise_pow += m * m;
     }
+    if !sig_pow.is_finite() || !noise_pow.is_finite() {
+        return f64::NAN;
+    }
     let noise_avg = (noise_pow / quiet.len() as f64).max(1e-12);
     // Account for 9 probes covering a wideband FM signal spread over ~32 Bessel sidebands.
     let sig_avg = (sig_pow / 9.0).max(1e-12);
-    (10.0 * (sig_avg / noise_avg).log10()).clamp(-10.0, 60.0)
+    let snr_db = 10.0 * (sig_avg / noise_avg).log10();
+    if snr_db.is_finite() {
+        snr_db.clamp(-10.0, 60.0)
+    } else {
+        f64::NAN
+    }
 }
 
 /// Extracts a 1020 Hz Morse station identifier from composite VOR baseband audio.
 pub fn decode_morse_id_1020hz(samples: &[f32], sample_rate_hz: u32) -> Option<String> {
-    if samples.is_empty() || sample_rate_hz < 4_000 {
+    if samples.is_empty() || sample_rate_hz < 4_000 || !samples.iter().all(|x| x.is_finite()) {
         return None;
     }
     let sr = f64::from(sample_rate_hz);
     // 10 ms analysis frames (~100 Hz effective bandwidth, clean rejection of 30 Hz and 9960 Hz).
     let frame_len = ((f64::from(sample_rate_hz) * 0.010).round() as usize).max(16);
-    if samples.len() < frame_len * 20 {
+    if samples.len() < frame_len.saturating_mul(20) {
         return None;
     }
 
@@ -264,10 +284,13 @@ pub fn analyze_vor_composite(samples: &[f32], sample_rate_hz: u32) -> Option<Vor
         .iter()
         .map(|&x| (f64::from(x) - mean) as f32)
         .collect();
+    if !ac.iter().all(|x| x.is_finite()) {
+        return None;
+    }
 
     // 2. Check 9960 Hz subcarrier presence (reject pure noise / audio-only).
     let sc_snr = subcarrier_snr_db(&ac, sr);
-    if sc_snr < 6.0 {
+    if !sc_snr.is_finite() || sc_snr < 6.0 {
         return None;
     }
 
@@ -331,7 +354,8 @@ pub fn analyze_vor_composite(samples: &[f32], sample_rate_hz: u32) -> Option<Vor
     let (phi_ref_raw, fm_dev_hz, ref_snr) = tone_30hz_snr_db(fm_aligned, sr);
 
     // Reject weak or non-VOR signals (deviation must lie plausibly around ±480 Hz).
-    if am_snr < 6.0 || ref_snr < 6.0 || !(240.0..=720.0).contains(&fm_dev_hz) {
+    let signals_ok = am_snr.is_finite() && ref_snr.is_finite() && fm_dev_hz.is_finite();
+    if !signals_ok || am_snr < 6.0 || ref_snr < 6.0 || !(240.0..=720.0).contains(&fm_dev_hz) {
         return None;
     }
 
@@ -352,6 +376,9 @@ pub fn analyze_vor_composite(samples: &[f32], sample_rate_hz: u32) -> Option<Vor
     let snr_score = ((snr_min - 6.0) / 24.0).clamp(0.0, 1.0);
     let dev_err = ((fm_dev_hz - SUBCARRIER_DEV_HZ).abs() / 240.0).clamp(0.0, 1.0);
     let carrier_quality = (snr_score * 0.8 + (1.0 - dev_err) * 0.2).clamp(0.0, 1.0);
+    if !carrier_quality.is_finite() {
+        return None;
+    }
 
     // 6. Optional 1020 Hz Morse station ID decode.
     let station_id = decode_morse_id_1020hz(&ac, sample_rate_hz);
@@ -407,6 +434,13 @@ pub fn synthesize_vor_composite(
     duration_sec: f64,
     sample_rate_hz: u32,
 ) -> Vec<f32> {
+    if sample_rate_hz == 0
+        || !bearing_deg.is_finite()
+        || !duration_sec.is_finite()
+        || duration_sec <= 0.0
+    {
+        return Vec::new();
+    }
     let sr = f64::from(sample_rate_hz);
     let n = (duration_sec * sr).round() as usize;
     let theta = bearing_deg.to_radians();
@@ -462,9 +496,14 @@ impl VorDecoder {
     }
 
     pub fn with_window_sec(spec: DecoderSpec, window_sec: f64) -> Self {
+        let window_sec = if window_sec.is_finite() {
+            window_sec.max(0.25)
+        } else {
+            1.0
+        };
         Self {
             spec,
-            window_sec: window_sec.max(0.25),
+            window_sec,
             buffer: Vec::new(),
             buffered_sr: 0,
             reading_count: 0,
@@ -487,6 +526,9 @@ impl VorDecoder {
         }
         self.buffer.extend_from_slice(samples);
         let win_len = (f64::from(sample_rate_hz) * self.window_sec).round() as usize;
+        if win_len == 0 {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         while self.buffer.len() >= win_len {
             let chunk: Vec<f32> = self.buffer.drain(..win_len).collect();
