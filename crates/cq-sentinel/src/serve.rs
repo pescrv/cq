@@ -2369,4 +2369,113 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn run_serve_with_shutdown_live_clients_exits_cleanly_and_removes_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "cq-sentinel-serve-live-shutdown-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        let session_path = dir.join("session.json");
+        let shutdown = ServeShutdownHandle::new();
+        let trigger = shutdown.clone();
+        let cfg = ServeConfig {
+            ws_host: "127.0.0.1".to_string(),
+            ws_port: 0,
+            rigctl_host: "127.0.0.1".to_string(),
+            rigctl_port: 0,
+            enable_rigctl: true,
+            thin_stream: true,
+            session_path: Some(session_path.clone()),
+            json_ready: false,
+        };
+
+        let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !session_path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let raw = fs::read_to_string(&session_path).expect("read session.json");
+        let info: SessionInfo = serde_json::from_str(&raw).expect("valid SessionInfo JSON");
+
+        let connect_client = |port: u16| -> (TcpStream, BufReader<TcpStream>) {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect ws");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("set timeout");
+            write!(
+                stream,
+                "GET / HTTP/1.1\r\n\
+                 Host: 127.0.0.1:{port}\r\n\
+                 Upgrade: websocket\r\n\
+                 Connection: Upgrade\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                 Sec-WebSocket-Version: 13\r\n\r\n"
+            )
+            .expect("upgrade");
+            stream.flush().expect("flush");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read hdr");
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            (stream, reader)
+        };
+
+        let send_masked_text = |stream: &mut TcpStream, text: &str| {
+            let payload = text.as_bytes();
+            let mask = [0x11u8, 0x22, 0x33, 0x44];
+            let mut frame = Vec::with_capacity(payload.len() + 6);
+            frame.push(0x81);
+            frame.push(0x80 | (payload.len() as u8));
+            frame.extend_from_slice(&mask);
+            for (i, &b) in payload.iter().enumerate() {
+                frame.push(b ^ mask[i & 3]);
+            }
+            stream.write_all(&frame).expect("write ws text");
+            stream.flush().expect("flush ws text");
+        };
+
+        // Keep two live clients connected across shutdown.
+        let (mut c1_tx, mut c1_rx) = connect_client(info.ws_port);
+        let (c2_tx, c2_rx) = connect_client(info.ws_port);
+
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        let mut seen_two = false;
+        while Instant::now() < wait_deadline {
+            send_masked_text(&mut c1_tx, r#"{"id":1,"method":"bridge.ping"}"#);
+            let mut hdr = [0u8; 2];
+            std::io::Read::read_exact(&mut c1_rx, &mut hdr).expect("read ws hdr");
+            let len = usize::from(hdr[1] & 0x7f);
+            let mut payload = vec![0u8; len];
+            std::io::Read::read_exact(&mut c1_rx, &mut payload).expect("read ws body");
+            let v: Value = serde_json::from_slice(&payload).expect("valid ping json");
+            if v["result"]["clients"].as_u64() == Some(2) {
+                seen_two = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(seen_two, "expected both live clients registered");
+
+        // Trigger graceful shutdown while both clients are still connected.
+        trigger.request_shutdown();
+        let exit = handle.join().expect("serve thread exits cleanly");
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(
+            !session_path.exists(),
+            "session.json must be removed on shutdown with live clients"
+        );
+
+        drop(c1_rx);
+        drop(c1_tx);
+        drop(c2_rx);
+        drop(c2_tx);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
