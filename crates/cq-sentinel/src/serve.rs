@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cq_decoders::DecoderRegistry;
+use crate::serve_decoders::{Decoders, EventHub, Outbox};
 use cq_dsp::{CwModulator, DeEmphasis, WindowType};
 use cq_engine::{
     AudioChunk, ChannelSettings, DeviceArbiter, LiveError, LiveFrame, LiveHandle, LiveMode,
@@ -28,7 +28,7 @@ use cq_hw::{HwError, SdrBackend, SigMfSource, SimDevice, TxSafetyInterlock};
 use cq_protocol::{
     parse_rigctl_command, AprsIgateConfigureParams, AprsIgateStatus, BinaryFrameTag,
     BridgePingResult, BridgeRemoteState, BridgeRpcCall, BridgeRpcEvent, BridgeRpcRequest,
-    BridgeRpcResponse, DecoderStatus, DecodersListResult, FftWindow, FrontendConfigureParams,
+    BridgeRpcResponse, DecodersListResult, FftWindow, FrontendConfigureParams,
     HardwareControlOption, HardwareControlSchema, HardwareSourceSchema, ItuRegion, LeasePriority,
     McpSafetyMode, RadioState, RecorderState, ReplayDumpResult, ReplayState, RigctlCommand,
     RigctlResponse, RigctlState, SaudFrame, SconFrame, SfftFrame, SigmfAnnotation, SigmfState,
@@ -174,7 +174,7 @@ pub struct ServeState {
     pub selected_source: String,
     pub source_params: BTreeMap<String, Value>,
     pub frontend: FrontendConfigureParams,
-    pub decoders: Vec<DecoderStatus>,
+    decoders: Decoders,
     pub replay: ReplayState,
     last_dump: Option<SigmfState>,
     pub rigctl: RigctlState,
@@ -349,16 +349,6 @@ impl ServeState {
             .ok()
             .map(|(lease, _)| lease.lease_id);
 
-        let decoders = DecoderRegistry
-            .all()
-            .iter()
-            .map(|spec| DecoderStatus {
-                instance: spec.id.to_string(),
-                module: spec.id.to_string(),
-                enabled: false,
-            })
-            .collect();
-
         let thin_stream = ThinStreamConfig {
             audio_bitrate_kbps: SAUD_BITRATE_KBPS,
             ..ThinStreamConfig::default()
@@ -407,7 +397,7 @@ impl ServeState {
                 fft_window: Some(FftWindow::Blackman),
                 fft_rate: Some(50),
             },
-            decoders,
+            decoders: Decoders::new(),
             replay: ReplayState {
                 enabled: false,
                 seconds: 30,
@@ -503,6 +493,7 @@ impl ServeState {
         if status.running {
             self.last_source_error = None;
         }
+        self.decoders.follow_source(&self.live);
     }
 
     fn apply_spectrum(&self) {
@@ -895,6 +886,25 @@ impl ServeState {
         self.live.disk_status().replay_seconds.is_some()
     }
 
+    /// Enable or disable a decoder, returning the channels it decodes.
+    fn set_decoder(
+        &mut self,
+        id: &str,
+        enabled: bool,
+        freq_hz: Option<u64>,
+    ) -> Result<Vec<u64>, String> {
+        if !enabled {
+            return self.decoders.disable(id).map(|()| Vec::new());
+        }
+        let offset = self
+            .vfos
+            .iter()
+            .find(|v| v.name == self.selected_vfo)
+            .map_or(0.0, |v| v.offset);
+        let vfo_hz = (self.center_freq_hz + offset).round().max(0.0) as u64;
+        self.decoders.enable(id, freq_hz, vfo_hz, &self.live)
+    }
+
     /// Level of the selected VFO, waiting briefly right after a change.
     fn measured_strength_dbfs(&self) -> Option<f32> {
         let deadline = Instant::now() + Duration::from_millis(300);
@@ -931,6 +941,8 @@ impl ServeState {
             "pacingSlips": counters.pacing_slips,
             "audioDroppedChunks": counters.audio_dropped_chunks,
             "audioClients": self.audio_clients,
+            "decoderDroppedBlocks": counters.decoder_dropped_blocks,
+            "clientDroppedEvents": self.decoders.hub.dropped(),
             "vfoReceived": channel.is_some(),
             "vfoPowerDbfs": channel.map(|c| c.power_dbfs),
             "vfoSnrDb": channel.map(|c| c.snr_db),
@@ -966,6 +978,7 @@ impl ServeState {
     /// Deterministically disarm TX, stop active streaming/recording, and release
     /// any active device lease held by the server. Safe to call multiple times.
     pub fn graceful_teardown(&mut self) {
+        self.decoders.shutdown();
         self.tx_pipeline.stop(Some(&mut self.arbiter));
         self.tx.armed = false;
         self.tx.transmitting = false;
@@ -1087,7 +1100,7 @@ impl ServeState {
             audio_vfo: self.audio_vfo.clone(),
             vfos: self.vfos.clone(),
             radio: self.radio.clone(),
-            decoders: Some(self.decoders.clone()),
+            decoders: Some(self.decoders.statuses()),
             replay: Some(ReplayState {
                 enabled: disk.replay_seconds.is_some(),
                 seconds: self.replay.seconds,
@@ -1311,9 +1324,6 @@ fn source_error_event(err: &HwError) -> BridgeRpcEvent {
         }),
     }
 }
-
-const DECODERS_UNAVAILABLE: &str =
-    "live decoding is not implemented in serve; no decoder was enabled";
 
 /// Manual gain used when AGC is switched off before a level was chosen.
 const DEFAULT_GAIN_DB: f64 = 20.0;
@@ -2099,27 +2109,44 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
         BridgeRpcCall::DecodersList => BridgeRpcResponse::success(
             id,
             DecodersListResult {
-                decoders: state.decoders.clone(),
+                decoders: state.decoders.statuses(),
             },
         )
         .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
         BridgeRpcCall::DecodersSetEnabled(p) => {
-            if !state.decoders.iter().any(|d| d.instance == p.instance) {
-                return BridgeRpcResponse::failure(id, format!("unknown decoder: {}", p.instance));
-            }
-            if p.enabled {
-                return BridgeRpcResponse::failure(id, DECODERS_UNAVAILABLE);
-            }
-            respond(id, json!({ "instance": p.instance, "enabled": false }))
+            let outcome = state.set_decoder(&p.instance, p.enabled, p.freq_hz);
+            respond_after(
+                id,
+                outcome.as_ref().map(|_| ()).map_err(Clone::clone),
+                || {
+                    json!({
+                        "instance": p.instance,
+                        "enabled": p.enabled,
+                        "frequencies": outcome.clone().unwrap_or_default(),
+                    })
+                },
+            )
         }
         BridgeRpcCall::DecodersActivate(p) => {
-            if !state.decoders.iter().any(|d| d.module == p.module) {
-                return BridgeRpcResponse::failure(id, format!("unknown decoder: {}", p.module));
+            if p.instance.as_ref().is_some_and(|i| *i != p.module) {
+                return BridgeRpcResponse::failure(
+                    id,
+                    "there is one instance per module, named like it",
+                );
             }
-            if p.enabled.unwrap_or(true) {
-                return BridgeRpcResponse::failure(id, DECODERS_UNAVAILABLE);
-            }
-            respond(id, json!({ "module": p.module, "enabled": false }))
+            let enabled = p.enabled.unwrap_or(true);
+            let outcome = state.set_decoder(&p.module, enabled, p.freq_hz);
+            respond_after(
+                id,
+                outcome.as_ref().map(|_| ()).map_err(Clone::clone),
+                || {
+                    json!({
+                        "module": p.module,
+                        "enabled": enabled,
+                        "frequencies": outcome.clone().unwrap_or_default(),
+                    })
+                },
+            )
         }
         BridgeRpcCall::AprsIgateGetStatus => {
             BridgeRpcResponse::success(id, state.aprs_igate.clone())
@@ -2370,6 +2397,8 @@ struct ClientLink {
     socket: Mutex<TcpStream>,
     thin: Option<Mutex<ClientThinStream>>,
     live: LiveHandle,
+    hub: Arc<EventHub>,
+    events: Arc<Outbox>,
     frame_seq: AtomicU32,
     last_frame: Mutex<Option<u64>>,
     /// Source errors already reported to this client.
@@ -2421,6 +2450,16 @@ impl ClientLink {
             .as_ref()
             .and_then(|t| t.lock().ok())
             .map_or(0, |t| t.budget.dropped_frames)
+    }
+
+    /// Send the decoder events queued for this client.
+    fn send_events(&self) -> bool {
+        while let Some(text) = self.events.pop() {
+            if !self.write(|s| ws::write_text(s, &text)) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Report a source failure this client has not heard about yet.
@@ -2496,8 +2535,9 @@ impl ClientLink {
 /// pipeline discards that client's oldest audio and everybody else is unaffected.
 fn push_live_data(link: &ClientLink) {
     let mut subscription = None;
+    link.events.set_waker(thread::current());
     while !link.closed.load(Ordering::SeqCst) {
-        if !link.send_new_source_error() {
+        if !link.send_new_source_error() || !link.send_events() {
             return;
         }
         if !link.audio.load(Ordering::SeqCst) {
@@ -2541,6 +2581,8 @@ fn handle_ws_client_with_timeouts(
             socket: Mutex::new(stream),
             thin: thin_stream.then(|| Mutex::new(ClientThinStream::new(limit))),
             live: st.live.handle(),
+            hub: Arc::clone(&st.decoders.hub),
+            events: st.decoders.hub.register(),
             frame_seq: AtomicU32::new(0),
             last_frame: Mutex::new(None),
             errors_seen: AtomicU64::new(st.live.status().error_count),
@@ -2554,6 +2596,7 @@ fn handle_ws_client_with_timeouts(
         .name("cq-ws-push".to_string())
         .spawn(move || push_live_data(&pusher_link))
     else {
+        link.hub.unregister(&link.events);
         return;
     };
 
@@ -2566,6 +2609,7 @@ fn handle_ws_client_with_timeouts(
     if link.audio.load(Ordering::SeqCst) {
         set_client_audio(state, &link, false);
     }
+    link.hub.unregister(&link.events);
     pusher.thread().unpark();
     let _ = pusher.join();
 }
@@ -3573,7 +3617,7 @@ mod tests {
             (
                 "decoders.setEnabled",
                 json!({"instance": "aprs", "enabled": true}),
-                false,
+                true,
             ),
             (
                 "decoders.setEnabled",
@@ -3585,7 +3629,18 @@ mod tests {
                 json!({"instance": "nope", "enabled": false}),
                 false,
             ),
-            ("decoders.activate", json!({"module": "cw"}), false),
+            ("decoders.activate", json!({"module": "cw"}), true),
+            ("decoders.activate", json!({"module": "meteor-lrpt"}), false),
+            (
+                "decoders.activate",
+                json!({"module": "aprs", "freqHz": 1_000_000}),
+                false,
+            ),
+            (
+                "decoders.activate",
+                json!({"module": "cw", "enabled": false}),
+                true,
+            ),
             ("aprs.igate.getStatus", null.clone(), true),
             ("aprs.igate.configure", json!({"enabled": false}), true),
             ("aprs.igate.configure", json!({"enabled": true}), false),

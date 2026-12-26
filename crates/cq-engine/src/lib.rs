@@ -30,9 +30,9 @@ pub use channelizer::{
     VfoChannelOptions, VfoDemodKind, VfoOutput,
 };
 pub use live::{
-    AudioChunk, AudioSubscription, ChannelStatus, DiskStatus, LiveError, LiveFrame, LiveHandle,
-    LivePipeline, LiveSource, LiveStats, LiveStatus, RecordingInfo, SourceClock, SourceOpener,
-    SpectrumSettings, AUDIO_CHUNK_SAMPLES,
+    AudioChunk, AudioSubscription, ChannelStatus, DiskStatus, IqChunk, IqSubscription, LiveError,
+    LiveFrame, LiveHandle, LivePipeline, LiveSource, LiveStats, LiveStatus, RecordingInfo,
+    SourceClock, SourceOpener, SpectrumSettings, AUDIO_CHUNK_SAMPLES,
 };
 pub use recorder::{
     AudioFormat, AudioRecorder, OpusEncoder, OpusEncoderStub, RecorderError, WavWriter,

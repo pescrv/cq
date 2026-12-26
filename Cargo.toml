@@ -61,5 +61,11 @@ opt-level = 3
 [profile.dev.package.cq-hw]
 opt-level = 3
 
+[profile.dev.package.cq-decoders]
+opt-level = 3
+
+[profile.dev.package.cq-sentinel]
+opt-level = 3
+
 [profile.dev.package.rustfft]
 opt-level = 3

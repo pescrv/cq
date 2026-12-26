@@ -192,6 +192,8 @@ pub struct LiveStats {
     pub pacing_slips: u64,
     /// Audio chunks discarded because a client did not read them in time.
     pub audio_dropped_chunks: u64,
+    /// IQ blocks that decoder subscriptions were too slow to accept, summed over all of them.
+    pub decoder_dropped_blocks: u64,
     /// Sample rate observed over the last second of capture, 0 when unknown.
     pub measured_rate_hz: u32,
 }
@@ -245,12 +247,47 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-struct LiveBlock {
-    seq: u64,
-    generation: u64,
+/// One captured block, shared by every consumer of the raw IQ.
+pub struct IqChunk {
+    /// Consecutive while nothing is lost; a jump means blocks are missing.
+    pub seq: u64,
+    /// Changes whenever earlier samples stop describing the current configuration.
+    pub generation: u64,
     epoch: u64,
-    captured_at: Instant,
-    iq: IqBlock,
+    pub captured_at: Instant,
+    /// The samples do not continue the previous block (restart or receiver gap).
+    pub gap: bool,
+    /// The samples are synthesized rather than received or recorded.
+    pub simulated: bool,
+    pub iq: IqBlock,
+}
+
+struct IqTap {
+    queue: SyncSender<Arc<IqChunk>>,
+    dropped: Arc<AtomicU64>,
+}
+
+/// Receiver of live IQ; dropping it ends the subscription.
+pub struct IqSubscription {
+    blocks: Receiver<Arc<IqChunk>>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl IqSubscription {
+    /// Wait up to `timeout` for the next block.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<Arc<IqChunk>> {
+        self.blocks.recv_timeout(timeout).ok()
+    }
+
+    /// The next block that is already queued.
+    pub fn try_recv(&self) -> Option<Arc<IqChunk>> {
+        self.blocks.try_recv().ok()
+    }
+
+    /// Blocks lost because this subscriber was too slow.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Default)]
@@ -269,6 +306,7 @@ struct Counters {
     settling: AtomicU64,
     slips: AtomicU64,
     audio_dropped: AtomicU64,
+    decoder_dropped: AtomicU64,
     measured_rate: AtomicU32,
 }
 
@@ -286,6 +324,7 @@ struct Shared {
     spectrum: Mutex<SpectrumSettings>,
     settings_version: AtomicU64,
     audio: Mutex<Vec<Arc<AudioQueue>>>,
+    iq_taps: Mutex<Vec<IqTap>>,
     counters: Counters,
     disk: Mutex<DiskStatus>,
     want_iq: AtomicBool,
@@ -414,7 +453,7 @@ enum DiskReply {
 }
 
 enum DiskMessage {
-    Iq(Arc<LiveBlock>),
+    Iq(Arc<IqChunk>),
     Audio(Arc<AudioChunk>),
     Command(DiskCommand, Sender<Result<DiskReply, String>>),
 }
@@ -501,6 +540,7 @@ impl LiveHandle {
             settling_blocks: get(&c.settling),
             pacing_slips: get(&c.slips),
             audio_dropped_chunks: get(&c.audio_dropped),
+            decoder_dropped_blocks: get(&c.decoder_dropped),
             measured_rate_hz: c.measured_rate.load(Ordering::Relaxed),
         }
     }
@@ -581,6 +621,19 @@ impl LiveHandle {
             queue,
             shared: Arc::clone(&self.shared),
         }
+    }
+
+    /// Subscribe to the raw IQ with a queue of `capacity` blocks (about 10 ms each).
+    ///
+    /// A full queue loses the newest block; capture never waits.
+    pub fn subscribe_iq(&self, capacity: usize) -> IqSubscription {
+        let (queue, blocks) = sync_channel(capacity.max(1));
+        let dropped = Arc::new(AtomicU64::new(0));
+        lock(&self.shared.iq_taps).push(IqTap {
+            queue,
+            dropped: Arc::clone(&dropped),
+        });
+        IqSubscription { blocks, dropped }
     }
 
     pub fn disk_status(&self) -> DiskStatus {
@@ -677,6 +730,7 @@ impl LivePipeline {
             spectrum: Mutex::new(SpectrumSettings::default()),
             settings_version: AtomicU64::new(0),
             audio: Mutex::new(Vec::new()),
+            iq_taps: Mutex::new(Vec::new()),
             counters: Counters::default(),
             disk: Mutex::new(DiskStatus::default()),
             want_iq: AtomicBool::new(false),
@@ -697,6 +751,8 @@ impl LivePipeline {
             .spawn(move || dsp_worker.run(&dsp_rx))?;
         let capture_worker = CaptureWorker {
             shared: Arc::clone(&shared),
+            simulated: source.backend.info().driver == "sim",
+            dsp_lost: false,
             source: Some(source.backend),
             clock: source.clock,
             center_freq_hz: source.center_freq_hz,
@@ -762,6 +818,7 @@ impl Drop for LivePipeline {
 
 // --- Capture thread ---
 
+#[allow(clippy::struct_excessive_bools)] // independent flags, not a state machine
 struct CaptureWorker {
     shared: Arc<Shared>,
     source: Option<Box<dyn SdrBackend>>,
@@ -774,10 +831,13 @@ struct CaptureWorker {
     seq: u64,
     /// The next delivered block does not continue the previous one.
     lost_block: bool,
+    /// The DSP thread missed the previous block.
+    dsp_lost: bool,
+    simulated: bool,
     settle_samples: u64,
     next_due: Instant,
     rate_window: (Instant, u64),
-    dsp: SyncSender<Arc<LiveBlock>>,
+    dsp: SyncSender<Arc<IqChunk>>,
     disk: SyncSender<DiskMessage>,
 }
 
@@ -897,6 +957,7 @@ impl CaptureWorker {
                     status.running = run;
                     status.last_error = None;
                 }
+                self.simulated = opened.backend.info().driver == "sim";
                 self.source = Some(opened.backend);
                 self.settle();
             }
@@ -985,19 +1046,32 @@ impl CaptureWorker {
             self.shared.invalidate();
         }
         iq.sample_rate_hz = self.sample_rate_hz;
-        iq.discontinuity |= self.lost_block;
-        let block = Arc::new(LiveBlock {
+        let gap = iq.discontinuity || self.lost_block;
+        iq.discontinuity = gap || self.dsp_lost;
+        let block = Arc::new(IqChunk {
             seq: self.seq,
             generation: self.shared.generation.load(Ordering::SeqCst),
             epoch: self.shared.epoch.load(Ordering::SeqCst),
             captured_at: Instant::now(),
+            gap,
+            simulated: self.simulated,
             iq,
         });
         self.seq += 1;
         if self.shared.want_iq.load(Ordering::Relaxed) {
             send_to_disk(&self.disk, DiskMessage::Iq(Arc::clone(&block)), counters);
         }
-        self.lost_block = match self.dsp.try_send(block) {
+        self.lost_block = false;
+        lock(&self.shared.iq_taps).retain(|tap| match tap.queue.try_send(Arc::clone(&block)) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                bump(&tap.dropped, 1);
+                bump(&counters.decoder_dropped, 1);
+                true
+            }
+            Err(TrySendError::Disconnected(_)) => false,
+        });
+        self.dsp_lost = match self.dsp.try_send(block) {
             Ok(()) => false,
             Err(TrySendError::Full(_)) => {
                 bump(&counters.dsp_dropped, 1);
@@ -1105,7 +1179,7 @@ impl DspWorker {
         }
     }
 
-    fn run(mut self, blocks: &Receiver<Arc<LiveBlock>>) {
+    fn run(mut self, blocks: &Receiver<Arc<IqChunk>>) {
         while let Ok(block) = blocks.recv() {
             // Queued samples from before a retune must not be shown under the new label.
             if block.generation == self.shared.generation.load(Ordering::SeqCst) {
@@ -1115,7 +1189,7 @@ impl DspWorker {
         }
     }
 
-    fn refresh_settings(&mut self, block: &LiveBlock) {
+    fn refresh_settings(&mut self, block: &IqChunk) {
         let version = self.shared.settings_version.load(Ordering::SeqCst);
         let retuned = self.generation != Some(block.generation);
         if !retuned && version == self.settings_version {
@@ -1150,7 +1224,7 @@ impl DspWorker {
         }
     }
 
-    fn process(&mut self, block: &LiveBlock) {
+    fn process(&mut self, block: &IqChunk) {
         let samples = &block.iq.samples;
         self.meter.add(samples);
 
@@ -1174,7 +1248,7 @@ impl DspWorker {
         self.emit_audio(block);
     }
 
-    fn channel_status(&self, reading: crate::ChannelReading, block: &LiveBlock) -> ChannelStatus {
+    fn channel_status(&self, reading: crate::ChannelReading, block: &IqChunk) -> ChannelStatus {
         let snr_db = match (self.noise_floor_dbfs, self.channel) {
             (Some(floor), Some(channel)) => {
                 let bin_hz = f64::from(block.iq.sample_rate_hz) / self.spectrum.fft_size as f64
@@ -1192,7 +1266,7 @@ impl DspWorker {
         }
     }
 
-    fn build_frame(&mut self, block: &LiveBlock) -> LiveFrame {
+    fn build_frame(&mut self, block: &IqChunk) -> LiveFrame {
         let samples = &block.iq.samples;
         let newest = &samples[samples.len().saturating_sub(self.spectrum.fft_size)..];
         let bins = self.engine.process_block(newest).to_vec();
@@ -1219,7 +1293,7 @@ impl DspWorker {
         }
     }
 
-    fn publish(&self, frame: Option<LiveFrame>, channel: Option<ChannelStatus>, block: &LiveBlock) {
+    fn publish(&self, frame: Option<LiveFrame>, channel: Option<ChannelStatus>, block: &IqChunk) {
         let mut slot = lock(&self.shared.slot);
         // Checked under the slot lock: `invalidate` bumps the generation while holding it.
         if self.shared.generation.load(Ordering::SeqCst) != block.generation {
@@ -1234,7 +1308,7 @@ impl DspWorker {
         }
     }
 
-    fn emit_audio(&mut self, block: &LiveBlock) {
+    fn emit_audio(&mut self, block: &IqChunk) {
         let mut start = 0;
         while self.audio.len() - start >= AUDIO_CHUNK_SAMPLES {
             let chunk = Arc::new(AudioChunk {
@@ -1418,7 +1492,7 @@ impl DiskWorker {
         }
     }
 
-    fn write_iq(&mut self, block: &LiveBlock) {
+    fn write_iq(&mut self, block: &IqChunk) {
         if let Some(rec) = self.iq.as_mut().filter(|_| block.epoch == self.epoch) {
             rec.track(block.seq);
             let error = match rec.writer.write_block(&block.iq) {
@@ -1835,6 +1909,28 @@ mod tests {
         // What remains queued is recent, not the start of the stream.
         let newest = healthy.recv_timeout(WAIT).expect("healthy").seq;
         assert!(newest - slow.recv_timeout(WAIT).expect("slow").seq <= 6);
+    }
+
+    #[test]
+    fn a_slow_iq_subscriber_loses_blocks_without_slowing_capture() {
+        let live = LivePipeline::spawn(fm_source(1_000.0), true).expect("spawn");
+        let slow = live.subscribe_iq(2);
+        let keeping_up = live.subscribe_iq(64);
+        let mut last = None;
+        for _ in 0..50 {
+            let block = keeping_up
+                .recv_timeout(Duration::from_secs(1))
+                .expect("block");
+            assert!(last.is_none_or(|seq| block.seq == seq + 1), "gap");
+            assert_eq!(block.simulated, live.status().device.driver == "sim");
+            last = Some(block.seq);
+        }
+        assert_eq!(keeping_up.dropped(), 0);
+        assert!(slow.dropped() > 30, "{}", slow.dropped());
+        assert_eq!(live.stats().decoder_dropped_blocks, slow.dropped());
+        // The two queued blocks are the oldest; the loss shows as a jump in `seq` after them.
+        let first = slow.try_recv().expect("first").seq;
+        assert_eq!(slow.try_recv().expect("second").seq, first + 1);
     }
 
     #[test]
