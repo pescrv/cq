@@ -46,7 +46,7 @@ On Windows, append `.exe` to both the source and staged filenames.
 
 Web preview: [`https://cq-studio.pabloescriva.com/`](https://cq-studio.pabloescriva.com/).
 
-1. Start `cq-sentinel serve` in another terminal (loopback, RX-only). Without `--device` it uses the simulator; for an RTL-SDR, run `rtl_tcp` and pass it:
+1. Start `cq-sentinel serve` in another terminal (loopback, RX-only). `--device` is required — `serve` never silently falls back to simulated IQ. For an RTL-SDR, run `rtl_tcp` and pass it (or pass `--device sim` explicitly for synthetic test data, which Studio labels **`SIMULATED`**):
    ```bash
    cq-sentinel serve --host 127.0.0.1 --port 5259 --rigctl-host 127.0.0.1 --rigctl-port 4532 --device rtl_tcp://127.0.0.1:1234 --freq 100000000 --json
    ```

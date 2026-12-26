@@ -300,7 +300,7 @@ enum Commands {
         /// Wrap binary frames in `ThinStreamPacket` envelopes.
         #[arg(long)]
         thin_stream: bool,
-        /// SDR backend URI (`sim`, `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        /// Required SDR backend URI (`rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`, or `sim` for synthetic test data).
         #[arg(long)]
         device: Option<String>,
         /// Initial center frequency in Hz.

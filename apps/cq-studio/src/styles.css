@@ -107,6 +107,57 @@ body,
   border-color: #5c4314;
 }
 
+.badge-simulated {
+  background: var(--warn);
+  color: #1a1202;
+  border-color: var(--warn);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.shell-simulated .topbar {
+  border-color: #b48315;
+}
+
+.sim-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 12px;
+  background: #241904;
+  border: 1px solid #b48315;
+  border-radius: 4px;
+  color: #fde68a;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.sim-banner-tag {
+  background: var(--warn);
+  color: #1a1202;
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+}
+
+.panel-header-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pill-sim {
+  margin-left: 4px;
+  background: #332406;
+  color: var(--warn);
+  border-color: #b48315;
+  font-weight: 700;
+}
+
 .badge-connected {
   color: var(--ok);
   border-color: #1f4e31;

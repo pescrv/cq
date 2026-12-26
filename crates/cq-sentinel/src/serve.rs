@@ -1314,14 +1314,18 @@ fn source_error_kind(err: &HwError) -> &'static str {
     }
 }
 
-fn source_error_event(err: &HwError) -> BridgeRpcEvent {
+fn source_error_event(err: &HwError, simulated: bool) -> BridgeRpcEvent {
+    let mut data = json!({
+        "kind": source_error_kind(err),
+        "message": err.to_string(),
+        "running": false,
+    });
+    if simulated {
+        data["simulated"] = json!(true);
+    }
     BridgeRpcEvent {
         event: "source.error".to_string(),
-        data: json!({
-            "kind": source_error_kind(err),
-            "message": err.to_string(),
-            "running": false,
-        }),
+        data,
     }
 }
 
@@ -2468,9 +2472,10 @@ impl ClientLink {
         if self.errors_seen.swap(status.error_count, Ordering::SeqCst) == status.error_count {
             return true;
         }
+        let simulated = status.device.driver == "sim";
         status
             .last_error
-            .is_none_or(|err| self.send_text(&source_error_event(&err)))
+            .is_none_or(|err| self.send_text(&source_error_event(&err, simulated)))
     }
 
     /// Answer `SYNC` or `source.start` with the latest live frame, never an older tuning.
@@ -2479,12 +2484,18 @@ impl ClientLink {
         let frame = match self.live.latest_frame(after, FRAME_TIMEOUT) {
             Ok(frame) => frame,
             Err(LiveError::Source(err)) => {
-                self.errors_seen
-                    .store(self.live.status().error_count, Ordering::SeqCst);
-                return self.send_text(&source_error_event(&err));
+                let status = self.live.status();
+                self.errors_seen.store(status.error_count, Ordering::SeqCst);
+                let simulated = status.device.driver == "sim";
+                return self.send_text(&source_error_event(&err, simulated));
             }
             Err(err) => {
-                let running = self.live.status().running;
+                let status = self.live.status();
+                let running = status.running;
+                let mut data = json!({ "message": err.to_string(), "running": running });
+                if status.device.driver == "sim" {
+                    data["simulated"] = json!(true);
+                }
                 return self.send_text(&BridgeRpcEvent {
                     event: if running {
                         "source.stalled"
@@ -2492,7 +2503,7 @@ impl ClientLink {
                         "source.stopped"
                     }
                     .to_string(),
-                    data: json!({ "message": err.to_string(), "running": running }),
+                    data,
                 });
             }
         };
@@ -2881,7 +2892,13 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         return emit_serve_err("--sample-rate must be greater than 0", cfg.json_ready);
     }
 
-    let uri = match resolve_device_uri(cfg.device.as_deref(), None) {
+    let Some(device_arg) = cfg.device.as_deref() else {
+        return emit_serve_err(
+            "missing required --device (e.g. --device rtl_tcp://127.0.0.1:1234, --device sigmf:///path/to/capture.sigmf-meta, or --device sim for synthetic test data)",
+            cfg.json_ready,
+        );
+    };
+    let uri = match resolve_device_uri(Some(device_arg), None) {
         Ok(u) => u,
         Err(err) => return emit_serve_err(&err, cfg.json_ready),
     };
@@ -2956,6 +2973,7 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
             eprintln!("cq-sentinel serve: warning: cannot enable automatic gain: {err}");
         }
     }
+    let is_simulated = state.is_simulated();
     let state = Arc::new(Mutex::new(state));
 
     let session_path = cfg.session_path.unwrap_or_else(default_session_path);
@@ -2976,17 +2994,25 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
     }
 
     if cfg.json_ready {
-        let _ = crate::stdout_writeln(&serde_json::to_string(&session_info).unwrap_or_default());
+        let mut ready = serde_json::to_value(&session_info).unwrap_or_else(|_| json!({}));
+        if is_simulated {
+            if let Some(obj) = ready.as_object_mut() {
+                obj.insert("simulated".to_string(), Value::Bool(true));
+            }
+        }
+        let _ = crate::stdout_writeln(&ready.to_string());
     } else {
+        let sim_suffix = if is_simulated { " simulated=true" } else { "" };
         let _ = crate::stdout_writeln(&format!(
-            "cq-sentinel serve: ws={} rigctl={} thin_stream={} session={}",
+            "cq-sentinel serve: ws={} rigctl={} thin_stream={} session={}{}",
             session_info.ws_url,
             bound_rigctl_port.map_or_else(
                 || "disabled".to_string(),
                 |p| format!("{}:{}", cfg.rigctl_host, p)
             ),
             cfg.thin_stream,
-            session_path.display()
+            session_path.display(),
+            sim_suffix
         ));
     }
 
@@ -4153,7 +4179,7 @@ mod tests {
             thin_stream: false,
             session_path: Some(session_path.clone()),
             json_ready: false,
-            device: None,
+            device: Some("sim".to_string()),
             center_freq_hz: None,
             sample_rate_hz: None,
         };
@@ -4186,6 +4212,39 @@ mod tests {
     }
 
     #[test]
+    fn run_serve_without_device_fails_and_creates_no_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "cq-sentinel-serve-no-device-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let session_path = dir.join("session.json");
+        let cfg = ServeConfig {
+            ws_host: "127.0.0.1".to_string(),
+            ws_port: 0,
+            rigctl_host: "127.0.0.1".to_string(),
+            rigctl_port: 0,
+            enable_rigctl: false,
+            thin_stream: false,
+            session_path: Some(session_path.clone()),
+            json_ready: false,
+            device: None,
+            center_freq_hz: None,
+            sample_rate_hz: None,
+        };
+        let exit = run_serve_with_shutdown(cfg, &ServeShutdownHandle::new());
+        assert_eq!(exit, ExitCode::FAILURE);
+        assert!(
+            !session_path.exists(),
+            "session.json must not be created when --device is omitted"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn run_serve_with_shutdown_live_clients_exits_cleanly_and_removes_session() {
         let dir = std::env::temp_dir().join(format!(
             "cq-sentinel-serve-live-shutdown-{}-{}",
@@ -4204,7 +4263,7 @@ mod tests {
             thin_stream: true,
             session_path: Some(session_path.clone()),
             json_ready: false,
-            device: None,
+            device: Some("sim".to_string()),
             center_freq_hz: None,
             sample_rate_hz: None,
         };
@@ -4468,7 +4527,7 @@ mod tests {
             thin_stream: false,
             session_path: Some(session_path.clone()),
             json_ready: false,
-            device: None,
+            device: Some("sim".to_string()),
             center_freq_hz: None,
             sample_rate_hz: None,
         };

@@ -42,6 +42,10 @@ import {
   type SimgHistoryDiagnostics,
 } from "./lib/sessionDiagnostics";
 import {
+  formatSimulatedBannerText,
+  isSimulatedEngineState,
+} from "./lib/simulation";
+import {
   getWsEndpointPresets,
   matchWsEndpointPreset,
   resolveDefaultWsUrl,
@@ -95,12 +99,14 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
     message,
     snrDb,
     source: "event",
+    simulated: data.simulated === true,
   };
 }
 
 export default function App() {
   const clientRef = useRef<CqBridgeClient | null>(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const isSimulatedRef = useRef(false);
   const bytesWindowRef = useRef(0);
   const lastSampleMsRef = useRef(0);
   const audio = useAudioPlayer();
@@ -284,6 +290,7 @@ export default function App() {
                 message: `${frame.count} I/Q symbols (flags 0x${frame.flags.toString(16)})`,
                 snrDb: frame.snrDb,
                 source: "scon",
+                simulated: isSimulatedRef.current,
               };
               setDecoderEvents((prev) => [row, ...prev].slice(0, MAX_DECODER_EVENTS));
               break;
@@ -393,6 +400,8 @@ export default function App() {
 
   const isConnected = connState === "connected";
   const isSourceRunning = Boolean(engineState?.running);
+  const isSimulated = isSimulatedEngineState(engineState);
+  isSimulatedRef.current = isSimulated;
 
   useEffect(() => {
     const intervalMs = computeSyncIntervalMs(syncRateHz);
@@ -464,6 +473,7 @@ export default function App() {
         mode: engineState?.radio.mode ?? null,
         selectedSource: engineState?.selectedSource ?? null,
         running: engineState ? engineState.running : null,
+        simulated: isSimulated,
         activeDecoderCount,
         totalDecoderCount,
         decoderEventCount: decoderEvents.length,
@@ -488,6 +498,7 @@ export default function App() {
       decoderEvents.length,
       engineState,
       frameCount,
+      isSimulated,
       pingRttMs,
       simgHistoryStats,
       thinStream,
@@ -552,12 +563,21 @@ export default function App() {
   ]);
 
   return (
-    <div className="shell">
+    <div className={`shell${isSimulated ? " shell-simulated" : ""}`}>
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark">CQ</span>
           <span className="brand-title">Studio</span>
           <span className="badge badge-safety">RX-ONLY</span>
+          {isSimulated && (
+            <span
+              className="badge badge-simulated"
+              role="status"
+              title="Connected backend is using the synthetic IQ simulator (--device sim)"
+            >
+              SIMULATED
+            </span>
+          )}
           {thinStream && <span className="badge badge-thin">THIN</span>}
           <span
             className={`badge badge-${connState}`}
@@ -666,6 +686,13 @@ export default function App() {
         </div>
       </header>
 
+      {isSimulated && (
+        <div className="sim-banner" role="status" aria-live="polite">
+          <span className="sim-banner-tag">SIMULATED</span>
+          <span>{formatSimulatedBannerText(engineState?.selectedSource)}</span>
+        </div>
+      )}
+
       {lastError && (
         <div className="error-strip" role="alert">
           <span>{lastError}</span>
@@ -685,6 +712,7 @@ export default function App() {
           sfft={lastSfft}
           connectionState={connState}
           frameCount={frameCount}
+          simulated={isSimulated}
           vfoOffsetHz={activeVfo?.offset ?? 0}
           vfoBandwidthHz={activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0}
           syncRateHz={syncRateHz}
@@ -704,7 +732,10 @@ export default function App() {
 
         <section className="panel panel-vfo">
           <div className="panel-header">
-            <span>VFO &amp; RF Meter</span>
+            <span className="panel-header-title">
+              <span>VFO &amp; RF Meter</span>
+              {isSimulated && <span className="badge badge-simulated">SIMULATED</span>}
+            </span>
             <span className="mono muted">
               {engineState?.selectedSource ?? "no source"}
               {engineState?.rigctl?.listening
@@ -734,6 +765,7 @@ export default function App() {
 
           <SMeter
             smtr={lastSmtr}
+            simulated={isSimulated}
             squelchEnabled={engineState?.radio.squelchEnabled}
             squelchLevelDb={engineState?.radio.squelchLevel ?? -60}
           />
@@ -759,6 +791,7 @@ export default function App() {
             decoders={engineState?.decoders ?? []}
             events={decoderEvents}
             connected={isConnected}
+            simulated={isSimulated}
             onToggleDecoder={handleToggleDecoder}
             onClearEvents={() => setDecoderEvents([])}
           />

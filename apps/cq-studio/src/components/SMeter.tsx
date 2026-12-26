@@ -18,6 +18,7 @@ import {
 
 export interface SMeterProps {
   smtr: SMTR | null;
+  simulated?: boolean;
   squelchEnabled?: boolean;
   squelchLevelDb?: number;
   decayMode?: SMeterDecayMode;
@@ -31,6 +32,7 @@ export interface SMeterProps {
  */
 export default function SMeter({
   smtr,
+  simulated = false,
   squelchEnabled = false,
   squelchLevelDb = -60,
   decayMode: controlledDecayMode,
@@ -91,7 +93,9 @@ export default function SMeter({
   return (
     <div className="smeter" aria-label="RF Signal Meter">
       <div className="smeter-head">
-        <span className="smeter-label">S-METER</span>
+        <span className="smeter-label">
+          S-METER{simulated ? " · SIMULATED" : ""}
+        </span>
         <span className="mono smeter-value">
           {smtr ? (
             <>

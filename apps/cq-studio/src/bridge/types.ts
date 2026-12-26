@@ -90,6 +90,7 @@ export interface SessionInfo {
   rigctlPort?: number;
   thinStream: boolean;
   safetyMode: McpSafetyMode;
+  simulated?: boolean;
 }
 
 export interface BridgePingResult {
@@ -215,9 +216,17 @@ export interface HardwareSourceSchema {
   sigmfAnnotations?: SigmfAnnotation[];
 }
 
+export interface BridgeLiveState {
+  simulated?: boolean;
+  driver?: string;
+  deviceLabel?: string;
+}
+
 /** Full snapshot returned by `engine.getState`. */
 export interface BridgeRemoteState {
   running: boolean;
+  simulated?: boolean;
+  live?: BridgeLiveState;
   centerFreq: number;
   sampleRate: number;
   viewBandwidth: number;
@@ -272,6 +281,7 @@ export interface DecoderEventRow {
   message: string;
   snrDb?: number;
   source: "scon" | "event";
+  simulated?: boolean;
 }
 
 export type ConnectionState =

@@ -4,8 +4,10 @@
 //! 1. Reads `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (fallback: temp dir).
 //! 2. Checks whether the advertised loopback WebSocket port is reachable.
 //! 3. Otherwise spawns `binaries/cq-sentinel serve --host 127.0.0.1 --port 5259
-//!    --rigctl-host 127.0.0.1 --rigctl-port 4532 --json` via `tauri-plugin-shell`
-//!    (RX-only, loopback-only, zero `--allow-loopback-tx`).
+//!    --rigctl-host 127.0.0.1 --rigctl-port 4532 --device <uri> --json` via
+//!    `tauri-plugin-shell` (RX-only, loopback-only, zero `--allow-loopback-tx`).
+//!    Never silently defaults to `--device sim`; the caller or `CQ_STUDIO_DEVICE`
+//!    must explicitly select a device URI (or `sim` for synthetic test data).
 
 use std::fs;
 use std::net::{SocketAddr, TcpStream};
@@ -21,6 +23,7 @@ pub const DEFAULT_WS_PORT: u16 = 5259;
 pub const DEFAULT_RIGCTL_HOST: &str = "127.0.0.1";
 pub const DEFAULT_RIGCTL_PORT: u16 = 4532;
 pub const SIDECAR_BIN_NAME: &str = "binaries/cq-sentinel";
+pub const DEVICE_ENV_VAR: &str = "CQ_STUDIO_DEVICE";
 
 /// Discovery descriptor written by `cq-sentinel serve` (`session.json`, camelCase).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +37,8 @@ pub struct SessionInfo {
     pub rigctl_port: Option<u16>,
     pub thin_stream: bool,
     pub safety_mode: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub simulated: bool,
 }
 
 /// Result returned to the React thin client after attach-or-spawn resolution.
@@ -70,9 +75,50 @@ pub fn is_ws_port_reachable(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
 }
 
-/// Build the default least-privilege RX-only loopback-only `cq-sentinel serve` arguments.
-pub fn default_serve_args(ws_port: u16, rigctl_port: u16) -> Vec<String> {
-    vec![
+/// Resolve an explicit SDR device URI from the caller or `CQ_STUDIO_DEVICE`.
+/// Never silently defaults to `sim`.
+pub fn resolve_sidecar_device(
+    requested: Option<&str>,
+    env_override: Option<&str>,
+) -> Result<String, String> {
+    let raw = requested
+        .or(env_override)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "no SDR device configured for cq-sentinel sidecar: start `cq-sentinel serve --device <uri>` externally or set {DEVICE_ENV_VAR} (e.g. rtl_tcp://127.0.0.1:1234, sigmf:///path/to/capture.sigmf-meta, or sim for synthetic test data)"
+            )
+        })?;
+    if raw.contains('\0') {
+        return Err("invalid device URI: contains NUL byte".to_string());
+    }
+    let allowed = raw.eq_ignore_ascii_case("sim")
+        || raw.starts_with("rtl_tcp://")
+        || raw.starts_with("pluto://")
+        || raw.starts_with("spyserver://")
+        || raw.starts_with("sigmf://");
+    if !allowed {
+        return Err(format!(
+            "unsupported device URI '{raw}': expected rtl_tcp://, pluto://, spyserver://, sigmf://, or sim"
+        ));
+    }
+    if raw.eq_ignore_ascii_case("sim") {
+        Ok("sim".to_string())
+    } else {
+        Ok(raw.to_string())
+    }
+}
+
+/// Build the least-privilege RX-only loopback-only `cq-sentinel serve` arguments
+/// with an explicit `--device` URI.
+pub fn build_serve_args(
+    ws_port: u16,
+    rigctl_port: u16,
+    device: &str,
+) -> Result<Vec<String>, String> {
+    let validated = resolve_sidecar_device(Some(device), None)?;
+    Ok(vec![
         "serve".to_string(),
         "--host".to_string(),
         DEFAULT_WS_HOST.to_string(),
@@ -82,8 +128,10 @@ pub fn default_serve_args(ws_port: u16, rigctl_port: u16) -> Vec<String> {
         DEFAULT_RIGCTL_HOST.to_string(),
         "--rigctl-port".to_string(),
         rigctl_port.to_string(),
+        "--device".to_string(),
+        validated,
         "--json".to_string(),
-    ]
+    ])
 }
 
 #[tauri::command]
@@ -93,9 +141,13 @@ fn get_session_info() -> Result<Option<SessionInfo>, String> {
 }
 
 /// Attach to a live `cq-sentinel serve` daemon if discovered via `session.json`,
-/// otherwise spawn the bundled sidecar and wait for its first `--json` `SessionInfo` line.
+/// otherwise spawn the bundled sidecar for the explicitly configured `device` (or
+/// `CQ_STUDIO_DEVICE`) and wait for its first `--json` `SessionInfo` line.
 #[tauri::command]
-async fn ensure_sidecar_running(app: tauri::AppHandle) -> Result<SidecarStatus, String> {
+async fn ensure_sidecar_running(
+    app: tauri::AppHandle,
+    device: Option<String>,
+) -> Result<SidecarStatus, String> {
     let session_path = default_session_path();
     if let Some(existing) = discover_session(&session_path) {
         if is_ws_port_reachable(existing.ws_port) {
@@ -107,7 +159,9 @@ async fn ensure_sidecar_running(app: tauri::AppHandle) -> Result<SidecarStatus, 
         }
     }
 
-    let args = default_serve_args(DEFAULT_WS_PORT, DEFAULT_RIGCTL_PORT);
+    let env_device = std::env::var(DEVICE_ENV_VAR).ok();
+    let resolved_device = resolve_sidecar_device(device.as_deref(), env_device.as_deref())?;
+    let args = build_serve_args(DEFAULT_WS_PORT, DEFAULT_RIGCTL_PORT, &resolved_device)?;
     let sidecar_cmd = app
         .shell()
         .sidecar(SIDECAR_BIN_NAME)
@@ -163,4 +217,44 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running CQ Studio");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_sidecar_device_never_defaults_to_sim() {
+        assert!(resolve_sidecar_device(None, None).is_err());
+        assert!(resolve_sidecar_device(Some("   "), None).is_err());
+        assert!(resolve_sidecar_device(Some("bad://host"), None).is_err());
+        assert_eq!(resolve_sidecar_device(Some("SIM"), None).unwrap(), "sim");
+        assert_eq!(
+            resolve_sidecar_device(None, Some("rtl_tcp://127.0.0.1:1234")).unwrap(),
+            "rtl_tcp://127.0.0.1:1234"
+        );
+    }
+
+    #[test]
+    fn build_serve_args_always_passes_explicit_device() {
+        assert!(build_serve_args(5259, 4532, "").is_err());
+        let args = build_serve_args(5259, 4532, "sim").expect("args");
+        assert_eq!(
+            args,
+            vec![
+                "serve",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "5259",
+                "--rigctl-host",
+                "127.0.0.1",
+                "--rigctl-port",
+                "4532",
+                "--device",
+                "sim",
+                "--json",
+            ]
+        );
+    }
 }

@@ -361,7 +361,8 @@ fn thin_stream_hex_vectors_and_budget_limits_match_spec() {
 #[allow(clippy::too_many_lines)]
 fn serve_rpc_matrix_tx_safety_and_binary_frames() {
     let session_file = temp_path("rpc-session.json");
-    let (_guard, ready) = spawn_serve(&[], &session_file);
+    let (_guard, ready) = spawn_serve(&["--device", "sim"], &session_file);
+    assert_eq!(ready["simulated"], Value::Bool(true));
     let ws_port = ready["wsPort"].as_u64().expect("wsPort") as u16;
     let rigctl_port = ready["rigctlPort"].as_u64().expect("rigctlPort") as u16;
 
@@ -689,6 +690,8 @@ fn serve_thin_stream_wraps_every_frame_and_omits_rigctl_when_disabled() {
     let mut child = Command::new(bin_path())
         .args([
             "serve",
+            "--device",
+            "sim",
             "--port",
             "0",
             "--no-rigctl",
@@ -715,6 +718,7 @@ fn serve_thin_stream_wraps_every_frame_and_omits_rigctl_when_disabled() {
         "rigctlPort must be omitted when --no-rigctl"
     );
     assert_eq!(ready["thinStream"], true);
+    assert_eq!(ready["simulated"], true);
 
     let (mut ws, mut reader) = ws_connect(ws_port);
     let start = rpc_call(&mut ws, &mut reader, r#"{"id":1,"method":"source.start"}"#);
@@ -760,7 +764,8 @@ fn serve_thin_stream_wraps_every_frame_and_omits_rigctl_when_disabled() {
 #[test]
 fn rigctl_tcp_matches_documented_commands_and_errors() {
     let session_file = temp_path("rigctl-session.json");
-    let (_guard, ready) = spawn_serve(&[], &session_file);
+    let (_guard, ready) = spawn_serve(&["--device", "sim"], &session_file);
+    assert_eq!(ready["simulated"], Value::Bool(true));
     let ws_port = ready["wsPort"].as_u64().expect("wsPort") as u16;
     let rigctl_port = ready["rigctlPort"].as_u64().expect("rigctlPort") as u16;
 

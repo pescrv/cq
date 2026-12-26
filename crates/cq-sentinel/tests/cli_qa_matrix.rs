@@ -502,6 +502,8 @@ fn qa_serve_ws_rigctl_and_shutdown() {
         Command::new(bin_path())
             .args([
                 "serve",
+                "--device",
+                "sim",
                 "--port",
                 "0",
                 "--rigctl-port",
