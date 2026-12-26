@@ -285,18 +285,16 @@ impl AisDecoder {
             return None;
         }
 
-        // Reverse bit order within each byte for ITU-R M.1371 MSB-first fields.
-        let ais_bytes: Vec<u8> = self.frame_bytes[..len - 2]
-            .iter()
-            .map(|&v| v.reverse_bits())
-            .collect();
+        // HDLC sends each byte least significant bit first and `push_hdlc_bit` already undid
+        // that, so the ITU-R M.1371 fields read most significant bit first from here.
+        let ais_bytes = &self.frame_bytes[..len - 2];
         let total_bits = ais_bytes.len() * 8;
         if total_bits < 40 {
             return None;
         }
 
-        let msg_type = get_bits_unsigned(&ais_bytes, 0, 6);
-        let mmsi = get_bits_unsigned(&ais_bytes, 8, 30);
+        let msg_type = get_bits_unsigned(ais_bytes, 0, 6);
+        let mmsi = get_bits_unsigned(ais_bytes, 8, 30);
         let channel = if self.tuned_freq_hz.abs_diff(162_025_000) < 12_000 {
             "B (162.025)"
         } else {
@@ -316,21 +314,14 @@ impl AisDecoder {
         };
 
         if matches!(msg_type, 1..=3) && total_bits >= 168 {
-            let sog_raw = get_bits_unsigned(&ais_bytes, 50, 10);
-            let lon_raw = get_bits_signed(&ais_bytes, 61, 28);
-            let lat_raw = get_bits_signed(&ais_bytes, 89, 27);
-            let cog_raw = get_bits_unsigned(&ais_bytes, 116, 12);
+            let sog_raw = get_bits_unsigned(ais_bytes, 50, 10);
+            let lon_raw = get_bits_signed(ais_bytes, 61, 28);
+            let lat_raw = get_bits_signed(ais_bytes, 89, 27);
+            let cog_raw = get_bits_unsigned(ais_bytes, 116, 12);
 
-            msg.sog_kt = Some(if sog_raw < 1023 {
-                f64::from(sog_raw) / 10.0
-            } else {
-                0.0
-            });
-            msg.cog_deg = Some(if cog_raw < 3600 {
-                f64::from(cog_raw) / 10.0
-            } else {
-                0.0
-            });
+            // 1023 and 3600 mean "not available".
+            msg.sog_kt = (sog_raw < 1023).then(|| f64::from(sog_raw) / 10.0);
+            msg.cog_deg = (cog_raw < 3600).then(|| f64::from(cog_raw) / 10.0);
             let lat = f64::from(lat_raw) / 600_000.0;
             let lon = f64::from(lon_raw) / 600_000.0;
             if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
@@ -339,8 +330,8 @@ impl AisDecoder {
             }
             Some(msg)
         } else if msg_type == 5 && total_bits >= 300 {
-            msg.name = Some(decode_six_bit_string(&ais_bytes, 112, 20));
-            let ship_type = get_bits_unsigned(&ais_bytes, 232, 8);
+            msg.name = Some(decode_six_bit_string(ais_bytes, 112, 20));
+            let ship_type = get_bits_unsigned(ais_bytes, 232, 8);
             msg.vessel_type = Some(map_vessel_type(ship_type));
             Some(msg)
         } else {
@@ -379,6 +370,10 @@ impl StreamingDecoder for AisDecoder {
                 }),
             })
             .collect()
+    }
+
+    fn set_channel_freq_hz(&mut self, freq_hz: u64) {
+        self.set_tuned_freq_hz(freq_hz);
     }
 
     fn reset(&mut self) {

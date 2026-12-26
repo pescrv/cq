@@ -9,12 +9,13 @@ use cq_hw::{
     ci16_le_to_complex, cu8_to_complex, HwError, PlutoIiodClient, RtlTcpSource, SdrBackend,
     SigMfSource, SimDevice, SpyServerSource, DEFAULT_IIOD_PORT, DEFAULT_SPYSERVER_PORT,
 };
+use num_complex::Complex32;
 
 /// Default TCP port used by `rtl_tcp` when omitted from `rtl_tcp://<host>`.
 pub const DEFAULT_RTL_TCP_PORT: u16 = 1234;
 
-/// Safety cap for in-memory sample loading on UTC-windowed decoders (~256 MiB as `f32`).
-pub const MAX_IN_MEMORY_SAMPLES: usize = 64 * 1024 * 1024;
+/// Safety cap for in-memory WAV loading (~256 MiB as `f32`).
+const MAX_IN_MEMORY_SAMPLES: usize = 64 * 1024 * 1024;
 
 /// Maximum WAV `fmt ` chunk size we will allocate and read.
 const MAX_WAV_FMT_CHUNK_BYTES: u64 = 1024;
@@ -313,22 +314,22 @@ impl IqFileReader {
         }
     }
 
-    /// Read up to `max_complex_samples` complex samples as interleaved `[I0, Q0, I1, Q1, ...]`.
-    /// Returns an empty `Vec` on clean EOF.
-    pub fn read_interleaved_iq(&mut self, max_complex_samples: usize) -> Result<Vec<f32>, String> {
+    /// UTC time of the first sample (`core:datetime` of the first `SigMF` capture), if recorded.
+    pub fn start_utc(&self) -> Option<&str> {
+        match self {
+            Self::SigMf { source, .. } => source.meta().captures.first()?.datetime.as_deref(),
+            Self::Raw { .. } => None,
+        }
+    }
+
+    /// Read up to `max_complex_samples` complex samples. Returns an empty `Vec` on clean EOF.
+    pub fn read_iq(&mut self, max_complex_samples: usize) -> Result<Vec<Complex32>, String> {
         if max_complex_samples == 0 {
             return Ok(Vec::new());
         }
         match self {
             Self::SigMf { source, .. } => match source.read_block(max_complex_samples) {
-                Ok(block) => {
-                    let mut out = Vec::with_capacity(block.samples.len() * 2);
-                    for s in block.samples {
-                        out.push(s.re);
-                        out.push(s.im);
-                    }
-                    Ok(out)
-                }
+                Ok(block) => Ok(block.samples),
                 Err(HwError::EndOfStream) => Ok(Vec::new()),
                 Err(err) => Err(format!("failed to read SigMF IQ samples: {err}")),
             },
@@ -352,30 +353,25 @@ impl IqFileReader {
                 }
                 let count = filled / bps;
                 let data = &scratch[..count * bps];
-                let mut out = Vec::with_capacity(count * 2);
-                match format {
-                    RawIqFormat::Cu8 => {
-                        for chunk in data.chunks_exact(2) {
-                            let c = cu8_to_complex(chunk[0], chunk[1]);
-                            out.push(c.re);
-                            out.push(c.im);
-                        }
-                    }
-                    RawIqFormat::Ci16Le => {
-                        for chunk in data.chunks_exact(4) {
-                            let c = ci16_le_to_complex([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                            out.push(c.re);
-                            out.push(c.im);
-                        }
-                    }
-                    RawIqFormat::Cf32Le => {
-                        for chunk in data.chunks_exact(8) {
-                            out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-                            out.push(f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]));
-                        }
-                    }
-                }
-                Ok(out)
+                Ok(match format {
+                    RawIqFormat::Cu8 => data
+                        .chunks_exact(2)
+                        .map(|c| cu8_to_complex(c[0], c[1]))
+                        .collect(),
+                    RawIqFormat::Ci16Le => data
+                        .chunks_exact(4)
+                        .map(|c| ci16_le_to_complex([c[0], c[1], c[2], c[3]]))
+                        .collect(),
+                    RawIqFormat::Cf32Le => data
+                        .chunks_exact(8)
+                        .map(|c| {
+                            Complex32::new(
+                                f32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                                f32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+                            )
+                        })
+                        .collect(),
+                })
             }
         }
     }
