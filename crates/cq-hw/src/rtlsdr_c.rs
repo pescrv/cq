@@ -24,6 +24,16 @@ const DEFAULT_RTLSDR_SAMPLE_RATE_HZ: u32 = 2_048_000;
 /// Upper bound on samples requested in a single `read_block` call.
 const MAX_RTLSDR_BLOCK_SAMPLES: usize = 8 * 1024 * 1024;
 
+/// USB bulk transfers must be a multiple of this many bytes.
+const USB_PACKET_BYTES: usize = 512;
+
+/// Bytes to request over USB so that `needed` bytes are available given `buffered` ones.
+fn usb_read_len(needed: usize, buffered: usize) -> usize {
+    needed
+        .saturating_sub(buffered)
+        .next_multiple_of(USB_PACKET_BYTES)
+}
+
 #[repr(C)]
 struct RtlsdrDev {
     _private: [u8; 0],
@@ -185,7 +195,10 @@ pub struct RtlSdrDevice {
     direct_sampling: bool,
     sample_cursor: u64,
     sequence: u64,
+    /// Bytes read from USB and not yet returned by `read_block`.
     raw_buf: Vec<u8>,
+    /// Set once this handle powered the bias tee, so that `close` switches it off.
+    bias_tee_on: bool,
 }
 
 // SAFETY: `RtlSdrDevice` exclusively owns its `rtlsdr_dev_t` handle and closes it on Drop.
@@ -195,12 +208,31 @@ unsafe impl Send for RtlSdrDevice {}
 impl RtlSdrDevice {
     /// Open an RTL-SDR device by zero-based index.
     pub fn open(index: u32) -> Result<Self, HwError> {
+        // SAFETY: `rtlsdr_get_device_count` takes no pointers.
+        let count = unsafe { rtlsdr_get_device_count() };
+        if count == 0 {
+            return Err(HwError::Unavailable(
+                "no RTL-SDR dongle found (librtlsdr reports 0 devices); plug one in and check that `lsusb` lists it"
+                    .to_string(),
+            ));
+        }
+        if index >= count {
+            return Err(HwError::Unavailable(format!(
+                "no RTL-SDR dongle at index {index} ({count} found, indices 0..={})",
+                count - 1
+            )));
+        }
         let mut dev: *mut RtlsdrDev = ptr::null_mut();
         // SAFETY: `dev` is a valid stack pointer to receive the opened handle.
         let rc = unsafe { rtlsdr_open(&raw mut dev, index) };
         if rc != 0 || dev.is_null() {
+            let hint = match rc {
+                -3 => ": permission denied, install the rtl-sdr udev rules",
+                -6 => ": device busy, stop other SDR programs or unload dvb_usb_rtl28xxu",
+                _ => "",
+            };
             return Err(HwError::Unavailable(format!(
-                "rtlsdr_open(index={index}) failed with code {rc}"
+                "rtlsdr_open(index={index}) failed with code {rc}{hint}"
             )));
         }
 
@@ -253,6 +285,7 @@ impl RtlSdrDevice {
             sample_cursor: 0,
             sequence: 0,
             raw_buf: Vec::new(),
+            bias_tee_on: false,
         })
     }
 
@@ -299,7 +332,9 @@ impl RtlSdrDevice {
         let dev = self.ensure_open()?;
         // SAFETY: `dev` is valid.
         let rc = unsafe { rtlsdr_set_bias_tee(dev, i32::from(enabled)) };
-        check_rc("rtlsdr_set_bias_tee", rc)
+        check_rc("rtlsdr_set_bias_tee", rc)?;
+        self.bias_tee_on = enabled;
+        Ok(())
     }
 
     /// Configure direct sampling mode (`0` = off, `1` = I-ADC, `2` = Q-ADC).
@@ -314,6 +349,7 @@ impl RtlSdrDevice {
         let rc = unsafe { rtlsdr_set_direct_sampling(dev, mode) };
         check_rc("rtlsdr_set_direct_sampling", rc)?;
         self.direct_sampling = mode != 0;
+        self.raw_buf.clear();
         Ok(())
     }
 
@@ -346,7 +382,9 @@ impl RtlSdrDevice {
         let dev = self.ensure_open()?;
         // SAFETY: `dev` is valid.
         let rc = unsafe { rtlsdr_reset_buffer(dev) };
-        check_rc("rtlsdr_reset_buffer", rc)
+        check_rc("rtlsdr_reset_buffer", rc)?;
+        self.raw_buf.clear();
+        Ok(())
     }
 
     /// Idempotently close the underlying `librtlsdr` device handle.
@@ -354,6 +392,10 @@ impl RtlSdrDevice {
     /// Note: this wrapper uses synchronous `rtlsdr_read_sync` and spawns no background reader
     /// thread, so closing immediately releases the handle once.
     pub fn close(&mut self) {
+        if self.bias_tee_on {
+            // Do not leave antenna power on after this handle is gone.
+            let _ = self.set_bias_tee(false);
+        }
         if !self.dev.is_null() {
             // SAFETY: `self.dev` is uniquely owned and closed exactly once here.
             unsafe {
@@ -424,6 +466,7 @@ impl SdrBackend for RtlSdrDevice {
         let rc = unsafe { rtlsdr_set_center_freq(dev, freq_u32) };
         check_rc("rtlsdr_set_center_freq", rc)?;
         self.center_freq_hz = center_freq_hz;
+        self.raw_buf.clear();
         Ok(())
     }
 
@@ -434,6 +477,7 @@ impl SdrBackend for RtlSdrDevice {
         let rc = unsafe { rtlsdr_set_sample_rate(dev, sample_rate_hz) };
         check_rc("rtlsdr_set_sample_rate", rc)?;
         self.sample_rate_hz = sample_rate_hz;
+        self.raw_buf.clear();
         Ok(())
     }
 
@@ -498,37 +542,37 @@ impl SdrBackend for RtlSdrDevice {
                 false,
             ));
         }
-        let needed_bytes = num_samples.checked_mul(2).ok_or_else(|| {
-            HwError::DeviceError(format!("requested read size {num_samples} overflows"))
-        })?;
-        let len_c = c_int::try_from(needed_bytes).map_err(|_| {
-            HwError::DeviceError(format!("requested read size {needed_bytes} exceeds c_int"))
-        })?;
-        self.raw_buf.resize(needed_bytes, 0);
-        let mut n_read: c_int = 0;
-
-        // SAFETY: `dev` is valid and `self.raw_buf` holds at least `needed_bytes` bytes.
-        let rc = unsafe {
-            rtlsdr_read_sync(
-                dev,
-                self.raw_buf.as_mut_ptr().cast::<c_void>(),
-                len_c,
-                &raw mut n_read,
-            )
-        };
-        check_rc("rtlsdr_read_sync", rc)?;
-        if n_read < 0 {
-            return Err(HwError::DeviceError(format!(
-                "rtlsdr_read_sync reported negative byte count {n_read}"
-            )));
+        // Cannot overflow: `num_samples` is bounded above.
+        let needed_bytes = num_samples * 2;
+        let buffered = self.raw_buf.len();
+        if buffered < needed_bytes {
+            let request = usb_read_len(needed_bytes, buffered);
+            let len_c = c_int::try_from(request).map_err(|_| {
+                HwError::DeviceError(format!("requested read size {request} exceeds c_int"))
+            })?;
+            self.raw_buf.resize(buffered + request, 0);
+            let mut n_read: c_int = 0;
+            // SAFETY: `dev` is valid and `self.raw_buf[buffered..]` holds `request` bytes.
+            let rc = unsafe {
+                rtlsdr_read_sync(
+                    dev,
+                    self.raw_buf[buffered..].as_mut_ptr().cast::<c_void>(),
+                    len_c,
+                    &raw mut n_read,
+                )
+            };
+            let got = usize::try_from(n_read).map_or(0, |n| n.min(request));
+            self.raw_buf
+                .truncate(buffered + if rc == 0 { got } else { 0 });
+            check_rc("rtlsdr_read_sync", rc)?;
         }
 
-        let byte_count = (n_read as usize).min(needed_bytes);
-        let aligned = (byte_count / 2) * 2;
-        let mut samples = Vec::with_capacity(aligned / 2);
-        for pair in self.raw_buf[..aligned].chunks_exact(2) {
-            samples.push(cu8_to_complex(pair[0], pair[1]));
-        }
+        let aligned = self.raw_buf.len().min(needed_bytes) / 2 * 2;
+        let samples: Vec<_> = self.raw_buf[..aligned]
+            .chunks_exact(2)
+            .map(|pair| cu8_to_complex(pair[0], pair[1]))
+            .collect();
+        self.raw_buf.drain(..aligned);
 
         let timestamp_ns = ((u128::from(self.sample_cursor) * 1_000_000_000u128)
             / u128::from(self.sample_rate_hz.max(1))) as u64;
@@ -560,6 +604,24 @@ mod tests {
     #[test]
     fn enumerate_does_not_crash_without_hardware() {
         let _devices = enumerate_devices();
+    }
+
+    #[test]
+    fn usb_reads_are_whole_packets_and_cover_the_request() {
+        // A 64-point FFT needs 128 bytes; USB still has to be asked for a full packet.
+        assert_eq!(usb_read_len(128, 0), 512);
+        assert_eq!(usb_read_len(512, 0), 512);
+        assert_eq!(usb_read_len(514, 0), 1024);
+        assert_eq!(usb_read_len(1024, 384), 1024);
+        assert_eq!(usb_read_len(896, 384), 512);
+    }
+
+    #[test]
+    fn open_of_a_missing_dongle_is_an_explicit_error() {
+        let Err(HwError::Unavailable(msg)) = RtlSdrDevice::open(u32::MAX) else {
+            panic!("index u32::MAX must not open");
+        };
+        assert!(msg.contains("no RTL-SDR dongle"), "{msg}");
     }
 
     #[test]
