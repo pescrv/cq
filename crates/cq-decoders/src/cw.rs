@@ -265,7 +265,7 @@ impl CwDecoder {
                 let i0 = self.resample_phase as usize;
                 let frac = (self.resample_phase - i0 as f64) as f32;
                 let s = samples[i0] + frac * (samples[i0 + 1] - samples[i0]);
-                self.push_sample_12k(s, &mut out);
+                self.push_sample_12k(if s.is_finite() { s } else { 0.0 }, &mut out);
                 self.resample_phase += step;
             }
             self.resample_phase -= len as f64;
@@ -294,6 +294,7 @@ impl CwDecoder {
     }
 
     fn push_sample_12k(&mut self, sample: f32, out: &mut Vec<CwDecode>) {
+        let sample = if sample.is_finite() { sample } else { 0.0 };
         self.ring[self.ring_write] = sample;
         self.ring_write = (self.ring_write + 1) % FFT_SIZE;
         self.hop_accum += 1;

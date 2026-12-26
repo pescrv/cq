@@ -69,17 +69,24 @@ impl Ft8Decoder {
 
     /// Decodes a single 15 s FT8 audio slot at `sample_rate_hz`.
     pub fn decode_slot(&mut self, audio: &[f32], sample_rate_hz: u32) -> Vec<Ft8Decode> {
-        let resampled = resample_linear(audio, sample_rate_hz, AUDIO_SR_HZ);
-        if resampled.len() < WIN_SAMPLES {
+        if sample_rate_hz == 0 || audio.is_empty() {
             return Vec::new();
         }
-        let num_blocks = (resampled.len() - WIN_SAMPLES) / HOP + 1;
+        let mut work_audio = resample_linear(audio, sample_rate_hz, AUDIO_SR_HZ);
+        if work_audio.len() < WIN_SAMPLES {
+            return Vec::new();
+        }
+        for s in &mut work_audio {
+            if !s.is_finite() {
+                *s = 0.0;
+            }
+        }
+        let num_blocks = (work_audio.len() - WIN_SAMPLES) / HOP + 1;
         if num_blocks < 316 {
             return Vec::new();
         }
 
         let bin_span = MAX_BIN - MIN_BIN;
-        let mut work_audio = resampled;
         let mut wf_db = vec![0.0f32; num_blocks * bin_span];
         let mut dedup = BTreeSet::new();
         let mut results = Vec::new();
