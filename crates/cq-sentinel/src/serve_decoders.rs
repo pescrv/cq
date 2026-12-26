@@ -130,6 +130,28 @@ struct Decoder {
     status: Mutex<Status>,
 }
 
+/// Centre to tune for `spec`; for AIS, halfway between its two channels.
+fn default_center_hz(spec: &DecoderSpec) -> u64 {
+    if spec.id == "ais" {
+        162_000_000
+    } else {
+        spec.default_freq_r1_hz
+    }
+}
+
+/// Why a receiver covering `min_hz..=max_hz` cannot tune to `freq_hz`, if it cannot.
+fn out_of_range(freq_hz: u64, min_hz: u64, max_hz: u64) -> Option<String> {
+    let mhz = |hz: u64| hz as f64 / 1e6;
+    (!(min_hz..=max_hz).contains(&freq_hz)).then(|| {
+        format!(
+            "{} MHz is outside this receiver's range ({}-{} MHz)",
+            mhz(freq_hz),
+            mhz(min_hz),
+            mhz(max_hz)
+        )
+    })
+}
+
 /// Builds a session, or explains why the channel cannot be received.
 fn open_session(
     spec: &DecoderSpec,
@@ -191,7 +213,8 @@ impl Decoders {
             .ok_or_else(|| format!("unknown decoder: {id}"))
     }
 
-    pub fn statuses(&self) -> Vec<DecoderStatus> {
+    pub fn statuses(&self, live: &LiveHandle) -> Vec<DecoderStatus> {
+        let device = live.status().device;
         self.all
             .iter()
             .map(|d| {
@@ -207,6 +230,12 @@ impl Decoders {
                         .as_ref()
                         .map_or(status.dropped, |r| r.dropped.load(Ordering::Relaxed)),
                     last_error: status.last_error.clone(),
+                    default_frequency: Some(default_center_hz(d.spec)),
+                    unavailable: out_of_range(
+                        default_center_hz(d.spec),
+                        device.min_freq_hz,
+                        device.max_freq_hz,
+                    ),
                 }
             })
             .collect()
@@ -228,11 +257,6 @@ impl Decoders {
             lock(&decoder.status).last_error = Some(why.clone());
             Err(why)
         };
-        if id == "meteor-lrpt" {
-            return refuse(
-                "meteor-lrpt cannot be enabled: its demodulator does not work yet".to_string(),
-            );
-        }
         {
             let status = lock(&decoder.status);
             if status.run.is_some() && freq_hz.is_none_or(|f| status.frequencies == [f]) {

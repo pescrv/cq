@@ -544,6 +544,12 @@ pub struct DecoderStatus {
     /// Why the decoder could not be enabled or stopped on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Where this service is normally found (ITU region 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_frequency: Option<u64>,
+    /// Why the current receiver cannot receive the default frequency, if it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

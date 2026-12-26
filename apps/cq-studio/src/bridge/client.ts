@@ -549,8 +549,10 @@ export class CqBridgeClient {
     return this.call("fft.setRange", { min, max });
   }
 
-  setDecoderEnabled(instance: string, enabled: boolean): Promise<unknown> {
-    return this.call("decoders.setEnabled", { instance, enabled });
+  setDecoderEnabled(instance: string, enabled: boolean, freqHz?: number): Promise<unknown> {
+    const params: Record<string, unknown> = { instance, enabled };
+    if (freqHz !== undefined) params.freqHz = freqHz;
+    return this.call("decoders.setEnabled", params);
   }
 
   activateDecoder(module: string, enabled: boolean, instance?: string): Promise<unknown> {

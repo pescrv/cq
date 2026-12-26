@@ -55,7 +55,8 @@ impl Radio {
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             stream
-                .write_all(b"RTL0\0\0\0\x05\0\0\0\x1d")
+                // Tuner 6 (R828D) reaches HF, which the FT8 test needs.
+                .write_all(b"RTL0\0\0\0\x06\0\0\0\x1d")
                 .expect("header");
             let tuned = Arc::new(AtomicU64::new(0));
             let mut commands = stream.try_clone().expect("clone");
@@ -345,8 +346,6 @@ fn two_decoders_reach_every_client_until_disabled_retuned_away_or_stopped() {
     }
 
     let (mut a, mut b) = (Client::connect(&server), Client::connect(&server));
-    let refused = a.enable("meteor-lrpt", APRS_HZ).expect_err("meteor");
-    assert!(refused.contains("does not work"), "{refused}");
     let refused = a.enable("aprs", 146_000_000).expect_err("outside");
     assert!(
         refused.contains("outside the captured spectrum"),

@@ -17,6 +17,8 @@ export interface VfoControlsProps {
   audioMuted: boolean;
   audioVolume: number;
   stepHz?: number;
+  seekDirection: -1 | 1 | null;
+  onSeek: (direction: -1 | 1) => void;
   onStepChange?: (stepHz: number) => void;
   onTune: (freqHz: number) => void;
   onSetMode: (mode: DemodMode) => void;
@@ -48,6 +50,8 @@ export default function VfoControls({
   audioVolume,
   stepHz: controlledStepHz,
   onStepChange,
+  seekDirection,
+  onSeek,
   onTune,
   onSetMode,
   onSetSquelch,
@@ -137,6 +141,26 @@ export default function VfoControls({
           {formatFreqMhz(centerFreq)} <span className="vfo-unit">MHz</span>
         </div>
         <div className="vfo-step-btns">
+          <button
+            type="button"
+            className={`btn${seekDirection === -1 ? " btn-primary" : ""}`}
+            disabled={!connected || !engineState?.running}
+            onClick={() => onSeek(-1)}
+            title="Seek previous station (Shift+←)"
+            aria-label="Seek previous station"
+          >
+            ⏮
+          </button>
+          <button
+            type="button"
+            className={`btn${seekDirection === 1 ? " btn-primary" : ""}`}
+            disabled={!connected || !engineState?.running}
+            onClick={() => onSeek(1)}
+            title="Seek next station (Shift+→)"
+            aria-label="Seek next station"
+          >
+            ⏭
+          </button>
           <button
             type="button"
             className="btn"

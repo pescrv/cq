@@ -1248,23 +1248,70 @@ th {
   padding: 20px 12px;
 }
 
-.decoder-chips {
-  display: flex;
-  flex-wrap: wrap;
+.decoder-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 4px;
   padding: 6px 12px;
   border-top: 1px solid var(--border);
   background: var(--panel-alt);
 }
 
-.decoder-toggle {
+.decoder-cell {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+}
+
+.decoder-cell-on {
+  border-color: var(--border-ok);
+}
+
+.decoder-main,
+.decoder-vfo {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
   background: transparent;
+  border: 0;
+  padding: 4px 6px;
   cursor: pointer;
 }
 
-.decoder-toggle:disabled {
+.decoder-main {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.decoder-vfo {
+  border-left: 1px solid var(--border);
+}
+
+.decoder-name {
+  color: var(--text);
+}
+
+.decoder-cell-on .decoder-name,
+.decoder-count {
+  color: var(--ok);
+}
+
+.decoder-count {
+  margin-left: auto;
+}
+
+.decoder-main:hover:not(:disabled),
+.decoder-vfo:hover:not(:disabled) {
+  background: var(--border);
+}
+
+.decoder-main:disabled,
+.decoder-vfo:disabled {
   cursor: not-allowed;
-  opacity: 0.6;
+  opacity: 0.5;
 }
 
 .pill {

@@ -1080,13 +1080,6 @@ impl McpServer {
                 &json!({ "protocol": spec.id }),
             );
         }
-        if spec.id == "meteor-lrpt" {
-            return not_implemented(
-                "rf_decode",
-                "meteor-lrpt demodulator is unfinished and does not recover frames yet",
-                &json!({ "protocol": spec.id }),
-            );
-        }
         if let Err(err) = self.require_device() {
             return (json!({ "error": err, "protocol": spec.id }), true);
         }
@@ -2308,7 +2301,6 @@ mod tests {
     fn unsupported_tools_and_options_say_not_implemented() {
         let mut server = sim_server(McpSafetyMode::LoopbackTx);
         for (tool, args) in [
-            ("rf_decode", json!({ "protocol": "meteor-lrpt" })),
             (
                 "rf_listen",
                 json!({ "freqHz": 145_775_000.0, "mode": "nfm", "format": "opus" }),

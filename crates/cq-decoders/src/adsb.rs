@@ -599,7 +599,8 @@ impl StreamingDecoder for AdsbDecoder {
                 decoder_id: self.spec.id.to_string(),
                 timestamp_utc: format!("{ts:.3}s"),
                 freq_hz: self.spec.default_freq_r1_hz,
-                snr_db_x10: Some((f.rssi_db * 10.0).round() as i32),
+                // Only the level relative to full scale is known, which is not an SNR.
+                snr_db_x10: None,
                 payload: serde_json::json!({
                     "icao": f.icao,
                     "df": f.df,
