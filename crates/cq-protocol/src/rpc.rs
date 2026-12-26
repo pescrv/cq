@@ -1137,4 +1137,100 @@ mod tests {
             tx_cfg
         );
     }
+
+    #[test]
+    fn rpc_rejects_extreme_overflowing_and_non_finite_numbers() {
+        let extreme_invalid = [
+            // Non-finite JSON extensions rejected strictly
+            r#"{"id":1,"method":"tuner.setFrequency","params":{"freq":Infinity}}"#,
+            r#"{"id":1,"method":"tuner.setFrequency","params":{"freq":-Infinity}}"#,
+            r#"{"id":1,"method":"fft.setRange","params":{"min":-Infinity,"max":-10}}"#,
+            r#"{"id":1,"method":"fft.setRange","params":{"min":-100,"max":NaN}}"#,
+            r#"{"id":1,"method":"radio.setBandwidth","params":{"bandwidth":NaN}}"#,
+            // Overflowing integer bounds
+            r#"{"id":18446744073709551616,"method":"bridge.ping"}"#,
+            r#"{"id":-1,"method":"bridge.ping"}"#,
+            r#"{"id":1,"method":"rigctl.setEnabled","params":{"enabled":true,"port":65536}}"#,
+            r#"{"id":1,"method":"rigctl.setEnabled","params":{"enabled":true,"port":-1}}"#,
+            r#"{"id":1,"method":"radio.setDeemphasis","params":{"us":65536}}"#,
+            r#"{"id":1,"method":"frontend.configure","params":{"fftSize":-1}}"#,
+            r#"{"id":1,"method":"frontend.configure","params":{"fftSize":4294967296}}"#,
+            r#"{"id":1,"method":"tx.configure","params":{"cwWpm":65536}}"#,
+            r#"{"id":1,"method":"aprs.igate.configure","params":{"passcode":2147483648}}"#,
+            r#"{"id":1,"method":"aprs.igate.configure","params":{"passcode":-2147483649}}"#,
+            // f64 overflow
+            r#"{"id":1,"method":"tuner.setFrequency","params":{"freq":1e309}}"#,
+            r#"{"id":1,"method":"vfo.setOffset","params":{"offset":-1e309}}"#,
+        ];
+
+        for raw in extreme_invalid {
+            assert!(
+                serde_json::from_str::<BridgeRpcRequest>(raw).is_err(),
+                "expected deserialization error for {raw}"
+            );
+        }
+
+        // Valid extreme integer boundaries deserialize accurately.
+        let max_id: BridgeRpcRequest =
+            serde_json::from_str(r#"{"id":18446744073709551615,"method":"bridge.ping"}"#)
+                .expect("u64::MAX id");
+        assert_eq!(max_id.id, u64::MAX);
+
+        let aprs_min: BridgeRpcRequest = serde_json::from_str(
+            r#"{"id":1,"method":"aprs.igate.configure","params":{"passcode":-2147483648}}"#,
+        )
+        .expect("i32::MIN passcode");
+        assert_eq!(
+            aprs_min.call,
+            BridgeRpcCall::AprsIgateConfigure(AprsIgateConfigureParams {
+                passcode: Some(i32::MIN),
+                ..AprsIgateConfigureParams::default()
+            })
+        );
+
+        // Verify f32 overflow behavior on finite f64 JSON numbers (`1e39`).
+        let f32_ovf: Result<BridgeRpcRequest, _> =
+            serde_json::from_str(r#"{"id":1,"method":"tx.configure","params":{"txGainDb":1e39}}"#);
+        match f32_ovf {
+            Err(_) => {}
+            Ok(req) => {
+                if let BridgeRpcCall::TxConfigure(p) = req.call {
+                    assert!(
+                        p.tx_gain_db.is_some_and(f32::is_infinite),
+                        "expected f32 error or infinity, got {:?}",
+                        p.tx_gain_db
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rpc_event_and_response_reject_malformed_shapes() {
+        for bad_ev in [
+            "{}",
+            r#"{"event":"decoder.frame"}"#,
+            r#"{"data":{}}"#,
+            r#"{"event":123,"data":{}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<BridgeRpcEvent>(bad_ev).is_err(),
+                "expected BridgeRpcEvent error for {bad_ev}"
+            );
+        }
+
+        for bad_resp in [
+            "{}",
+            r#"{"id":1}"#,
+            r#"{"id":1,"ok":"yes"}"#,
+            r#"{"id":-1,"ok":true}"#,
+            r#"{"id":18446744073709551616,"ok":true}"#,
+            r#"{"id":1,"ok":false,"error":123}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<BridgeRpcResponse>(bad_resp).is_err(),
+                "expected BridgeRpcResponse error for {bad_resp}"
+            );
+        }
+    }
 }

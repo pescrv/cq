@@ -161,7 +161,7 @@ impl BinaryFrameHeader {
 
     /// Encode header followed by payload into a single contiguous buffer.
     pub fn frame(self, payload: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
+        let mut out = Vec::with_capacity(FRAME_HEADER_LEN.saturating_add(payload.len()));
         out.extend_from_slice(&self.encode());
         out.extend_from_slice(payload);
         out
@@ -342,5 +342,25 @@ mod tests {
         let parsed: DoctorReport = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(parsed, report);
         assert_eq!(McpSafetyMode::default(), McpSafetyMode::RxOnly);
+    }
+
+    #[test]
+    fn binary_frame_header_tag_round_trip_and_zero_payload() {
+        for tag in [
+            BinaryFrameTag::Fft,
+            BinaryFrameTag::Audio,
+            BinaryFrameTag::Meter,
+            BinaryFrameTag::Constellation,
+            BinaryFrameTag::SatelliteImage,
+        ] {
+            let bytes = tag.as_bytes();
+            assert_eq!(BinaryFrameTag::from_bytes(bytes), Ok(tag));
+            let header = BinaryFrameHeader::new(tag, u32::MAX, 0);
+            let wire = header.frame(&[]);
+            assert_eq!(wire.len(), FRAME_HEADER_LEN);
+            let (decoded, body) = BinaryFrameHeader::unframe(&wire).expect("unframe empty");
+            assert_eq!(decoded, header);
+            assert_eq!(body, [] as [u8; 0]);
+        }
     }
 }
