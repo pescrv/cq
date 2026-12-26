@@ -268,6 +268,9 @@ pub fn cmd_spectrum(
     sigmf: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
+    if sample_rate_hz == 0 {
+        return emit_err("spectrum", "--sample-rate must be greater than 0", json_out);
+    }
     let mut source = match open_source(device, sigmf, freq_hz, sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("spectrum", &err, json_out),
@@ -355,7 +358,7 @@ pub fn cmd_spectrum(
     ExitCode::SUCCESS
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn cmd_tune(
     freq_hz: u64,
     mode: &str,
@@ -366,6 +369,16 @@ pub fn cmd_tune(
     sigmf: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
+    if sample_rate_hz == 0 {
+        return emit_err("tune", "--sample-rate must be greater than 0", json_out);
+    }
+    if !duration_s.is_finite() || duration_s <= 0.0 {
+        return emit_err(
+            "tune",
+            "--duration must be finite and greater than 0",
+            json_out,
+        );
+    }
     let mut source = match open_source(device, sigmf, freq_hz, sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("tune", &err, json_out),
@@ -482,6 +495,12 @@ pub fn cmd_scan(
     sigmf: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
+    if sample_rate_hz == 0 {
+        return emit_err("scan", "--sample-rate must be greater than 0", json_out);
+    }
+    if !threshold_db.is_finite() {
+        return emit_err("scan", "--threshold-db must be finite", json_out);
+    }
     if end_hz <= start_hz {
         return emit_err(
             "scan",
@@ -926,6 +945,16 @@ pub fn cmd_record(
     sigmf: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
+    if sample_rate_hz == 0 {
+        return emit_err("record", "--sample-rate must be greater than 0", json_out);
+    }
+    if !duration_s.is_finite() || duration_s <= 0.0 {
+        return emit_err(
+            "record",
+            "--duration must be finite and greater than 0",
+            json_out,
+        );
+    }
     let mut source = match open_source(None, sigmf, freq_hz, sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("record", &err, json_out),
@@ -1028,6 +1057,28 @@ pub fn cmd_sat(
     downlink_hz: f64,
     json_out: bool,
 ) -> ExitCode {
+    if !lat_deg.is_finite() || !(-90.0..=90.0).contains(&lat_deg) {
+        return emit_err("sat", "--lat must be finite within -90..=90", json_out);
+    }
+    if !lon_deg.is_finite() || !(-180.0..=180.0).contains(&lon_deg) {
+        return emit_err("sat", "--lon must be finite within -180..=180", json_out);
+    }
+    if !alt_m.is_finite() {
+        return emit_err("sat", "--alt must be finite", json_out);
+    }
+    if !hours.is_finite() || hours <= 0.0 {
+        return emit_err("sat", "--hours must be finite and greater than 0", json_out);
+    }
+    if !min_el_deg.is_finite() || !(0.0..=90.0).contains(&min_el_deg) {
+        return emit_err("sat", "--min-el must be finite within 0..=90", json_out);
+    }
+    if !downlink_hz.is_finite() || downlink_hz <= 0.0 {
+        return emit_err(
+            "sat",
+            "--downlink-hz must be finite and greater than 0",
+            json_out,
+        );
+    }
     let tle_text = if let Some(path) = tle_file {
         match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -1108,6 +1159,9 @@ pub fn cmd_watch(
     log_path: Option<&str>,
     json_out: bool,
 ) -> ExitCode {
+    if sample_rate_hz == 0 {
+        return emit_err("watch", "--sample-rate must be greater than 0", json_out);
+    }
     let sim = SimDevice::new(freq_hz, sample_rate_hz);
     let mut arb = DeviceArbiter::new();
     arb.register_device(sim.info().clone());
@@ -1173,4 +1227,124 @@ fn emit_err(command: &str, message: &str, json_out: bool) -> ExitCode {
         eprintln!("cq-sentinel {command}: {message}");
     }
     ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_ops_reject_zero_sample_rate_and_invalid_ranges() {
+        assert_eq!(
+            cmd_spectrum(145_775_000, 0, 1024, 8, None, None, true),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            cmd_tune(145_775_000, "nfm", 0, 0.1, None, None, None, true),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            cmd_tune(
+                145_775_000,
+                "nfm",
+                2_048_000,
+                f64::NAN,
+                None,
+                None,
+                None,
+                true
+            ),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            cmd_tune(145_775_000, "nfm", 2_048_000, -1.0, None, None, None, true),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            cmd_scan(144_000_000, 146_000_000, 0, 6.0, None, None, true),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            cmd_scan(146_000_000, 144_000_000, 2_048_000, 6.0, None, None, true),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            cmd_scan(
+                144_000_000,
+                146_000_000,
+                2_048_000,
+                f32::NAN,
+                None,
+                None,
+                true
+            ),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            cmd_record(145_775_000, 0, 0.1, "out", None, None, true),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            cmd_record(
+                145_775_000,
+                2_048_000,
+                f64::INFINITY,
+                "out",
+                None,
+                None,
+                true
+            ),
+            ExitCode::FAILURE
+        );
+        assert_eq!(cmd_watch(145_775_000, 0, 1, None, true), ExitCode::FAILURE);
+        assert_eq!(
+            cmd_sat(None, 91.0, 0.0, 0.0, 1.0, 10.0, 137_100_000.0, true),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            cmd_sat(None, 40.0, -3.7, 0.0, f64::NAN, 10.0, 137_100_000.0, true),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            cmd_sat(None, 40.0, -3.7, 0.0, 1.0, 95.0, 137_100_000.0, true),
+            ExitCode::FAILURE
+        );
+    }
+
+    #[test]
+    fn cli_decode_handles_missing_non_ascii_and_truncated_input_files() {
+        // Missing non-ASCII path
+        assert_eq!(
+            cmd_decode(&DecodeArgs {
+                decoder: "aprs",
+                input: Some("/tmp/no-existe-señal-ñ-β.wav"),
+                sample_rate: None,
+                freq_hz: None,
+                duration_ms: 500,
+                list: false,
+                device: None,
+                sigmf: None,
+                json_out: true,
+            }),
+            ExitCode::FAILURE
+        );
+
+        // Truncated WAV file
+        let trunc_wav =
+            std::env::temp_dir().join(format!("cq-sentinel-trunc-{}.wav", std::process::id()));
+        std::fs::write(&trunc_wav, b"RIFF\x04\x00\x00\x00WAVEfmt ").expect("write trunc wav");
+        let code = cmd_decode(&DecodeArgs {
+            decoder: "aprs",
+            input: Some(trunc_wav.to_str().expect("utf8")),
+            sample_rate: None,
+            freq_hz: None,
+            duration_ms: 500,
+            list: false,
+            device: None,
+            sigmf: None,
+            json_out: true,
+        });
+        let _ = std::fs::remove_file(&trunc_wav);
+        assert_eq!(code, ExitCode::FAILURE);
+    }
 }
