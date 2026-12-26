@@ -1,0 +1,42 @@
+# Meteor-M2 LRPT reference signal
+
+A recorded pass, decoded by someone else's software. No CQ code was involved in making it.
+
+- `n2-4_72k_192ksps.cs8`: 0.92 s of Meteor-M N2-4 (72k mode) near the peak of the pass of
+  2026-11-21, 19:51:00 UTC. Recorded by Rodean Azari with an RTL-SDR and published in
+  [ccsds-meteor-lrpt-receiver](https://github.com/RodeanAzari/ccsds-meteor-lrpt-receiver), commit
+  `7893738e`, as `data/samples/2026-11-21T195100Z_meteor-m2-4_2.4s.cu8` (MIT licence, below).
+  Changes: the signal was moved from +150 kHz to 0 Hz, low-pass filtered to ±85 kHz, resampled from
+  1.024 MS/s to 192 kS/s and requantized to signed 8-bit I/Q. Doppler and tuning error (-2.7 kHz)
+  are untouched.
+- `n2-4_72k_satdump.cadu`: the frames SatDump 1.2.2 decoded from that part of the recording, from
+  `data/samples/2026-11-21T195100Z_satdump.cadu` in the same repository. Derandomized; parity
+  included.
+
+## What is verified
+
+| | Evidence |
+|---|---|
+| 72k mode, strong signal | This recording. The full 2.4 s give the same 20 frames as SatDump |
+| 72k mode, weak signal, carrier and clock errors | Synthetic only: CQ's own modulator here, [lrpt-encoder](https://github.com/ktauchathuranga/lrpt-encoder) by hand |
+| 80k mode (interleaved) | Synthetic only. The same signal format was accepted by [meteor_decode](https://github.com/dbdexter-dev/meteor_decode) by hand |
+| A complete pass, rise to set | **Not verified** |
+
+## Licence of the recording
+
+MIT License, Copyright (c) 2026 Rodean Azari
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

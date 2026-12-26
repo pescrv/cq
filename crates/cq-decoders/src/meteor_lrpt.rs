@@ -1,36 +1,32 @@
-//! Clean-room Meteor-M2 (M2-3 / M2-4) LRPT decoder pipeline.
+//! Meteor-M2 LRPT decoder: OQPSK IQ to CCSDS frames and MSU-MR packets.
 //!
-//! Follows `docs/rfcs/0001-meteor-m2-lrpt.md` and public CCSDS 131.0-B / 132.0-B
-//! specifications with zero external C/Python dependencies:
-//! - **OQPSK 72k / 80k baseband front-end**: RRC matched filter (α = 0.6), Costas
-//!   carrier phase/frequency loop, Gardner symbol timing recovery, and half-symbol
-//!   Q-branch re-alignment.
-//! - **Phase-ambiguity resolution & ASM correlation**: Soft-decision correlation
-//!   against the 32-bit CCSDS Attached Sync Marker (`0x1ACF_FC1D`) across the 8
-//!   dihedral symmetries (4 QPSK rotations × I/Q swap, which also covers G2 inversion).
-//! - **Rate-1/2 K=7 soft-decision Viterbi decoder**: Standard CCSDS polynomials
-//!   `G1 = 0x4F` (`0o171` reversed), `G2 = 0x6D` (`0o133` reversed).
-//! - **CCSDS PN de-randomizer**: LFSR `x^8 + x^7 + x^5 + x^3 + 1` initialized to `0xFF`.
-//! - **Interleaved RS(255, 223) Reed-Solomon decoder**: `I = 4`, `GF(2^8)` field
-//!   polynomial `0x187` (`x^8 + x^7 + x^2 + x + 1`), `fcr = 112`, `prim = 11`,
-//!   Berlekamp dual-basis representation (`u_i = (α^117)^i`), with exact corrected
-//!   symbol counts and uncorrectable-block reporting.
-//! - **CCSDS CADU / VCDU / `M_PDU` demultiplexer**: Extracts MSU-MR Space Packets
-//!   (APIDs `64..=69` imagery channels, APID `70` telemetry/timestamps) and emits
-//!   progressive `SIMG`-compatible strips (`cq_protocol::SimgFrame`) with an
-//!   across-track bow-tie geometric rectification helper.
+//! Signal format of Meteor-M N2-3 and N2-4, checked against a recorded pass:
+//! - OQPSK, RRC roll-off 0.5, 72 kbaud; or 80 kbaud with a convolutional interleaver.
+//! - CADU → NRZ-M → rate-1/2 K=7 convolutional code (G1 = `0o171` first, G2 = `0o133`, no inversion).
+//! - CADU: marker `0x1ACFFC1D` + 1020 bytes, randomized with the CCSDS PN sequence, RS(255, 223)
+//!   interleaved by 4. The symbols use the *conventional* basis, not the CCSDS dual basis.
+//! - VCDU: 6-byte header, 2-byte insert zone, 2-byte `M_PDU` header, 882 bytes of space packets.
+//!   The imager is on VCID 5: APIDs `64..=69` are images, 70 is telemetry.
 //!
-//! Verification status: `DecoderStatus::Experimental` (verified against deterministic
-//! synthetic end-to-end loopback tests; real over-the-air pass parity vs `SatDump`
-//! under blocker `B-03` is pending).
+//! Streams without NRZ-M or with dual-basis symbols are recognized too. Image decompression is not
+//! implemented: the decoder stops at packets.
+//!
+//! See `tests/fixtures/meteor/README.md` for what is verified on a real signal and what is not.
 
-use std::f64::consts::PI;
+mod oqpsk;
+mod sync;
+
 use std::sync::OnceLock;
 
 use cq_protocol::SimgFrame;
 use serde::{Deserialize, Serialize};
 
 use crate::{DecodedEvent, DecoderSpec, StreamingDecoder};
+
+pub use oqpsk::{
+    oqpsk_modulate_symbols, rrc_taps, OqpskDemodConfig, OqpskDemodulator, SymbolRate, RRC_ALPHA,
+};
+use sync::{Deinterleaver, Framer};
 
 /// CCSDS 32-bit Attached Sync Marker (`0x1ACFFC1D`).
 pub const SYNC_WORD_ASM: u32 = 0x1ACF_FC1D;
@@ -56,20 +52,18 @@ pub const VCDU_LEN: usize = RS_INTERLEAVE * RS_K;
 pub const VCDU_HEADER_LEN: usize = 6;
 /// `M_PDU` header length in bytes (first header pointer).
 pub const MPDU_HEADER_LEN: usize = 2;
-/// `M_PDU` packet zone length in bytes (`892 - 8 = 884`).
-pub const MPDU_DATA_LEN: usize = VCDU_LEN - VCDU_HEADER_LEN - MPDU_HEADER_LEN;
+/// VCDU insert zone length in bytes, between the primary header and the `M_PDU`.
+pub const VCDU_INSERT_LEN: usize = 2;
+/// `M_PDU` packet zone length in bytes (`892 - 10 = 882`).
+pub const MPDU_DATA_LEN: usize = VCDU_LEN - VCDU_HEADER_LEN - VCDU_INSERT_LEN - MPDU_HEADER_LEN;
+const MPDU_START: usize = VCDU_HEADER_LEN + VCDU_INSERT_LEN;
+/// Virtual channel of the MSU-MR imager.
+pub const MSU_MR_VCID: u8 = 5;
 
 /// CCSDS K=7 rate-1/2 generator polynomial `G1` (LSB = newest input bit; bit-reversal of `0o171`).
 pub const CONV_G1: u8 = 0x4F;
 /// CCSDS K=7 rate-1/2 generator polynomial `G2` (LSB = newest input bit; bit-reversal of `0o133`).
 pub const CONV_G2: u8 = 0x6D;
-/// Convolutional code constraint length.
-pub const CONV_K: usize = 7;
-/// Number of Viterbi trellis states (`2^(K-1) = 64`).
-pub const VITERBI_STATES: usize = 64;
-/// Viterbi traceback depth (exceeds `5 * K = 35`).
-pub const VITERBI_TRACEBACK: usize = 64;
-
 /// CCSDS `GF(2^8)` primitive polynomial `x^8 + x^7 + x^2 + x + 1` (`0x187`).
 pub const GF_POLY: u16 = 0x187;
 /// CCSDS RS(255, 223) first consecutive root exponent.
@@ -82,759 +76,54 @@ pub const MSU_MR_WIDTH: u32 = 1568;
 /// Nominal MCU strip height in scanlines.
 pub const MSU_MR_STRIP_ROWS: u32 = 8;
 
-/// Supported Meteor-M2 LRPT symbol rates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum SymbolRate {
-    /// Nominal 72 kbaud mode (Meteor-M N2-3 / N2-4 standard).
-    #[default]
-    Rate72k,
-    /// Wide / legacy 80 kbaud mode.
-    Rate80k,
-}
-
-impl SymbolRate {
-    pub const fn baud(self) -> f64 {
-        match self {
-            Self::Rate72k => 72_000.0,
-            Self::Rate80k => 80_000.0,
-        }
-    }
-}
-
-/// Dihedral symmetry of the QPSK/OQPSK soft-symbol constellation.
-///
-/// The 8 variants cover all 4 carrier phase rotations (0°, 90°, 180°, 270°)
-/// crossed with I/Q branch swap (which also covers `G2` polarity inversion).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum PhaseAmbiguity {
-    #[default]
-    Deg0,
-    Deg90,
-    Deg180,
-    Deg270,
-    SwapDeg0,
-    SwapDeg90,
-    SwapDeg180,
-    SwapDeg270,
-}
-
-impl PhaseAmbiguity {
-    pub const ALL: [Self; 8] = [
-        Self::Deg0,
-        Self::Deg90,
-        Self::Deg180,
-        Self::Deg270,
-        Self::SwapDeg0,
-        Self::SwapDeg90,
-        Self::SwapDeg180,
-        Self::SwapDeg270,
-    ];
-
-    /// Applies the ambiguity transform to a soft `(I, Q)` symbol pair.
-    #[inline]
-    pub fn apply_i8(self, i: i8, q: i8) -> (i8, i8) {
-        let neg = |v: i8| v.saturating_neg();
-        match self {
-            Self::Deg0 => (i, q),
-            Self::Deg90 => (neg(q), i),
-            Self::Deg180 => (neg(i), neg(q)),
-            Self::Deg270 => (q, neg(i)),
-            Self::SwapDeg0 => (q, i),
-            Self::SwapDeg90 => (neg(i), q),
-            Self::SwapDeg180 => (neg(q), neg(i)),
-            Self::SwapDeg270 => (i, neg(q)),
-        }
-    }
-
-    /// Applies the ambiguity transform to a normalized float `(I, Q)` symbol pair.
-    #[inline]
-    pub fn apply_f32(self, i: f32, q: f32) -> (f32, f32) {
-        match self {
-            Self::Deg0 => (i, q),
-            Self::Deg90 => (-q, i),
-            Self::Deg180 => (-i, -q),
-            Self::Deg270 => (q, -i),
-            Self::SwapDeg0 => (q, i),
-            Self::SwapDeg90 => (-i, q),
-            Self::SwapDeg180 => (-q, -i),
-            Self::SwapDeg270 => (i, -q),
-        }
-    }
-}
-
 // -------------------------------------------------------------------------
-// 1. OQPSK 72k / 80k Baseband Front-End (RRC + Costas + Gardner)
+// 1. Channel coding
 // -------------------------------------------------------------------------
 
-/// Configuration for the clean-room OQPSK baseband demodulator.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct OqpskDemodConfig {
-    pub sample_rate_hz: u32,
-    pub symbol_rate: SymbolRate,
-    pub rrc_alpha: f32,
-    pub rrc_span_symbols: usize,
-    pub costas_bw: f32,
-    pub gardner_gain: f32,
-}
-
-impl Default for OqpskDemodConfig {
-    fn default() -> Self {
-        Self {
-            sample_rate_hz: 288_000, // 4 sps for 72 kbaud
-            symbol_rate: SymbolRate::Rate72k,
-            rrc_alpha: 0.6,
-            rrc_span_symbols: 8,
-            costas_bw: 0.015,
-            gardner_gain: 0.01,
-        }
-    }
-}
-
-/// Generates unit-energy Root-Raised-Cosine (RRC) filter taps.
-pub fn rrc_taps(sps: f64, alpha: f64, span_symbols: usize) -> Vec<f32> {
-    if !sps.is_finite()
-        || sps <= 0.0
-        || !alpha.is_finite()
-        || !(0.0..=1.0).contains(&alpha)
-        || span_symbols == 0
-    {
-        return vec![1.0];
-    }
-    let half_f = (sps * span_symbols as f64 * 0.5).round();
-    if !half_f.is_finite() || half_f < 0.0 || half_f > 4096.0 {
-        return vec![1.0];
-    }
-    let half = half_f as usize;
-    let len = half * 2 + 1;
-    let mut taps = Vec::with_capacity(len);
-    let four_alpha = 4.0 * alpha;
-
-    for n in 0..len {
-        let t = (n as f64 - half as f64) / sps;
-        let v = if t.abs() < 1e-8 {
-            1.0 - alpha + (four_alpha / PI)
-        } else if alpha > 0.0 && (t.abs() - 1.0 / four_alpha).abs() < 1e-6 {
-            (alpha / 2.0_f64.sqrt())
-                * ((1.0 + 2.0 / PI) * (PI / four_alpha).sin()
-                    + (1.0 - 2.0 / PI) * (PI / four_alpha).cos())
-        } else {
-            let num =
-                (PI * t * (1.0 - alpha)).sin() + four_alpha * t * (PI * t * (1.0 + alpha)).cos();
-            let den = PI * t * (1.0 - (four_alpha * t).powi(2));
-            num / den
-        };
-        taps.push(v as f32);
-    }
-
-    let energy: f32 = taps.iter().map(|t| t * t).sum::<f32>().sqrt();
-    if !energy.is_finite() || taps.iter().any(|t| !t.is_finite()) {
-        return vec![1.0];
-    }
-    if energy > 1e-9 {
-        for t in &mut taps {
-            *t /= energy;
-        }
-    }
-    taps
-}
-
-/// Modulates bipolar soft symbol pairs `(-1..+1)` into RRC-shaped OQPSK complex baseband IQ.
-///
-/// The Q branch is offset by half a symbol (`sps / 2` samples) relative to the I branch.
-pub fn oqpsk_modulate_symbols(symbols: &[(f32, f32)], sps: usize, alpha: f32) -> Vec<f32> {
-    if symbols.is_empty() || sps < 2 {
-        return Vec::new();
-    }
-    let half_sps = sps / 2;
-    let n_samples = symbols.len() * sps + half_sps;
-    let mut raw_i = vec![0.0f32; n_samples];
-    let mut raw_q = vec![0.0f32; n_samples];
-    for (k, &(si, sq)) in symbols.iter().enumerate() {
-        raw_i[k * sps] = si * sps as f32;
-        raw_q[k * sps + half_sps] = sq * sps as f32;
-    }
-    let taps = rrc_taps(sps as f64, f64::from(alpha), 8);
-    let half_t = taps.len() / 2;
-    let mut iq = Vec::with_capacity(n_samples * 2);
-    for n in 0..n_samples {
-        let mut acc_i = 0.0f32;
-        let mut acc_q = 0.0f32;
-        for (k, &h) in taps.iter().enumerate() {
-            let src = n as isize + k as isize - half_t as isize;
-            if src >= 0 && (src as usize) < n_samples {
-                let idx = src as usize;
-                acc_i += raw_i[idx] * h;
-                acc_q += raw_q[idx] * h;
-            }
-        }
-        iq.push(acc_i);
-        iq.push(acc_q);
-    }
-    iq
-}
-
-/// Clean-room OQPSK baseband demodulator with RRC matched filter, Costas loop, and Gardner TED.
-pub struct OqpskDemodulator {
-    config: OqpskDemodConfig,
-    taps: Vec<f32>,
-    delay_i: Vec<f32>,
-    delay_q: Vec<f32>,
-    delay_pos: usize,
-    carrier_phase: f64,
-    carrier_freq: f64,
-    costas_prop: f64,
-    costas_integ: f64,
-    mu: f64,
-    prev_sym_i: f32,
-    prev_sym_q: f32,
-    mid_i: f32,
-    mid_q: f32,
-    sample_acc: f64,
-    half_symbol_toggle: bool,
-    filtered_buf: Vec<(f32, f32)>,
-    pending_i: Option<f32>,
-    lock_metric: f32,
-}
-
-impl OqpskDemodulator {
-    pub fn new(config: OqpskDemodConfig) -> Self {
-        let config = OqpskDemodConfig {
-            rrc_alpha: if config.rrc_alpha.is_finite() {
-                config.rrc_alpha.clamp(0.0, 1.0)
-            } else {
-                0.6
-            },
-            costas_bw: if config.costas_bw.is_finite() && config.costas_bw >= 0.0 {
-                config.costas_bw
-            } else {
-                0.0
-            },
-            gardner_gain: if config.gardner_gain.is_finite() && config.gardner_gain >= 0.0 {
-                config.gardner_gain
-            } else {
-                0.0
-            },
-            ..config
-        };
-        let sps = (f64::from(config.sample_rate_hz) / config.symbol_rate.baud()).max(2.0);
-        let taps = rrc_taps(sps, f64::from(config.rrc_alpha), config.rrc_span_symbols);
-        let n_taps = taps.len();
-        let bw = f64::from(config.costas_bw);
-        let damp = std::f64::consts::FRAC_1_SQRT_2;
-        let denom = 1.0 + 2.0 * damp * bw + bw * bw;
-        let costas_prop = (4.0 * damp * bw) / denom;
-        let costas_integ = (4.0 * bw * bw) / denom;
-
-        Self {
-            config,
-            taps,
-            delay_i: vec![0.0; n_taps],
-            delay_q: vec![0.0; n_taps],
-            delay_pos: 0,
-            carrier_phase: 0.0,
-            carrier_freq: 0.0,
-            costas_prop,
-            costas_integ,
-            mu: 0.0,
-            prev_sym_i: 0.0,
-            prev_sym_q: 0.0,
-            mid_i: 0.0,
-            mid_q: 0.0,
-            sample_acc: 0.0,
-            half_symbol_toggle: false,
-            filtered_buf: Vec::new(),
-            pending_i: None,
-            lock_metric: 0.0,
-        }
-    }
-
-    /// Returns the smoothed carrier lock metric in `[0.0, 1.0]`.
-    pub fn lock_metric(&self) -> f32 {
-        self.lock_metric
-    }
-
-    /// Resets filter state and carrier/timing tracking loops.
-    pub fn reset(&mut self) {
-        self.delay_i.fill(0.0);
-        self.delay_q.fill(0.0);
-        self.delay_pos = 0;
-        self.carrier_phase = 0.0;
-        self.carrier_freq = 0.0;
-        self.mu = 0.0;
-        self.prev_sym_i = 0.0;
-        self.prev_sym_q = 0.0;
-        self.mid_i = 0.0;
-        self.mid_q = 0.0;
-        self.sample_acc = 0.0;
-        self.half_symbol_toggle = false;
-        self.filtered_buf.clear();
-        self.pending_i = None;
-        self.lock_metric = 0.0;
-    }
-
-    fn filter_iq_into_buf(&mut self, iq: &[f32], count: usize) {
-        let n_taps = self.taps.len();
-        self.filtered_buf.clear();
-        self.filtered_buf.reserve(count);
-
-        for n in 0..count {
-            let re = if iq[n * 2].is_finite() {
-                iq[n * 2]
-            } else {
-                0.0
-            };
-            let im = if iq[n * 2 + 1].is_finite() {
-                iq[n * 2 + 1]
-            } else {
-                0.0
-            };
-
-            // Carrier derotation via Costas NCO
-            let (s, c) = self.carrier_phase.sin_cos();
-            let derot_i = re.mul_add(c as f32, im * s as f32);
-            let derot_q = im.mul_add(c as f32, -re * s as f32);
-
-            // RRC matched FIR filter (guard against finite-input overflow like f32::MAX)
-            if derot_i.is_finite() && derot_q.is_finite() {
-                self.delay_i[self.delay_pos] = derot_i;
-                self.delay_q[self.delay_pos] = derot_q;
-            } else {
-                self.delay_i[self.delay_pos] = 0.0;
-                self.delay_q[self.delay_pos] = 0.0;
-            }
-            let mut acc_i = 0.0f64;
-            let mut acc_q = 0.0f64;
-            let mut idx = self.delay_pos;
-            for &h in &self.taps {
-                let hf = f64::from(h);
-                acc_i += f64::from(self.delay_i[idx]) * hf;
-                acc_q += f64::from(self.delay_q[idx]) * hf;
-                idx = if idx == 0 { n_taps - 1 } else { idx - 1 };
-            }
-            self.delay_pos = (self.delay_pos + 1) % n_taps;
-            let out_i = acc_i as f32;
-            let out_q = acc_q as f32;
-            if out_i.is_finite() && out_q.is_finite() {
-                self.filtered_buf.push((out_i, out_q));
-            } else {
-                self.filtered_buf.push((0.0, 0.0));
-            }
-        }
-    }
-
-    /// Demodulates interleaved complex IQ `[I0, Q0, ...]` into aligned soft OQPSK symbol pairs.
-    pub fn push_iq(&mut self, iq: &[f32]) -> Vec<(f32, f32)> {
-        let count = iq.len() / 2;
-        if count == 0 || self.config.sample_rate_hz == 0 {
-            return Vec::new();
-        }
-        let sps = f64::from(self.config.sample_rate_hz) / self.config.symbol_rate.baud();
-        if !sps.is_finite() || sps < 1.0 {
-            return Vec::new();
-        }
-        let half_sps = sps * 0.5;
-        self.filter_iq_into_buf(iq, count);
-
-        // Half-symbol strobing with Gardner TED + OQPSK I/Q re-alignment
-        let mut symbols = Vec::new();
-        let buf_len = self.filtered_buf.len();
-        if buf_len < 2 {
-            return symbols;
-        }
-
-        while self.sample_acc + 1.0 < buf_len as f64 {
-            let base = self.sample_acc.floor() as usize;
-            let frac = (self.sample_acc - base as f64) as f32;
-            let (i0, q0) = self.filtered_buf[base];
-            let (i1, q1) = self.filtered_buf[base + 1];
-            let si = i0 + frac * (i1 - i0);
-            let sq = q0 + frac * (q1 - q0);
-
-            if self.half_symbol_toggle {
-                // Q strobe (half symbol after I)
-                let sym_i = self.pending_i.take().unwrap_or(self.prev_sym_i);
-                let sym_q = sq;
-                if !sym_i.is_finite() || !sym_q.is_finite() {
-                    self.half_symbol_toggle = !self.half_symbol_toggle;
-                    self.sample_acc += half_sps + self.mu;
-                    continue;
-                }
-                symbols.push((sym_i, sym_q));
-
-                // Gardner timing error detector (non-data-aided)
-                let ted =
-                    (sym_i - self.prev_sym_i) * self.mid_i + (sym_q - self.prev_sym_q) * self.mid_q;
-                let next_mu = f64::from(ted) * f64::from(self.config.gardner_gain);
-                if next_mu.is_finite() {
-                    self.mu = next_mu.clamp(-half_sps * 0.25, half_sps * 0.25);
-                }
-
-                // 4th-order / decision-directed Costas phase error detector
-                let err_i = if sym_i >= 0.0 { 1.0f32 } else { -1.0 };
-                let err_q = if sym_q >= 0.0 { 1.0f32 } else { -1.0 };
-                let phase_err_raw = f64::from(sym_q * err_i - sym_i * err_q);
-                if phase_err_raw.is_finite() {
-                    let phase_err = phase_err_raw.clamp(-1.0, 1.0);
-                    let next_freq =
-                        (self.carrier_freq + self.costas_integ * phase_err).clamp(-0.2, 0.2);
-                    let next_phase = self.carrier_phase + next_freq + self.costas_prop * phase_err;
-                    if next_freq.is_finite() && next_phase.is_finite() {
-                        self.carrier_freq = next_freq;
-                        self.carrier_phase = next_phase;
-                    }
-                }
-
-                // Smooth lock detector
-                let mag = sym_i.hypot(sym_q).max(1e-6);
-                let alignment = ((sym_i.abs() + sym_q.abs()) / (mag * std::f32::consts::SQRT_2))
-                    .clamp(0.0, 1.0);
-                if alignment.is_finite() {
-                    self.lock_metric = 0.95 * self.lock_metric + 0.05 * alignment;
-                }
-
-                self.prev_sym_i = sym_i;
-                self.prev_sym_q = sym_q;
-                self.mid_i = si;
-                self.mid_q = sq;
-            } else {
-                // I strobe
-                if si.is_finite() && sq.is_finite() {
-                    self.pending_i = Some(si);
-                    self.mid_i = si;
-                    self.mid_q = sq;
-                }
-            }
-
-            self.half_symbol_toggle = !self.half_symbol_toggle;
-            self.sample_acc += half_sps + self.mu;
-        }
-        self.sample_acc -= buf_len as f64;
-        if !self.sample_acc.is_finite() || self.sample_acc < 0.0 {
-            self.sample_acc = 0.0;
-        }
-
-        symbols
-    }
-
-    /// Converts float soft symbols into clipped `i8` LLRs scaled by `gain`.
-    pub fn quantize_soft_symbols(symbols: &[(f32, f32)], gain: f32) -> Vec<(i8, i8)> {
-        let gain_finite = gain.is_finite();
-        symbols
-            .iter()
-            .map(|&(si, sq)| {
-                let qi = if si.is_finite() && gain_finite {
-                    (si * gain).round().clamp(-127.0, 127.0) as i8
-                } else {
-                    0
-                };
-                let qq = if sq.is_finite() && gain_finite {
-                    (sq * gain).round().clamp(-127.0, 127.0) as i8
-                } else {
-                    0
-                };
-                (qi, qq)
-            })
-            .collect()
-    }
-}
-
-// -------------------------------------------------------------------------
-// 2. Soft-Decision ASM Correlation & Ambiguity Resolution
-// -------------------------------------------------------------------------
-
-/// Correlates a 32-symbol soft bit slice against the CCSDS ASM (`0x1ACFFC1D`).
-///
-/// Soft bit convention: negative = bit `0`, positive = bit `1`.
-/// Returns an unnormalized correlation score in `[-32 * 127, +32 * 127]`.
-pub fn correlate_asm_soft(soft_bits: &[i8], offset: usize) -> i32 {
-    if soft_bits.len().saturating_sub(offset) < 32 {
-        return 0;
-    }
-    let mut score = 0i32;
-    for k in 0..32usize {
-        let asm_bit = (SYNC_WORD_ASM >> (31 - k)) & 1;
-        let expected = if asm_bit != 0 { 1i32 } else { -1i32 };
-        score += i32::from(soft_bits[offset + k]) * expected;
-    }
-    score
-}
-
-/// Counts Hamming distance between a 32-bit candidate word and `SYNC_WORD_ASM`.
-#[inline]
-pub fn asm_hamming_distance(word: u32) -> u32 {
-    (word ^ SYNC_WORD_ASM).count_ones()
-}
-
-/// Finds the best post-Viterbi ASM match in an unpacked bit stream (`0`/`1`).
-///
-/// Returns `(bit_offset, hamming_distance)` for the lowest-distance alignment.
-pub fn find_asm_in_bits(bits: &[u8]) -> Option<(usize, u32)> {
-    if bits.len() < 32 {
-        return None;
-    }
-    let mut window = 0u32;
-    for &b in &bits[..31] {
-        window = (window << 1) | u32::from(b & 1);
-    }
-    let mut best_off = 0usize;
-    let mut best_dist = u32::MAX;
-    for (idx, &b) in bits[31..].iter().enumerate() {
-        window = (window << 1) | u32::from(b & 1);
-        let dist = asm_hamming_distance(window);
-        if dist < best_dist {
-            best_dist = dist;
-            best_off = idx;
-            if dist == 0 {
-                break;
-            }
-        }
-    }
-    Some((best_off, best_dist))
-}
-
-/// Result of automatic QPSK/OQPSK phase-ambiguity resolution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AmbiguityMatch {
-    pub ambiguity: PhaseAmbiguity,
-    pub inverted: bool,
-    pub bit_offset: usize,
-    pub hamming_distance: u32,
-}
-
-/// Resolves QPSK/OQPSK phase rotation, I/Q swap, and bit inversion by testing
-/// all 8 dihedral symmetries through the K=7 Viterbi decoder and correlating
-/// the decoded bitstream against `SYNC_WORD_ASM` (and its bitwise complement).
-pub fn resolve_phase_ambiguity(
-    soft_pairs: &[(i8, i8)],
-    max_hamming: u32,
-) -> Option<AmbiguityMatch> {
-    let mut viterbi = ViterbiDecoder::new();
-    let mut best: Option<AmbiguityMatch> = None;
-
-    for amb in PhaseAmbiguity::ALL {
-        viterbi.reset();
-        let rotated: Vec<(i8, i8)> = soft_pairs
-            .iter()
-            .map(|&(i, q)| amb.apply_i8(i, q))
-            .collect();
-        let bits = viterbi.decode_soft_bits(&rotated);
-        if bits.len() < 32 {
-            continue;
-        }
-        let mut window = 0u32;
-        for &b in &bits[..31] {
-            window = (window << 1) | u32::from(b & 1);
-        }
-        for (idx, &b) in bits[31..].iter().enumerate() {
-            window = (window << 1) | u32::from(b & 1);
-            let d_norm = (window ^ SYNC_WORD_ASM).count_ones();
-            let d_inv = (window ^ !SYNC_WORD_ASM).count_ones();
-            let (dist, inverted) = if d_norm <= d_inv {
-                (d_norm, false)
-            } else {
-                (d_inv, true)
-            };
-            if dist <= max_hamming && best.is_none_or(|b_match| dist < b_match.hamming_distance) {
-                best = Some(AmbiguityMatch {
-                    ambiguity: amb,
-                    inverted,
-                    bit_offset: idx,
-                    hamming_distance: dist,
-                });
-                if dist == 0 {
-                    return best;
-                }
-            }
-        }
-    }
-    best
-}
-
-// -------------------------------------------------------------------------
-// 3. Rate-1/2 K=7 Convolutional Encoder & Soft-Decision Viterbi Decoder
-// -------------------------------------------------------------------------
-
-/// Precomputed parity output `(g1_bit, g2_bit)` for each 7-bit shift register state.
+/// Parity output `(g1_bit, g2_bit)` for a 7-bit shift register state.
 fn conv_parity(sr: u8) -> (u8, u8) {
     let g1 = ((sr & CONV_G1).count_ones() & 1) as u8;
     let g2 = ((sr & CONV_G2).count_ones() & 1) as u8;
     (g1, g2)
 }
 
+/// Encodes bits with the K=7 code from the all-zero state.
+fn conv_encode_bits(bits: impl Iterator<Item = u8>) -> impl Iterator<Item = (u8, u8)> {
+    bits.scan(0u8, |sr, bit| {
+        *sr = ((*sr << 1) | bit) & 0x7F;
+        Some(conv_parity(*sr))
+    })
+}
+
 /// Encodes MSB-first bytes with CCSDS rate-1/2 K=7 convolutional code (`G1=0x4F, G2=0x6D`).
 ///
 /// Emits soft bipolar symbol pairs `(c1, c2)` where bit `0 -> -127` and bit `1 -> +127`.
 pub fn conv_encode_bytes(data: &[u8], c2_inverted: bool, tail_bits: usize) -> Vec<(i8, i8)> {
-    let total_bits = data.len() * 8 + tail_bits;
-    let mut out = Vec::with_capacity(total_bits);
-    let mut state = 0u8;
-
-    for i in 0..total_bits {
-        let bit = if i < data.len() * 8 {
-            (data[i >> 3] >> (7 - (i & 7))) & 1
-        } else {
-            0
-        };
-        let sr = ((state << 1) | bit) & 0x7F;
-        let (g1, mut g2) = conv_parity(sr);
-        if c2_inverted {
-            g2 ^= 1;
-        }
-        let s1 = if g1 != 0 { 127i8 } else { -127i8 };
-        let s2 = if g2 != 0 { 127i8 } else { -127i8 };
-        out.push((s1, s2));
-        state = sr & 0x3F;
-    }
-    out
+    let level = |bit: u8| if bit == 1 { 127 } else { -127 };
+    let bits = data
+        .iter()
+        .flat_map(|byte| (0..8).rev().map(move |k| (byte >> k) & 1))
+        .chain(std::iter::repeat_n(0, tail_bits));
+    conv_encode_bits(bits)
+        .map(|(g1, g2)| (level(g1), level(g2 ^ u8::from(c2_inverted))))
+        .collect()
 }
 
-/// Streaming soft-decision rate-1/2 K=7 Viterbi decoder.
-pub struct ViterbiDecoder {
-    metrics: [i32; VITERBI_STATES],
-    next_metrics: [i32; VITERBI_STATES],
-    /// Output table indexed by `[prev_state * 2 + input_bit] -> (c1_sign, c2_sign)` in `{-1, +1}`.
-    branch_signs: [(i32, i32); VITERBI_STATES * 2],
-    /// Circular survivor table: `survivors[step % VITERBI_TRACEBACK][next_state] = prev_state`.
-    survivors: Vec<[u8; VITERBI_STATES]>,
-    head: usize,
-    steps: usize,
-}
-
-impl Default for ViterbiDecoder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ViterbiDecoder {
-    pub fn new() -> Self {
-        let mut branch_signs = [(0i32, 0i32); VITERBI_STATES * 2];
-        for prev in 0..VITERBI_STATES {
-            for bit in 0..2usize {
-                let sr = (((prev << 1) | bit) & 0x7F) as u8;
-                let (g1, g2) = conv_parity(sr);
-                let s1 = if g1 != 0 { 1 } else { -1 };
-                let s2 = if g2 != 0 { 1 } else { -1 };
-                branch_signs[prev * 2 + bit] = (s1, s2);
-            }
-        }
-        let mut metrics = [i32::MIN / 4; VITERBI_STATES];
-        metrics[0] = 0;
-
-        Self {
-            metrics,
-            next_metrics: [i32::MIN / 4; VITERBI_STATES],
-            branch_signs,
-            survivors: vec![[0u8; VITERBI_STATES]; VITERBI_TRACEBACK],
-            head: 0,
-            steps: 0,
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.metrics.fill(i32::MIN / 4);
-        self.metrics[0] = 0;
-        self.head = 0;
-        self.steps = 0;
-    }
-
-    /// Decodes a sequence of soft `(c1, c2)` symbol pairs (negative = `0`, positive = `1`)
-    /// into unpacked hard bits (`0` or `1`).
-    pub fn decode_soft_bits(&mut self, soft_pairs: &[(i8, i8)]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(soft_pairs.len());
-        for &(c1, c2) in soft_pairs {
-            let r1 = i32::from(c1);
-            let r2 = i32::from(c2);
-            self.next_metrics.fill(i32::MIN / 4);
-            let slot = self.head % VITERBI_TRACEBACK;
-            let surv = &mut self.survivors[slot];
-
-            for prev in 0..VITERBI_STATES {
-                let pm = self.metrics[prev];
-                for bit in 0..2usize {
-                    let next = ((prev << 1) | bit) & (VITERBI_STATES - 1);
-                    let (s1, s2) = self.branch_signs[prev * 2 + bit];
-                    let cand = pm + r1 * s1 + r2 * s2;
-                    if cand > self.next_metrics[next] {
-                        self.next_metrics[next] = cand;
-                        surv[next] = prev as u8;
-                    }
-                }
-            }
-
-            // Normalize to avoid metric overflow
-            let max_m = self.next_metrics.iter().copied().max().unwrap_or(0);
-            for (dst, &src) in self.metrics.iter_mut().zip(self.next_metrics.iter()) {
-                *dst = src - max_m;
-            }
-
-            self.head += 1;
-            self.steps += 1;
-
-            if self.steps >= VITERBI_TRACEBACK {
-                let mut best_state = 0usize;
-                let mut best_metric = self.metrics[0];
-                for (st, &m) in self.metrics.iter().enumerate().skip(1) {
-                    if m > best_metric {
-                        best_metric = m;
-                        best_state = st;
-                    }
-                }
-                let mut st = best_state;
-                let mut decoded_bit = (st & 1) as u8;
-                for back in 0..VITERBI_TRACEBACK {
-                    let idx = (self.head - 1 - back) % VITERBI_TRACEBACK;
-                    decoded_bit = (st & 1) as u8;
-                    st = usize::from(self.survivors[idx][st]);
-                }
-                out.push(decoded_bit);
-            }
-        }
-        out
-    }
-
-    /// Flushes remaining buffered decisions from the traceback window.
-    pub fn flush(&mut self) -> Vec<u8> {
-        let count = self.steps.min(VITERBI_TRACEBACK - 1);
-        if count == 0 {
-            return Vec::new();
-        }
-        let mut best_state = 0usize;
-        let mut best_metric = self.metrics[0];
-        for (st, &m) in self.metrics.iter().enumerate().skip(1) {
-            if m > best_metric {
-                best_metric = m;
-                best_state = st;
-            }
-        }
-        let mut bits = vec![0u8; count];
-        let mut st = best_state;
-        for back in 0..count {
-            bits[count - 1 - back] = (st & 1) as u8;
-            let idx = (self.head - 1 - back) % VITERBI_TRACEBACK;
-            st = usize::from(self.survivors[idx][st]);
-        }
-        self.reset();
-        bits
-    }
-}
-
-/// Packs unpacked bits (`0`/`1`) MSB-first into bytes.
-pub fn pack_bits_msb(bits: &[u8]) -> Vec<u8> {
-    let n_bytes = bits.len() / 8;
-    let mut out = Vec::with_capacity(n_bytes);
-    for chunk in bits.chunks_exact(8) {
-        let mut b = 0u8;
-        for &bit in chunk {
-            b = (b << 1) | (bit & 1);
-        }
-        out.push(b);
-    }
-    out
+/// NRZ-M encodes MSB-first bytes: a 1 toggles the output, a 0 keeps it.
+pub fn nrzm_encode_bytes(data: &[u8]) -> Vec<u8> {
+    let mut last = 0u8;
+    data.iter()
+        .map(|byte| {
+            (0..8).rev().fold(0u8, |out, k| {
+                last ^= (byte >> k) & 1;
+                (out << 1) | last
+            })
+        })
+        .collect()
 }
 
 // -------------------------------------------------------------------------
-// 4. CCSDS PN De-randomizer (x^8 + x^7 + x^5 + x^3 + 1)
+// 2. CCSDS PN De-randomizer (x^8 + x^7 + x^5 + x^3 + 1)
 // -------------------------------------------------------------------------
 
 /// Generates the 1020-byte CCSDS pseudo-randomizer sequence (`0xFF, 0x48, 0x0E, 0xC0, ...`).
@@ -866,7 +155,7 @@ pub fn ccsds_derandomize_inplace(payload: &mut [u8; CADU_PAYLOAD_LEN]) {
 }
 
 // -------------------------------------------------------------------------
-// 5. Reed-Solomon RS(255, 223) Dual-Basis & Interleaved (I = 4)
+// 3. Reed-Solomon RS(255, 223) Dual-Basis & Interleaved (I = 4)
 // -------------------------------------------------------------------------
 
 /// Errors returned by the Reed-Solomon decoder.
@@ -1246,7 +535,7 @@ pub fn rs_decode_interleaved(
 }
 
 // -------------------------------------------------------------------------
-// 6. CCSDS CADU / VCDU / M_PDU Framing & MSU-MR Packet Extraction
+// 4. CCSDS CADU / VCDU / M_PDU Framing & MSU-MR Packet Extraction
 // -------------------------------------------------------------------------
 
 /// Parsed CCSDS Version-2 VCDU / `M_PDU` frame recovered from a 1024-byte CADU.
@@ -1270,9 +559,10 @@ impl CaduFrame {
         let vcid = vcdu[1] & 0x3F;
         let counter = (u32::from(vcdu[2]) << 16) | (u32::from(vcdu[3]) << 8) | u32::from(vcdu[4]);
         let signaling = vcdu[5];
-        let mpdu_header_ptr = ((u16::from(vcdu[6]) & 0x07) << 8) | u16::from(vcdu[7]);
+        let mpdu_header_ptr =
+            ((u16::from(vcdu[MPDU_START]) & 0x07) << 8) | u16::from(vcdu[MPDU_START + 1]);
         let mut mpdu_data = [0u8; MPDU_DATA_LEN];
-        mpdu_data.copy_from_slice(&vcdu[8..VCDU_LEN]);
+        mpdu_data.copy_from_slice(&vcdu[MPDU_START + MPDU_HEADER_LEN..]);
         Self {
             vcdu_version,
             scid,
@@ -1285,7 +575,7 @@ impl CaduFrame {
         }
     }
 
-    /// Serializes a VCDU frame into its 892-byte wire representation (useful for testing/loopback).
+    /// Serializes a VCDU frame into its 892-byte wire representation, with an all-zero insert zone.
     pub fn to_vcdu(&self) -> [u8; VCDU_LEN] {
         let mut vcdu = [0u8; VCDU_LEN];
         vcdu[0] = ((self.vcdu_version & 0x03) << 6) | ((self.scid >> 2) & 0x3F);
@@ -1294,9 +584,9 @@ impl CaduFrame {
         vcdu[3] = ((self.counter >> 8) & 0xFF) as u8;
         vcdu[4] = (self.counter & 0xFF) as u8;
         vcdu[5] = self.signaling;
-        vcdu[6] = ((self.mpdu_header_ptr >> 8) & 0x07) as u8;
-        vcdu[7] = (self.mpdu_header_ptr & 0xFF) as u8;
-        vcdu[8..VCDU_LEN].copy_from_slice(&self.mpdu_data);
+        vcdu[MPDU_START] = ((self.mpdu_header_ptr >> 8) & 0x07) as u8;
+        vcdu[MPDU_START + 1] = (self.mpdu_header_ptr & 0xFF) as u8;
+        vcdu[MPDU_START + MPDU_HEADER_LEN..].copy_from_slice(&self.mpdu_data);
         vcdu
     }
 }
@@ -1378,7 +668,7 @@ impl MsuMrDemux {
 
     /// Feeds a valid VCDU frame and returns all completed MSU-MR Space Packets.
     pub fn push_cadu(&mut self, frame: &CaduFrame) -> Vec<MsuMrPacket> {
-        if !frame.rs_stats.is_valid() || frame.vcid == 63 {
+        if !frame.rs_stats.is_valid() || frame.vcid != MSU_MR_VCID {
             return Vec::new();
         }
         // Reset partial reassembly buffer if VCDU counter skips
@@ -1447,7 +737,7 @@ impl MsuMrDemux {
 }
 
 // -------------------------------------------------------------------------
-// 7. Progressive SIMG Tile Hook & Bow-Tie Geometric Rectification
+// 5. Progressive SIMG Tile Hook & Bow-Tie Geometric Rectification
 // -------------------------------------------------------------------------
 
 /// Applies across-track tangent / bow-tie projection rectification to a scanline.
@@ -1584,7 +874,7 @@ impl SimgTileAssembler {
 }
 
 // -------------------------------------------------------------------------
-// 8. End-to-End Streaming Meteor-M2 LRPT Decoder
+// 6. End-to-End Streaming Meteor-M2 LRPT Decoder
 // -------------------------------------------------------------------------
 
 /// Cumulative diagnostics reported by [`MeteorLrptDecoder`].
@@ -1600,34 +890,34 @@ pub struct MeteorLrptStats {
 /// Complete Meteor-M2 LRPT streaming decoder wired into `DecoderRegistry`.
 pub struct MeteorLrptDecoder {
     spec: DecoderSpec,
-    symbol_rate: SymbolRate,
+    symbol_rate: Option<SymbolRate>,
+    /// Reed-Solomon symbol basis of the last good frame, tried first on the next.
     dual_basis: bool,
     demod: Option<OqpskDemodulator>,
-    viterbi: ViterbiDecoder,
+    deinterleaver: Option<Deinterleaver>,
+    framer: Framer,
     demux: MsuMrDemux,
     simg: SimgTileAssembler,
-    locked_ambiguity: Option<(PhaseAmbiguity, bool)>,
-    bit_buf: Vec<u8>,
     stats: MeteorLrptStats,
     elapsed_sec: f64,
 }
 
 impl MeteorLrptDecoder {
+    /// Decoder that detects the symbol rate.
     pub fn new(spec: DecoderSpec) -> Self {
-        Self::with_options(spec, SymbolRate::Rate72k, true)
+        Self::with_symbol_rate(spec, None)
     }
 
-    pub fn with_options(spec: DecoderSpec, symbol_rate: SymbolRate, dual_basis: bool) -> Self {
+    pub fn with_symbol_rate(spec: DecoderSpec, symbol_rate: Option<SymbolRate>) -> Self {
         Self {
             spec,
             symbol_rate,
-            dual_basis,
+            dual_basis: false,
             demod: None,
-            viterbi: ViterbiDecoder::new(),
+            deinterleaver: None,
+            framer: Framer::new(),
             demux: MsuMrDemux::new(),
             simg: SimgTileAssembler::new(MSU_MR_WIDTH, MSU_MR_STRIP_ROWS, 1),
-            locked_ambiguity: None,
-            bit_buf: Vec::new(),
             stats: MeteorLrptStats::default(),
             elapsed_sec: 0.0,
         }
@@ -1637,60 +927,26 @@ impl MeteorLrptDecoder {
         self.stats
     }
 
-    pub fn symbol_rate(&self) -> SymbolRate {
-        self.symbol_rate
+    /// Symbol rate of the signal being tracked.
+    pub fn symbol_rate(&self) -> Option<SymbolRate> {
+        self.demod.as_ref().and_then(OqpskDemodulator::symbol_rate)
     }
 
-    /// Processes already-demodulated soft `(I, Q)` symbol pairs (`i8` LLRs) end-to-end
-    /// through ambiguity resolution, K=7 Viterbi, ASM sync, PN de-randomization,
-    /// interleaved RS(255, 223), CADU parsing, and MSU-MR packet extraction.
+    /// Decodes soft `(I, Q)` symbol pairs that need no deinterleaving.
+    ///
+    /// Frames Reed-Solomon could not repair are returned too, when their marker was unmistakable.
     pub fn process_soft_symbols(
         &mut self,
         soft_pairs: &[(i8, i8)],
     ) -> (Vec<CaduFrame>, Vec<MsuMrPacket>) {
-        if soft_pairs.is_empty() {
-            return (Vec::new(), Vec::new());
-        }
-
-        if self.locked_ambiguity.is_none() {
-            if let Some(m) = resolve_phase_ambiguity(soft_pairs, 4) {
-                self.locked_ambiguity = Some((m.ambiguity, m.inverted));
-                self.viterbi.reset();
-            } else {
-                return (Vec::new(), Vec::new());
-            }
-        }
-
-        let (amb, inv) = self
-            .locked_ambiguity
-            .unwrap_or((PhaseAmbiguity::Deg0, false));
-        let transformed: Vec<(i8, i8)> = soft_pairs
-            .iter()
-            .map(|&(i, q)| amb.apply_i8(i, q))
-            .collect();
-        let mut bits = self.viterbi.decode_soft_bits(&transformed);
-        if inv {
-            for b in &mut bits {
-                *b ^= 1;
-            }
-        }
-        self.bit_buf.extend_from_slice(&bits);
-        self.drain_cadus()
+        let serial: Vec<i8> = soft_pairs.iter().flat_map(|&(i, q)| [i, q]).collect();
+        self.framer.push(&serial);
+        self.drain_cadus(false)
     }
 
-    /// Flushes the Viterbi traceback buffer and drains any remaining complete CADUs.
+    /// Decodes the last frame, whose end the decoder was still waiting to confirm.
     pub fn flush_soft_symbols(&mut self) -> (Vec<CaduFrame>, Vec<MsuMrPacket>) {
-        let Some((_, inv)) = self.locked_ambiguity else {
-            return (Vec::new(), Vec::new());
-        };
-        let mut bits = self.viterbi.flush();
-        if inv {
-            for b in &mut bits {
-                *b ^= 1;
-            }
-        }
-        self.bit_buf.extend_from_slice(&bits);
-        self.drain_cadus()
+        self.drain_cadus(true)
     }
 
     /// Ingests an MSU-MR imagery row into the progressive `SIMG` tile hook.
@@ -1707,51 +963,104 @@ impl MeteorLrptDecoder {
         Some(tile)
     }
 
-    fn drain_cadus(&mut self) -> (Vec<CaduFrame>, Vec<MsuMrPacket>) {
-        let cadu_bits = CADU_LEN * 8;
+    fn drain_cadus(&mut self, end_of_stream: bool) -> (Vec<CaduFrame>, Vec<MsuMrPacket>) {
+        /// Marker correlation that noise practically never reaches.
+        const UNMISTAKABLE: f32 = 0.85;
+        /// Of 25 marker bits after the Viterbi decoder. Reed-Solomon alone does not reject
+        /// everything that is not a frame: silence and bare carriers decode to patterns, such as
+        /// the PN sequence itself, that are codewords.
+        const MAX_MARKER_ERRORS: u32 = 3;
+        let Self {
+            framer,
+            demux,
+            stats,
+            dual_basis,
+            ..
+        } = self;
         let mut cadus = Vec::new();
         let mut packets = Vec::new();
-
-        while self.bit_buf.len() >= cadu_bits {
-            let Some((off, dist)) = find_asm_in_bits(&self.bit_buf) else {
-                break;
-            };
-            if dist > 4 {
-                // Keep last 31 bits so a split ASM is not missed
-                let drop = self.bit_buf.len().saturating_sub(31);
-                self.bit_buf.drain(0..drop);
-                break;
+        framer.drain(end_of_stream, |candidate| {
+            if candidate.marker_errors > MAX_MARKER_ERRORS {
+                return false;
             }
-            if off > 0 {
-                self.bit_buf.drain(0..off);
-            }
-            if self.bit_buf.len() < cadu_bits {
-                break;
-            }
-            let packed = pack_bits_msb(&self.bit_buf[..cadu_bits]);
-            self.bit_buf.drain(0..cadu_bits);
-
-            let Ok(mut cadu_bytes) = <[u8; CADU_LEN]>::try_from(packed.as_slice()) else {
-                continue;
-            };
-            // Normalize ASM bytes if recovered within Hamming tolerance
-            cadu_bytes[..4].copy_from_slice(&SYNC_WORD_ASM_BYTES);
-
-            if let Some(frame) = decode_cadu(&cadu_bytes, self.dual_basis) {
-                self.stats.rs_errors_corrected += u64::from(frame.rs_stats.total_errors_corrected);
-                if frame.rs_stats.is_valid() {
-                    self.stats.cadus_valid += 1;
-                    let pkts = self.demux.push_cadu(&frame);
-                    self.stats.packets_extracted += pkts.len() as u64;
-                    packets.extend(pkts);
-                } else {
-                    self.stats.cadus_uncorrectable += 1;
+            let mut decoded = None;
+            for basis in [*dual_basis, !*dual_basis] {
+                let frame = decode_cadu(&candidate.cadu, basis);
+                if frame.as_ref().is_some_and(|f| f.rs_stats.is_valid()) {
+                    *dual_basis = basis;
+                    decoded = frame;
+                    break;
                 }
-                cadus.push(frame);
+                decoded = decoded.or(frame);
             }
-        }
-
+            let Some(frame) = decoded else {
+                return false;
+            };
+            let valid = frame.rs_stats.is_valid();
+            if valid {
+                stats.cadus_valid += 1;
+                stats.rs_errors_corrected += u64::from(frame.rs_stats.total_errors_corrected);
+                let found = demux.push_cadu(&frame);
+                stats.packets_extracted += found.len() as u64;
+                packets.extend(found);
+            } else if candidate.score >= UNMISTAKABLE {
+                stats.cadus_uncorrectable += 1;
+            } else {
+                return false;
+            }
+            cadus.push(frame);
+            valid
+        });
         (cadus, packets)
+    }
+
+    /// Decodes soft bits from [`OqpskDemodulator`], deinterleaving them at 80 kbaud.
+    pub fn process_serial(
+        &mut self,
+        soft: &[f32],
+        rate: Option<SymbolRate>,
+        end_of_stream: bool,
+    ) -> (Vec<CaduFrame>, Vec<MsuMrPacket>) {
+        // Leaves room for noise 2.5 times the signal before clipping.
+        let soft = OqpskDemodulator::quantize_soft_bits(soft, 50.0);
+        if rate == Some(SymbolRate::Rate80k) {
+            let mut ordered = Vec::new();
+            self.deinterleaver
+                .get_or_insert_with(Deinterleaver::new)
+                .push(&soft, &mut ordered);
+            self.framer.push(&ordered);
+        } else {
+            self.deinterleaver = None;
+            self.framer.push(&soft);
+        }
+        self.drain_cadus(end_of_stream)
+    }
+
+    fn events(&mut self, soft: &[f32], end_of_stream: bool) -> Vec<DecodedEvent> {
+        let rate = self.symbol_rate();
+        let (cadus, packets) = self.process_serial(soft, rate, end_of_stream);
+        // A frame Reed-Solomon could not repair is noise with a sync word; `stats` counts it.
+        cadus
+            .iter()
+            .filter(|f| f.rs_stats.is_valid())
+            .map(|frame| DecodedEvent {
+                decoder_id: self.spec.id.to_string(),
+                timestamp_utc: format!("{:.3}s", self.elapsed_sec),
+                freq_hz: self.spec.default_freq_r1_hz,
+                snr_db_x10: None,
+                payload: serde_json::json!({
+                    "kind": "cadu",
+                    "scid": frame.scid,
+                    "vcid": frame.vcid,
+                    "counter": frame.counter,
+                    "rs_valid": true,
+                    "rs_errors_corrected": frame.rs_stats.total_errors_corrected,
+                    "rs_uncorrectable_blocks": 0,
+                    "packets_in_chunk": packets.len(),
+                    "symbol_rate": rate.map(SymbolRate::baud),
+                }),
+            })
+            .collect()
     }
 }
 
@@ -1761,65 +1070,38 @@ impl StreamingDecoder for MeteorLrptDecoder {
     }
 
     fn push_audio_or_iq(&mut self, samples: &[f32], sample_rate_hz: u32) -> Vec<DecodedEvent> {
-        let count = samples.len() / 2;
-        if count == 0 || sample_rate_hz < self.symbol_rate.baud() as u32 {
+        if samples.len() < 2 || sample_rate_hz == 0 {
             return Vec::new();
         }
-        let ts = self.elapsed_sec;
-        self.elapsed_sec += count as f64 / f64::from(sample_rate_hz);
-
-        let needs_init = self
+        if self
             .demod
             .as_ref()
-            .is_none_or(|d| d.config.sample_rate_hz != sample_rate_hz);
-        if needs_init {
+            .is_none_or(|d| d.config().sample_rate_hz != sample_rate_hz)
+        {
             self.demod = Some(OqpskDemodulator::new(OqpskDemodConfig {
                 sample_rate_hz,
                 symbol_rate: self.symbol_rate,
                 ..OqpskDemodConfig::default()
             }));
         }
-
-        let Some(demod) = self.demod.as_mut() else {
-            return Vec::new();
-        };
-        let raw_syms = demod.push_iq(samples);
-        let soft = OqpskDemodulator::quantize_soft_symbols(&raw_syms, 96.0);
-        let (cadus, packets) = self.process_soft_symbols(&soft);
-
-        let mut events = Vec::with_capacity(cadus.len());
-        // A frame Reed-Solomon could not repair is noise with a sync word; `stats` counts it.
-        for frame in cadus.into_iter().filter(|f| f.rs_stats.is_valid()) {
-            events.push(DecodedEvent {
-                decoder_id: self.spec.id.to_string(),
-                timestamp_utc: format!("{ts:.3}s"),
-                freq_hz: self.spec.default_freq_r1_hz,
-                snr_db_x10: None,
-                payload: serde_json::json!({
-                    "kind": "cadu",
-                    "scid": frame.scid,
-                    "vcid": frame.vcid,
-                    "counter": frame.counter,
-                    "rs_valid": frame.rs_stats.is_valid(),
-                    "rs_errors_corrected": frame.rs_stats.total_errors_corrected,
-                    "rs_uncorrectable_blocks": frame.rs_stats.uncorrectable_blocks,
-                    "packets_in_chunk": packets.len(),
-                }),
-            });
-        }
+        let soft = self
+            .demod
+            .as_mut()
+            .map_or_else(Vec::new, |d| d.push_iq(samples));
+        let events = self.events(&soft, false);
+        self.elapsed_sec += (samples.len() / 2) as f64 / f64::from(sample_rate_hz);
         events
     }
 
+    fn flush_events(&mut self) -> Vec<DecodedEvent> {
+        let soft = self
+            .demod
+            .as_mut()
+            .map_or_else(Vec::new, OqpskDemodulator::flush);
+        self.events(&soft, true)
+    }
+
     fn reset(&mut self) {
-        if let Some(d) = self.demod.as_mut() {
-            d.reset();
-        }
-        self.viterbi.reset();
-        self.demux.reset();
-        self.simg.reset();
-        self.locked_ambiguity = None;
-        self.bit_buf.clear();
-        self.stats = MeteorLrptStats::default();
-        self.elapsed_sec = 0.0;
+        *self = Self::with_symbol_rate(self.spec.clone(), self.symbol_rate);
     }
 }
