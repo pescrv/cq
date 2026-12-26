@@ -47,6 +47,21 @@ pub struct SessionInfo {
 /// corrupted or unexpectedly huge files during discovery.
 const MAX_SESSION_FILE_BYTES: usize = 16 * 1024;
 
+/// Maximum accepted stdio JSON-RPC request line size (1 MiB).
+const MAX_MCP_LINE_BYTES: usize = 1024 * 1024;
+
+/// Maximum accepted finite frequency parameter (100 GHz) for MCP RF tools.
+const MAX_MCP_FREQ_HZ: f64 = 100_000_000_000.0;
+
+fn validate_freq_hz(raw: f64, field: &str) -> Result<f64, String> {
+    if !raw.is_finite() || !(0.0..=MAX_MCP_FREQ_HZ).contains(&raw) {
+        return Err(format!(
+            "invalid {field}: expected finite frequency in 0..={MAX_MCP_FREQ_HZ} Hz"
+        ));
+    }
+    Ok(raw)
+}
+
 /// Resolve `$XDG_RUNTIME_DIR/cq-sentinel/session.json` with a safe fallback.
 pub fn default_session_path() -> PathBuf {
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
@@ -401,14 +416,45 @@ impl McpServer {
                 )
             }
             "rf_survey_band" => {
-                let start = args
-                    .get("startHz")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(144_000_000.0);
-                let end = args
-                    .get("endHz")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(146_000_000.0);
+                let start = match args.get("startHz").and_then(Value::as_f64) {
+                    Some(v) => match validate_freq_hz(v, "startHz") {
+                        Ok(f) => f,
+                        Err(err) => {
+                            return Self::wrap_tool_result(id, &json!({ "error": err }), true);
+                        }
+                    },
+                    None if args.get("startHz").is_some() => {
+                        return Self::wrap_tool_result(
+                            id,
+                            &json!({ "error": "invalid startHz: expected number" }),
+                            true,
+                        );
+                    }
+                    None => 144_000_000.0,
+                };
+                let end = match args.get("endHz").and_then(Value::as_f64) {
+                    Some(v) => match validate_freq_hz(v, "endHz") {
+                        Ok(f) => f,
+                        Err(err) => {
+                            return Self::wrap_tool_result(id, &json!({ "error": err }), true);
+                        }
+                    },
+                    None if args.get("endHz").is_some() => {
+                        return Self::wrap_tool_result(
+                            id,
+                            &json!({ "error": "invalid endHz: expected number" }),
+                            true,
+                        );
+                    }
+                    None => 146_000_000.0,
+                };
+                if end <= start {
+                    return Self::wrap_tool_result(
+                        id,
+                        &json!({ "error": "invalid band range: endHz must be greater than startHz" }),
+                        true,
+                    );
+                }
                 let top_k = args.get("topK").and_then(Value::as_u64).unwrap_or(8) as usize;
                 let region = parse_itu_region_value(
                     args.get("region").or_else(|| args.get("ituRegion")),
@@ -455,10 +501,22 @@ impl McpServer {
                 (obj, false)
             }
             "rf_identify_signal" => {
-                let freq = args
-                    .get("freqHz")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(self.center_freq_hz as f64);
+                let freq = match args.get("freqHz").and_then(Value::as_f64) {
+                    Some(v) => match validate_freq_hz(v, "freqHz") {
+                        Ok(f) => f,
+                        Err(err) => {
+                            return Self::wrap_tool_result(id, &json!({ "error": err }), true);
+                        }
+                    },
+                    None if args.get("freqHz").is_some() => {
+                        return Self::wrap_tool_result(
+                            id,
+                            &json!({ "error": "invalid freqHz: expected number" }),
+                            true,
+                        );
+                    }
+                    None => self.center_freq_hz as f64,
+                };
                 let region = parse_itu_region_value(
                     args.get("region").or_else(|| args.get("ituRegion")),
                     self.region,
@@ -515,10 +573,22 @@ impl McpServer {
                 let protocol = args.get("protocol").and_then(Value::as_str).unwrap_or("");
                 let reg = DecoderRegistry;
                 if let Some(spec) = reg.get(protocol) {
-                    let freq = args
-                        .get("freqHz")
-                        .and_then(Value::as_f64)
-                        .map_or_else(|| spec.default_freq_hz(self.region), |f| f.round() as u64);
+                    let freq = match args.get("freqHz").and_then(Value::as_f64) {
+                        Some(v) => match validate_freq_hz(v, "freqHz") {
+                            Ok(f) => f.round() as u64,
+                            Err(err) => {
+                                return Self::wrap_tool_result(id, &json!({ "error": err }), true);
+                            }
+                        },
+                        None if args.get("freqHz").is_some() => {
+                            return Self::wrap_tool_result(
+                                id,
+                                &json!({ "error": "invalid freqHz: expected number" }),
+                                true,
+                            );
+                        }
+                        None => spec.default_freq_hz(self.region),
+                    };
                     let duration_ms = args
                         .get("durationMs")
                         .and_then(Value::as_u64)
@@ -586,10 +656,22 @@ impl McpServer {
                 }
             }
             "rf_listen" => {
-                let freq = args
-                    .get("freqHz")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(self.center_freq_hz as f64);
+                let freq = match args.get("freqHz").and_then(Value::as_f64) {
+                    Some(v) => match validate_freq_hz(v, "freqHz") {
+                        Ok(f) => f,
+                        Err(err) => {
+                            return Self::wrap_tool_result(id, &json!({ "error": err }), true);
+                        }
+                    },
+                    None if args.get("freqHz").is_some() => {
+                        return Self::wrap_tool_result(
+                            id,
+                            &json!({ "error": "invalid freqHz: expected number" }),
+                            true,
+                        );
+                    }
+                    None => self.center_freq_hz as f64,
+                };
                 let mode = args.get("mode").and_then(Value::as_str).unwrap_or("nfm");
                 (
                     json!({
@@ -658,6 +740,13 @@ impl McpServer {
                         .get("minElevationDeg")
                         .and_then(Value::as_f64)
                         .unwrap_or(10.0);
+                    if !min_el.is_finite() || !(0.0..=90.0).contains(&min_el) {
+                        return Self::wrap_tool_result(
+                            id,
+                            &json!({ "error": "invalid minElevationDeg: expected finite angle in 0..=90" }),
+                            true,
+                        );
+                    }
                     let tle = Tle::parse(SAMPLE_NOAA19_TLE).expect("built-in TLE");
                     let obs = ObserverLocation {
                         lat_deg: 40.4168,
@@ -711,15 +800,40 @@ impl McpServer {
                 }
             }
             "rf_tune" => {
-                let freq = args
-                    .get("freqHz")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(self.center_freq_hz as f64)
-                    .round() as u64;
+                let freq = match args.get("freqHz").and_then(Value::as_f64) {
+                    Some(v) => match validate_freq_hz(v, "freqHz") {
+                        Ok(f) => f.round() as u64,
+                        Err(err) => {
+                            return Self::wrap_tool_result(id, &json!({ "error": err }), true);
+                        }
+                    },
+                    None if args.get("freqHz").is_some() => {
+                        return Self::wrap_tool_result(
+                            id,
+                            &json!({ "error": "invalid freqHz: expected number" }),
+                            true,
+                        );
+                    }
+                    None => self.center_freq_hz,
+                };
                 if let Some(m) = args.get("mode").and_then(Value::as_str) {
                     self.mode = m.to_string();
                 }
-                if let Some(bw) = args.get("bandwidthHz").and_then(Value::as_f64) {
+                if let Some(bw_val) = args.get("bandwidthHz") {
+                    let Some(bw) = bw_val.as_f64() else {
+                        return Self::wrap_tool_result(
+                            id,
+                            &json!({ "error": "invalid bandwidthHz: expected number" }),
+                            true,
+                        );
+                    };
+                    if !bw.is_finite() || !(1.0..=100_000_000.0).contains(&bw) {
+                        return Self::wrap_tool_result(
+                            id,
+                            &json!({ "error": "invalid bandwidthHz: expected finite value in 1..=100000000 Hz" }),
+                            true,
+                        );
+                    }
                     self.bandwidth_hz = bw.round() as u32;
                 }
                 self.center_freq_hz = freq;
@@ -817,7 +931,11 @@ impl McpServer {
             other => (json!({ "error": format!("unknown tool: {other}") }), true),
         };
 
-        let budgeted = enforce_response_budget(&payload, MCP_RESPONSE_BUDGET_BYTES);
+        Self::wrap_tool_result(id, &payload, is_error)
+    }
+
+    fn wrap_tool_result(id: &Value, payload: &Value, is_error: bool) -> Value {
+        let budgeted = enforce_response_budget(payload, MCP_RESPONSE_BUDGET_BYTES);
         json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -830,6 +948,63 @@ impl McpServer {
     }
 }
 
+fn drain_to_newline(reader: &mut impl BufRead) {
+    loop {
+        let consume_len = match reader.fill_buf() {
+            Ok([]) | Err(_) => break,
+            Ok(buf) => {
+                if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                    reader.consume(pos + 1);
+                    break;
+                }
+                buf.len()
+            }
+        };
+        reader.consume(consume_len);
+    }
+}
+
+/// Process a bounded stdio JSON-RPC stream against `server` until EOF.
+pub fn serve_mcp_reader_writer(
+    server: &mut McpServer,
+    reader: &mut impl BufRead,
+    writer: &mut impl Write,
+) -> io::Result<()> {
+    let mut buf = Vec::with_capacity(256);
+    loop {
+        buf.clear();
+        let n = reader
+            .by_ref()
+            .take(MAX_MCP_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_MCP_LINE_BYTES && !buf.ends_with(b"\n") {
+            drain_to_newline(reader);
+            let err = jsonrpc_error(
+                &Value::Null,
+                -32600,
+                "Invalid Request: line exceeds maximum allowed size",
+            );
+            writeln!(writer, "{err}")?;
+            writer.flush()?;
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            let err = jsonrpc_error(&Value::Null, -32700, "Parse error: invalid UTF-8");
+            writeln!(writer, "{err}")?;
+            writer.flush()?;
+            continue;
+        };
+        if let Some(reply) = server.handle_line(line) {
+            writeln!(writer, "{reply}")?;
+            writer.flush()?;
+        }
+    }
+    Ok(())
+}
+
 /// Run the stdio JSON-RPC 2.0 MCP server loop until EOF.
 pub fn run_mcp_stdio(allow_loopback_tx: bool, session_path: Option<PathBuf>) -> ExitCode {
     let safety = if allow_loopback_tx {
@@ -840,17 +1015,11 @@ pub fn run_mcp_stdio(allow_loopback_tx: bool, session_path: Option<PathBuf>) -> 
     let mut server = McpServer::new(safety, session_path);
     let stdin = io::stdin();
     let stdout = io::stdout();
+    let mut in_reader = stdin.lock();
     let mut out = io::BufWriter::new(stdout.lock());
 
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else {
-            break;
-        };
-        if let Some(reply) = server.handle_line(&line) {
-            if writeln!(out, "{reply}").is_err() || out.flush().is_err() {
-                return ExitCode::FAILURE;
-            }
-        }
+    if serve_mcp_reader_writer(&mut server, &mut in_reader, &mut out).is_err() {
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
@@ -1519,5 +1688,83 @@ mod tests {
         assert_eq!(panel_ok["wsUrl"], "ws://127.0.0.1:6123");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_rejects_invalid_and_extreme_frequency_span_and_angle_params() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+
+        // Inverted or equal band range.
+        for args in [
+            json!({ "startHz": 146_000_000.0, "endHz": 144_000_000.0 }),
+            json!({ "startHz": 145_000_000.0, "endHz": 145_000_000.0 }),
+            json!({ "startHz": -1.0, "endHz": 146_000_000.0 }),
+            json!({ "startHz": 144_000_000.0, "endHz": 1e308 }),
+            json!({ "startHz": "not-a-number", "endHz": 146_000_000.0 }),
+        ] {
+            let (_, payload, is_err) = call_tool(&mut server, 1, "rf_survey_band", &args);
+            assert!(is_err, "expected error for rf_survey_band args {args}");
+            assert!(payload.get("error").is_some());
+        }
+
+        // Negative / extreme / non-numeric freqHz.
+        for tool in ["rf_identify_signal", "rf_listen", "rf_tune"] {
+            for bad_freq in [json!(-100.0), json!(1e300), json!("bad")] {
+                let (_, _, is_err) =
+                    call_tool(&mut server, 2, tool, &json!({ "freqHz": bad_freq }));
+                assert!(is_err, "expected error for {tool} freqHz={bad_freq}");
+            }
+        }
+
+        // Bad bandwidthHz on rf_tune.
+        for bad_bw in [json!(0.0), json!(-500.0), json!(1e12), json!("wide")] {
+            let (_, _, is_err) =
+                call_tool(&mut server, 3, "rf_tune", &json!({ "bandwidthHz": bad_bw }));
+            assert!(is_err, "expected error for rf_tune bandwidthHz={bad_bw}");
+        }
+
+        // Out-of-range minElevationDeg on rf_satellite.
+        for bad_el in [json!(-5.0), json!(95.0)] {
+            let (_, _, is_err) = call_tool(
+                &mut server,
+                4,
+                "rf_satellite",
+                &json!({ "action": "predict", "minElevationDeg": bad_el }),
+            );
+            assert!(
+                is_err,
+                "expected error for rf_satellite minElevationDeg={bad_el}"
+            );
+        }
+    }
+
+    #[test]
+    fn serve_mcp_reader_writer_recovers_from_invalid_utf8_and_oversized_lines() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        let mut input = Vec::new();
+        // 1. Invalid UTF-8 line -> -32700 Parse error, server continues.
+        input.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        // 2. Oversized line -> -32600 Invalid Request, drained cleanly.
+        input.extend(std::iter::repeat_n(b'a', MAX_MCP_LINE_BYTES + 64));
+        input.push(b'\n');
+        // 3. Valid ping still succeeds right afterward.
+        input.extend_from_slice(br#"{"jsonrpc":"2.0","id":42,"method":"ping"}"#);
+        input.push(b'\n');
+
+        let mut reader = io::Cursor::new(input);
+        let mut output = Vec::new();
+        serve_mcp_reader_writer(&mut server, &mut reader, &mut output)
+            .expect("reader/writer loop should succeed");
+
+        let out_str = String::from_utf8(output).expect("valid utf8 output");
+        let lines: Vec<Value> = out_str
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json line"))
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["error"]["code"], -32700);
+        assert_eq!(lines[1]["error"]["code"], -32600);
+        assert_eq!(lines[2]["id"], 42);
+        assert_eq!(lines[2]["result"], json!({}));
     }
 }
