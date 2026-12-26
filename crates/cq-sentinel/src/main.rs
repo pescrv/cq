@@ -278,6 +278,15 @@ enum Commands {
         /// Wrap binary frames in `ThinStreamPacket` envelopes.
         #[arg(long)]
         thin_stream: bool,
+        /// SDR backend URI (`sim`, `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        #[arg(long)]
+        device: Option<String>,
+        /// Initial center frequency in Hz.
+        #[arg(long)]
+        freq: Option<u64>,
+        /// Initial sample rate in Hz.
+        #[arg(long, alias = "rate")]
+        sample_rate: Option<u32>,
         /// Optional override path for `session.json` discovery file.
         #[arg(long)]
         session: Option<PathBuf>,
@@ -460,6 +469,9 @@ fn main() -> ExitCode {
             rigctl_port,
             no_rigctl,
             thin_stream,
+            device,
+            freq,
+            sample_rate,
             session,
             json,
         } => serve::run_serve(serve::ServeConfig {
@@ -471,6 +483,9 @@ fn main() -> ExitCode {
             thin_stream,
             session_path: session,
             json_ready: json,
+            device,
+            center_freq_hz: freq,
+            sample_rate_hz: sample_rate,
         }),
     }
 }
