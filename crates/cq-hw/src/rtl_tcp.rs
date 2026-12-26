@@ -2,14 +2,17 @@
 
 use std::fmt;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use cq_dsp::IqBlock;
 use cq_protocol::{DeviceInfo, DeviceRole};
 
 use crate::sigmf::cu8_to_complex;
-use crate::{HwError, SdrBackend};
+use crate::{
+    connect_tcp_with_timeout, rtlsdr_tuner_freq_bounds, validate_rtlsdr_sample_rate, HwError,
+    SdrBackend, RTLSDR_DIRECT_SAMPLING_MAX_HZ,
+};
 
 /// Magic header sent by `rtl_tcp` servers during connection handshake.
 pub const RTL_TCP_MAGIC: [u8; 4] = *b"RTL0";
@@ -186,6 +189,7 @@ pub struct RtlTcpSource {
     dongle: RtlTcpDongleInfo,
     center_freq_hz: u64,
     sample_rate_hz: u32,
+    direct_sampling: bool,
     sample_cursor: u64,
     sequence: u64,
     raw_buf: Vec<u8>,
@@ -199,20 +203,7 @@ impl RtlTcpSource {
 
     /// Connect to an `rtl_tcp` server with an explicit connect and I/O timeout.
     pub fn connect_timeout(addr: impl ToSocketAddrs, timeout: Duration) -> Result<Self, HwError> {
-        let mut addrs = addr.to_socket_addrs().map_err(|err| {
-            HwError::Unavailable(format!("failed to resolve rtl_tcp address: {err}"))
-        })?;
-        let sock_addr = addrs.next().ok_or_else(|| {
-            HwError::Unavailable("rtl_tcp address resolved to no sockets".to_string())
-        })?;
-        let stream = TcpStream::connect_timeout(&sock_addr, timeout).map_err(|err| {
-            HwError::Unavailable(format!(
-                "failed to connect to rtl_tcp at {sock_addr}: {err}"
-            ))
-        })?;
-        let _ = stream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(timeout));
-        let _ = stream.set_nodelay(true);
+        let stream = connect_tcp_with_timeout("rtl_tcp", addr, timeout)?;
         Self::from_stream(stream)
     }
 
@@ -227,11 +218,7 @@ impl RtlTcpSource {
         let peer = stream
             .peer_addr()
             .map_or_else(|_| "unknown".to_string(), |a| a.to_string());
-        let min_freq_hz = if dongle.tuner_type == RtlTcpTunerType::R828D {
-            500_000
-        } else {
-            24_000_000
-        };
+        let (min_freq_hz, max_freq_hz) = rtlsdr_tuner_freq_bounds(dongle.tuner_type.as_u32());
         let info = DeviceInfo {
             id: format!("rtl_tcp:{peer}"),
             label: format!(
@@ -240,7 +227,7 @@ impl RtlTcpSource {
             ),
             driver: "rtl_tcp".to_string(),
             min_freq_hz,
-            max_freq_hz: 1_766_000_000,
+            max_freq_hz,
             max_sample_rate_hz: 3_200_000,
             role: DeviceRole::Shared,
             can_tx: false,
@@ -252,6 +239,7 @@ impl RtlTcpSource {
             dongle,
             center_freq_hz: 100_000_000,
             sample_rate_hz: 2_048_000,
+            direct_sampling: false,
             sample_cursor: 0,
             sequence: 0,
             raw_buf: Vec::new(),
@@ -268,7 +256,11 @@ impl RtlTcpSource {
         let packet = cmd.encode();
         self.stream
             .write_all(&packet)
-            .map_err(|err| HwError::Io(format!("failed to send rtl_tcp command: {err}")))
+            .map_err(|err| HwError::Io(format!("failed to send rtl_tcp command: {err}")))?;
+        if let RtlTcpCommand::SetDirectSampling(mode) = cmd {
+            self.direct_sampling = mode != 0;
+        }
+        Ok(())
     }
 
     /// Set crystal frequency correction in parts-per-million (ppm).
@@ -283,6 +275,11 @@ impl RtlTcpSource {
 
     /// Configure direct sampling mode (`0` = off, `1` = I-ADC, `2` = Q-ADC).
     pub fn set_direct_sampling(&mut self, mode: u32) -> Result<(), HwError> {
+        if mode > 2 {
+            return Err(HwError::Protocol(format!(
+                "invalid rtl_tcp direct sampling mode {mode} (expected 0, 1, or 2)"
+            )));
+        }
         self.send_command(RtlTcpCommand::SetDirectSampling(mode))
     }
 
@@ -313,15 +310,25 @@ impl SdrBackend for RtlTcpSource {
                 "rtl_tcp frequency {center_freq_hz} Hz exceeds u32 protocol range"
             ))
         })?;
+        if self.direct_sampling {
+            if center_freq_hz > RTLSDR_DIRECT_SAMPLING_MAX_HZ {
+                return Err(HwError::Protocol(format!(
+                    "rtl_tcp direct-sampling frequency {center_freq_hz} Hz exceeds {RTLSDR_DIRECT_SAMPLING_MAX_HZ} Hz"
+                )));
+            }
+        } else if center_freq_hz == 0 || center_freq_hz > self.info.max_freq_hz {
+            return Err(HwError::Protocol(format!(
+                "rtl_tcp frequency {center_freq_hz} Hz out of range (1..={} Hz)",
+                self.info.max_freq_hz
+            )));
+        }
         self.send_command(RtlTcpCommand::SetFreq(freq_u32))?;
         self.center_freq_hz = center_freq_hz;
         Ok(())
     }
 
     fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), HwError> {
-        if sample_rate_hz == 0 {
-            return Err(HwError::InvalidSampleRate(sample_rate_hz));
-        }
+        validate_rtlsdr_sample_rate(sample_rate_hz)?;
         self.send_command(RtlTcpCommand::SetSampleRate(sample_rate_hz))?;
         self.sample_rate_hz = sample_rate_hz;
         Ok(())
@@ -381,7 +388,7 @@ impl SdrBackend for RtlTcpSource {
             / u128::from(self.sample_rate_hz.max(1))) as u64;
         self.sample_cursor = self.sample_cursor.saturating_add(num_samples as u64);
         let seq = self.sequence;
-        self.sequence += 1;
+        self.sequence = self.sequence.saturating_add(1);
 
         Ok(IqBlock::new(
             samples,
@@ -391,6 +398,12 @@ impl SdrBackend for RtlTcpSource {
             seq,
             false,
         ))
+    }
+}
+
+impl Drop for RtlTcpSource {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 
@@ -707,5 +720,126 @@ mod tests {
         // Only 1 trailing byte remains for sample 3 -> EndOfStream.
         assert_eq!(split_client.read_block(1).err(), Some(HwError::EndOfStream));
         split_srv.join().expect("join");
+    }
+
+    #[test]
+    fn enforces_rate_freq_direct_sampling_and_timeout_guards() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let hdr = RtlTcpDongleInfo {
+                tuner_type: RtlTcpTunerType::E4000,
+                gain_count: 18,
+            };
+            sock.write_all(&hdr.encode()).expect("hdr");
+            // Expect: SetDirectSampling(2), SetFreq(7_074_000), SetDirectSampling(0), SetFreq(2_100_000_000)
+            let mut cmds = [[0u8; 5]; 4];
+            for cmd in &mut cmds {
+                sock.read_exact(cmd).expect("cmd");
+            }
+            cmds
+        });
+
+        let mut client =
+            RtlTcpSource::connect_timeout(addr, Duration::from_millis(500)).expect("connect");
+        assert_eq!(client.info().max_freq_hz, 2_200_000_000);
+
+        // Zero timeout rejected upfront.
+        assert!(matches!(
+            RtlTcpSource::connect_timeout(addr, Duration::ZERO),
+            Err(HwError::Unavailable(_))
+        ));
+
+        // Invalid RTL2832U sample rates rejected before touching the wire.
+        for bad_rate in [0, 100_000, 225_000, 300_001, 500_000, 900_000, 3_200_001] {
+            assert_eq!(
+                client.set_sample_rate(bad_rate).err(),
+                Some(HwError::InvalidSampleRate(bad_rate))
+            );
+        }
+
+        // Invalid direct sampling mode and out-of-range frequencies rejected.
+        assert!(matches!(
+            client.set_direct_sampling(3),
+            Err(HwError::Protocol(_))
+        ));
+        assert!(matches!(client.tune(0), Err(HwError::Protocol(_))));
+        assert!(matches!(
+            client.tune(2_200_000_001),
+            Err(HwError::Protocol(_))
+        ));
+
+        // Direct sampling allows HF frequencies up to 28.8 MHz and rejects higher.
+        client.set_direct_sampling(2).expect("direct sampling on");
+        assert!(matches!(client.tune(28_800_001), Err(HwError::Protocol(_))));
+        client.tune(7_074_000).expect("hf direct tune");
+        client.set_direct_sampling(0).expect("direct sampling off");
+        client.tune(2_100_000_000).expect("e4000 high tune");
+
+        let cmds = srv.join().expect("join");
+        assert_eq!(cmds[0], RtlTcpCommand::SetDirectSampling(2).encode());
+        assert_eq!(cmds[1], RtlTcpCommand::SetFreq(7_074_000).encode());
+        assert_eq!(cmds[2], RtlTcpCommand::SetDirectSampling(0).encode());
+        assert_eq!(cmds[3], RtlTcpCommand::SetFreq(2_100_000_000).encode());
+    }
+
+    #[test]
+    fn handles_abrupt_server_disconnect_silent_timeout_and_clean_drop() {
+        // Silent server triggers read timeout instead of hanging indefinitely.
+        let silent_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let silent_addr = silent_listener.local_addr().expect("addr");
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let silent_srv = thread::spawn(move || {
+            let (mut sock, _) = silent_listener.accept().expect("accept");
+            let hdr = RtlTcpDongleInfo {
+                tuner_type: RtlTcpTunerType::R820T,
+                gain_count: 29,
+            };
+            sock.write_all(&hdr.encode()).expect("hdr");
+            // Wait until client times out and drops cleanly.
+            let mut byte = [0u8; 1];
+            let res = sock.read(&mut byte);
+            let _ = done_tx.send(res.unwrap_or(0));
+        });
+
+        let mut client =
+            RtlTcpSource::connect_timeout(silent_addr, Duration::from_millis(80)).expect("connect");
+        let read_err = client.read_block(16).expect_err("timeout error");
+        assert!(matches!(read_err, HwError::Io(_)));
+        // Dropping client immediately shuts down the socket so the server wakes up with EOF.
+        drop(client);
+        let eof_bytes = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("server observed shutdown");
+        assert_eq!(eof_bytes, 0);
+        silent_srv.join().expect("join");
+
+        // Abrupt server shutdown mid-stream (e.g. SIGTERM abort) returns clean error without panic.
+        let abrupt_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let abrupt_addr = abrupt_listener.local_addr().expect("addr");
+        let (drop_tx, drop_rx) = std::sync::mpsc::channel();
+        let abrupt_srv = thread::spawn(move || {
+            let (mut sock, _) = abrupt_listener.accept().expect("accept");
+            let hdr = RtlTcpDongleInfo {
+                tuner_type: RtlTcpTunerType::R828D,
+                gain_count: 29,
+            };
+            sock.write_all(&hdr.encode()).expect("hdr");
+            drop_rx.recv().expect("wait for trigger");
+            let _ = sock.shutdown(Shutdown::Both);
+            drop(sock);
+        });
+
+        let mut abrupt_client =
+            RtlTcpSource::connect_timeout(abrupt_addr, Duration::from_millis(500))
+                .expect("connect");
+        drop_tx.send(()).expect("trigger close");
+        let err = abrupt_client.read_block(64).expect_err("abrupt EOF");
+        assert!(matches!(err, HwError::EndOfStream | HwError::Io(_)));
+        // Subsequent writes/reads on the dead socket also fail cleanly without panicking.
+        assert!(abrupt_client.tune(145_775_000).is_err() || abrupt_client.read_block(8).is_err());
+        drop(abrupt_client);
+        abrupt_srv.join().expect("join");
     }
 }

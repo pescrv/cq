@@ -192,21 +192,11 @@ pub fn check_backend_capabilities() -> DoctorCheck {
 /// Check Linux udev rules covering non-root SDR USB access.
 pub fn check_linux_udev_rules() -> DoctorCheck {
     let dirs = [
-        "/etc/udev/rules.d",
-        "/lib/udev/rules.d",
-        "/usr/lib/udev/rules.d",
+        Path::new("/etc/udev/rules.d"),
+        Path::new("/lib/udev/rules.d"),
+        Path::new("/usr/lib/udev/rules.d"),
     ];
-    let mut found = Vec::new();
-    for dir in dirs {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if name.contains("cq-sdr") || name.contains("rtl") || name.contains("sdr") {
-                    found.push(entry.path().display().to_string());
-                }
-            }
-        }
-    }
+    let found = find_matching_udev_rules(&dirs);
     if found.is_empty() {
         DoctorCheck {
             id: "linux_udev_rules".to_string(),
@@ -224,6 +214,30 @@ pub fn check_linux_udev_rules() -> DoctorCheck {
             remediation: None,
         }
     }
+}
+
+fn find_matching_udev_rules(dirs: &[&Path]) -> Vec<String> {
+    let mut found = Vec::new();
+    for dir in dirs {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if Path::new(&name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rules"))
+                    && (name.contains("cq-sdr")
+                        || name.contains("rtl")
+                        || name.contains("sdr")
+                        || name.contains("hackrf")
+                        || name.contains("airspy")
+                        || name.contains("pluto"))
+                {
+                    found.push(entry.path().display().to_string());
+                }
+            }
+        }
+    }
+    found
 }
 
 /// Check Linux `/proc/modules` and modprobe blacklist configuration for conflicting DVB drivers.
@@ -251,7 +265,8 @@ pub fn check_linux_dvb_modules() -> DoctorCheck {
         };
     }
 
-    let blacklist_installed = has_rtl_blacklist_file(&["/etc/modprobe.d", "/lib/modprobe.d"]);
+    let blacklist_installed =
+        has_rtl_blacklist_file(&[Path::new("/etc/modprobe.d"), Path::new("/lib/modprobe.d")]);
     if blacklist_installed {
         DoctorCheck {
             id: "linux_dvb_blacklist".to_string(),
@@ -272,12 +287,16 @@ pub fn check_linux_dvb_modules() -> DoctorCheck {
     }
 }
 
-fn has_rtl_blacklist_file(dirs: &[&str]) -> bool {
+fn has_rtl_blacklist_file(dirs: &[&Path]) -> bool {
     for dir in dirs {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if name.contains("cq-blacklist-rtl") || name.contains("blacklist-rtl") {
+                if Path::new(&name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("conf"))
+                    && (name.contains("cq-blacklist-rtl") || name.contains("blacklist-rtl"))
+                {
                     return true;
                 }
             }
@@ -489,5 +508,35 @@ usbcore 348160 5 - Live 0x0000000000000000
     fn host_diagnostics_returns_non_empty_checks() {
         let checks = run_host_diagnostics();
         assert!(checks.iter().any(|c| c.id == "hw_backends"));
+    }
+
+    #[test]
+    fn udev_and_blacklist_scanners_ignore_backups_and_match_valid_files() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("cq_hw_doctor_{}_{stamp}", std::process::id()));
+        let udev_dir = root.join("udev");
+        let modprobe_dir = root.join("modprobe");
+        fs::create_dir_all(&udev_dir).expect("mkdir udev");
+        fs::create_dir_all(&modprobe_dir).expect("mkdir modprobe");
+
+        fs::write(udev_dir.join("60-cq-sdr.rules.bak"), "").expect("bak");
+        fs::write(udev_dir.join("README-sdr.txt"), "").expect("txt");
+        fs::write(modprobe_dir.join("cq-blacklist-rtl.conf.disabled"), "").expect("disabled");
+        assert_eq!(
+            find_matching_udev_rules(&[udev_dir.as_path()]),
+            Vec::<String>::new()
+        );
+        assert!(!has_rtl_blacklist_file(&[modprobe_dir.as_path()]));
+
+        fs::write(udev_dir.join("52-airspy.rules"), "").expect("airspy rule");
+        fs::write(modprobe_dir.join("cq-blacklist-rtl.conf"), "").expect("blacklist");
+        assert_eq!(find_matching_udev_rules(&[udev_dir.as_path()]).len(), 1);
+        assert!(has_rtl_blacklist_file(&[modprobe_dir.as_path()]));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
