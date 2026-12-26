@@ -428,6 +428,17 @@ body,
 }
 
 /* Spectrum / Waterfall */
+.spectrum-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.spectrum-select {
+  padding: 2px 5px;
+  font-size: 10px;
+}
+
 .spectrum-header-meta {
   display: inline-flex;
   align-items: center;

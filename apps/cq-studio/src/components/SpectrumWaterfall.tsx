@@ -5,7 +5,6 @@ import {
   SPECTRUM_AXIS_HEIGHT,
   SPECTRUM_LEFT_PAD,
   SPECTRUM_TOP_PAD,
-  WATERFALL_COLOR_LUT,
   canvasPointToFreqDb,
   computeSpectrumLayout,
   dbToLutIndex,
@@ -14,6 +13,18 @@ import {
   frequencyToX,
   normalizeDb,
 } from "../lib/signal";
+import {
+  WATERFALL_COLORMAPS,
+  WATERFALL_RANGE_PRESETS,
+  getWaterfallLut,
+  getWaterfallRangePreset,
+  loadWaterfallPrefs,
+  saveWaterfallPrefs,
+  validateDbRange,
+  type WaterfallColormapId,
+  type WaterfallPreferences,
+  type WaterfallRangePresetId,
+} from "../lib/waterfallPresets";
 
 export interface SpectrumWaterfallProps {
   sfft: SFFT | null;
@@ -45,8 +56,27 @@ export default function SpectrumWaterfall({
 
   const [size, setSize] = useState({ width: 960, height: 340 });
   const [cursor, setCursor] = useState<{ freqHz: number; db: number | null } | null>(null);
+  const [prefs, setPrefs] = useState<WaterfallPreferences>(() => loadWaterfallPrefs());
 
   const isConnected = connectionState === "connected";
+  const activePreset = getWaterfallRangePreset(prefs.rangePreset);
+  const activeLut = getWaterfallLut(prefs.colormap);
+
+  const handleColormapChange = (colormap: WaterfallColormapId) => {
+    setPrefs((prev) => {
+      const next: WaterfallPreferences = { ...prev, colormap };
+      saveWaterfallPrefs(next);
+      return next;
+    });
+  };
+
+  const handleRangePresetChange = (rangePreset: WaterfallRangePresetId) => {
+    setPrefs((prev) => {
+      const next: WaterfallPreferences = { ...prev, rangePreset };
+      saveWaterfallPrefs(next);
+      return next;
+    });
+  };
 
   // Track responsive container size for high-DPI canvas scaling
   useEffect(() => {
@@ -119,8 +149,14 @@ export default function SpectrumWaterfall({
       return;
     }
 
-    const dbMin = sfft.minDb;
-    const dbMax = Math.max(dbMin + 1, sfft.maxDb);
+    const validatedRange =
+      validateDbRange(activePreset.minDb, activePreset.maxDb) ??
+      validateDbRange(sfft.minDb, sfft.maxDb) ?? {
+        minDb: sfft.minDb,
+        maxDb: Math.max(sfft.minDb + 1, sfft.maxDb),
+      };
+    const dbMin = validatedRange.minDb;
+    const dbMax = validatedRange.maxDb;
     const dbSpan = dbMax - dbMin;
     const startFreq = sfft.centerFreqHz - sfft.sampleRateHz / 2;
     const endFreq = sfft.centerFreqHz + sfft.sampleRateHz / 2;
@@ -169,9 +205,9 @@ export default function SpectrumWaterfall({
           const val = sfft.bins[binIdx];
           const lutIdx = dbToLutIndex(val, dbMin, dbMax) * 3;
           const px = x * 4;
-          data[px] = WATERFALL_COLOR_LUT[lutIdx];
-          data[px + 1] = WATERFALL_COLOR_LUT[lutIdx + 1];
-          data[px + 2] = WATERFALL_COLOR_LUT[lutIdx + 2];
+          data[px] = activeLut[lutIdx];
+          data[px + 1] = activeLut[lutIdx + 1];
+          data[px + 2] = activeLut[lutIdx + 2];
           data[px + 3] = 255;
         }
       }
@@ -281,17 +317,21 @@ export default function SpectrumWaterfall({
     ctx.fillText("dBFS", SPECTRUM_LEFT_PAD - 6, SPECTRUM_TOP_PAD + 2);
     ctx.fillText("WF", SPECTRUM_LEFT_PAD - 6, wfTop + 2);
     ctx.restore();
-  }, [sfft, size, vfoOffsetHz, vfoBandwidthHz]);
+  }, [sfft, size, vfoOffsetHz, vfoBandwidthHz, activePreset.minDb, activePreset.maxDb, activeLut]);
 
   const computeFreqFromEvent = (e: MouseEvent<HTMLCanvasElement>): { freqHz: number; db: number | null } | null => {
     if (!sfft) return null;
     const rect = e.currentTarget.getBoundingClientRect();
+    const effectiveRange = validateDbRange(activePreset.minDb, activePreset.maxDb);
+    const effectiveSfft = effectiveRange
+      ? { ...sfft, minDb: effectiveRange.minDb, maxDb: effectiveRange.maxDb }
+      : sfft;
     return canvasPointToFreqDb(
       e.clientX - rect.left,
       e.clientY - rect.top,
       rect.width,
       rect.height,
-      sfft,
+      effectiveSfft,
     );
   };
 
@@ -319,22 +359,52 @@ export default function SpectrumWaterfall({
     <section className="panel panel-spectrum">
       <div className="panel-header">
         <span>Spectrum / Waterfall</span>
-        <span className="mono muted spectrum-header-meta">
-          <span
-            className={`spectrum-cursor-readout${cursor ? "" : " spectrum-cursor-idle"}`}
-            aria-live="off"
-          >
-            {cursorLabel}
+        <div className="panel-header-actions">
+          <div className="spectrum-controls">
+            <select
+              className="select-mono spectrum-select"
+              aria-label="Waterfall colormap"
+              value={prefs.colormap}
+              onChange={(e) => handleColormapChange(e.target.value as WaterfallColormapId)}
+            >
+              {WATERFALL_COLORMAPS.map((cm) => (
+                <option key={cm.id} value={cm.id}>
+                  {cm.label}
+                </option>
+              ))}
+            </select>
+            <select
+              className="select-mono spectrum-select"
+              aria-label="Waterfall dynamic range preset"
+              value={prefs.rangePreset}
+              onChange={(e) =>
+                handleRangePresetChange(e.target.value as WaterfallRangePresetId)
+              }
+            >
+              {WATERFALL_RANGE_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <span className="mono muted spectrum-header-meta">
+            <span
+              className={`spectrum-cursor-readout${cursor ? "" : " spectrum-cursor-idle"}`}
+              aria-live="off"
+            >
+              {cursorLabel}
+            </span>
+            <span className="spectrum-meta-sep" aria-hidden="true">|</span>
+            <span className="spectrum-stream-meta">
+              {sfft
+                ? `${sfft.binCount} bins · ${(sfft.sampleRateHz / 1_000_000).toFixed(3)} MSPS · frames: ${frameCount}`
+                : isConnected
+                  ? "connected · awaiting SFFT frames"
+                  : "offline · no live SFFT stream"}
+            </span>
           </span>
-          <span className="spectrum-meta-sep" aria-hidden="true">|</span>
-          <span className="spectrum-stream-meta">
-            {sfft
-              ? `${sfft.binCount} bins · ${(sfft.sampleRateHz / 1_000_000).toFixed(3)} MSPS · frames: ${frameCount}`
-              : isConnected
-                ? "connected · awaiting SFFT frames"
-                : "offline · no live SFFT stream"}
-          </span>
-        </span>
+        </div>
       </div>
 
       <div ref={containerRef} className="spectrum-stage">
