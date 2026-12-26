@@ -1018,10 +1018,11 @@ pub fn run_mcp_stdio(allow_loopback_tx: bool, session_path: Option<PathBuf>) -> 
     let mut in_reader = stdin.lock();
     let mut out = io::BufWriter::new(stdout.lock());
 
-    if serve_mcp_reader_writer(&mut server, &mut in_reader, &mut out).is_err() {
-        return ExitCode::FAILURE;
+    match serve_mcp_reader_writer(&mut server, &mut in_reader, &mut out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
     }
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]

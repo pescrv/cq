@@ -7,11 +7,42 @@ mod mcp;
 mod serve;
 mod ws;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use cq_protocol::DEFAULT_RIGCTL_PORT;
+
+/// Outcome of writing to stdout without panicking on `BrokenPipe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StdoutStatus {
+    Ok,
+    BrokenPipe,
+    Error,
+}
+
+/// Write a single line to stdout, converting `io::ErrorKind::BrokenPipe` into
+/// [`StdoutStatus::BrokenPipe`] instead of panicking with exit code `101`.
+pub(crate) fn stdout_writeln(line: &str) -> StdoutStatus {
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{line}").and_then(|()| out.flush()) {
+        Ok(()) => StdoutStatus::Ok,
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => StdoutStatus::BrokenPipe,
+        Err(err) => {
+            let _ = writeln!(std::io::stderr(), "cq-sentinel: stdout write error: {err}");
+            StdoutStatus::Error
+        }
+    }
+}
+
+/// Map a [`StdoutStatus`] to an [`ExitCode`] for one-shot commands.
+pub(crate) fn stdout_exit_code(status: StdoutStatus) -> ExitCode {
+    match status {
+        StdoutStatus::Ok | StdoutStatus::BrokenPipe => ExitCode::SUCCESS,
+        StdoutStatus::Error => ExitCode::FAILURE,
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -41,7 +72,7 @@ enum Commands {
         #[arg(long, default_value_t = 145_775_000)]
         freq: u64,
         /// Sample rate in Hz.
-        #[arg(long, default_value_t = 2_048_000)]
+        #[arg(long, alias = "rate", default_value_t = 2_048_000)]
         sample_rate: u32,
         /// FFT size.
         #[arg(long, default_value_t = 1024)]
@@ -68,7 +99,7 @@ enum Commands {
         #[arg(long, default_value = "nfm")]
         mode: String,
         /// Sample rate in Hz.
-        #[arg(long, default_value_t = 2_048_000)]
+        #[arg(long, alias = "rate", default_value_t = 2_048_000)]
         sample_rate: u32,
         /// Capture duration in seconds.
         #[arg(long, default_value_t = 0.25)]
@@ -95,7 +126,7 @@ enum Commands {
         #[arg(long, default_value_t = 146_000_000)]
         end: u64,
         /// Sample rate in Hz.
-        #[arg(long, default_value_t = 2_048_000)]
+        #[arg(long, alias = "rate", default_value_t = 2_048_000)]
         sample_rate: u32,
         /// Detection threshold above noise floor in dB.
         #[arg(long, default_value_t = 6.0)]
@@ -119,7 +150,7 @@ enum Commands {
         #[arg(long)]
         input: Option<String>,
         /// Sample rate in Hz (overrides input metadata or decoder default).
-        #[arg(long)]
+        #[arg(long, alias = "rate")]
         sample_rate: Option<u32>,
         /// Optional override frequency in Hz.
         #[arg(long)]
@@ -173,7 +204,7 @@ enum Commands {
         #[arg(long, default_value_t = 145_775_000)]
         freq: u64,
         /// Sample rate in Hz.
-        #[arg(long, default_value_t = 2_048_000)]
+        #[arg(long, alias = "rate", default_value_t = 2_048_000)]
         sample_rate: u32,
         /// Recording duration in seconds.
         #[arg(long, default_value_t = 0.25)]
@@ -184,6 +215,9 @@ enum Commands {
         /// Optional pre-trigger replay window (15..=60 s).
         #[arg(long)]
         replay_secs: Option<u32>,
+        /// SDR backend URI (`sim`, `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        #[arg(long)]
+        device: Option<String>,
         /// Optional `SigMF` recording to replay instead of `SimDevice`.
         #[arg(long)]
         sigmf: Option<String>,
@@ -197,11 +231,14 @@ enum Commands {
         #[arg(long, default_value_t = 145_775_000)]
         freq: u64,
         /// Sample rate in Hz.
-        #[arg(long, default_value_t = 2_048_000)]
+        #[arg(long, alias = "rate", default_value_t = 2_048_000)]
         sample_rate: u32,
         /// Number of state-machine ticks to execute.
         #[arg(long, default_value_t = 3)]
         ticks: u32,
+        /// SDR backend URI (`sim`, `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        #[arg(long)]
+        device: Option<String>,
         /// Optional JSONL event log output path.
         #[arg(long)]
         log: Option<String>,
@@ -261,21 +298,27 @@ fn main() -> ExitCode {
     match cli.command {
         Commands::Doctor { json, fix } => {
             let report = doctor::build_doctor_report(fix);
-            if json {
+            let write_status = if json {
                 match serde_json::to_string_pretty(&report) {
-                    Ok(out) => println!("{out}"),
+                    Ok(out) => stdout_writeln(&out),
                     Err(err) => {
                         eprintln!("failed to serialize doctor report: {err}");
                         return ExitCode::FAILURE;
                     }
                 }
             } else {
-                doctor::print_doctor_human(&report);
-            }
-            if report.healthy {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
+                doctor::print_doctor_human(&report)
+            };
+            match write_status {
+                StdoutStatus::BrokenPipe => ExitCode::SUCCESS,
+                StdoutStatus::Error => ExitCode::FAILURE,
+                StdoutStatus::Ok => {
+                    if report.healthy {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    }
+                }
             }
         }
         Commands::Spectrum {
@@ -377,6 +420,7 @@ fn main() -> ExitCode {
             duration,
             output,
             replay_secs,
+            device,
             sigmf,
             json,
         } => cli_ops::cmd_record(
@@ -385,6 +429,7 @@ fn main() -> ExitCode {
             duration,
             &output,
             replay_secs,
+            device.as_deref(),
             sigmf.as_deref(),
             json,
         ),
@@ -392,9 +437,17 @@ fn main() -> ExitCode {
             freq,
             sample_rate,
             ticks,
+            device,
             log,
             json,
-        } => cli_ops::cmd_watch(freq, sample_rate, ticks, log.as_deref(), json),
+        } => cli_ops::cmd_watch(
+            freq,
+            sample_rate,
+            ticks,
+            device.as_deref(),
+            log.as_deref(),
+            json,
+        ),
         Commands::Mcp {
             allow_loopback_tx,
             session,
