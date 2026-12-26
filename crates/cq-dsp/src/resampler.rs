@@ -5,14 +5,25 @@
 
 use num_complex::Complex32;
 
+use crate::clamp_f64_to_f32;
+
 /// Evaluate a 4-tap cubic Lagrange Farrow polynomial at fractional delay `mu` in `[0, 1)`.
 #[inline]
 pub fn farrow_cubic_f32(xm1: f32, x0: f32, x1: f32, x2: f32, mu: f32) -> f32 {
+    if !xm1.is_finite() || !x0.is_finite() || !x1.is_finite() || !x2.is_finite() || !mu.is_finite()
+    {
+        return 0.0;
+    }
+    let xm1 = f64::from(xm1);
+    let x0 = f64::from(x0);
+    let x1 = f64::from(x1);
+    let x2 = f64::from(x2);
+    let mu = f64::from(mu);
     let c0 = x0;
     let c1 = (-xm1 / 3.0) - 0.5 * x0 + x1 - (x2 / 6.0);
     let c2 = 0.5 * xm1 - x0 + 0.5 * x1;
     let c3 = (-xm1 / 6.0) + 0.5 * x0 - 0.5 * x1 + (x2 / 6.0);
-    ((c3 * mu + c2) * mu + c1) * mu + c0
+    clamp_f64_to_f32(((c3 * mu + c2) * mu + c1) * mu + c0)
 }
 
 /// Evaluate the cubic Lagrange Farrow polynomial on complex IQ samples.
@@ -44,6 +55,9 @@ pub struct ClockDriftLoop {
     current_correction: f64,
 }
 
+const MIN_RESAMP_RATIO: f64 = 1.0e-6;
+const MAX_RESAMP_RATIO: f64 = 1.0e6;
+
 fn safe_resamp_ratio(input_rate_hz: f64, output_rate_hz: f64) -> f64 {
     if !input_rate_hz.is_finite()
         || !output_rate_hz.is_finite()
@@ -53,7 +67,7 @@ fn safe_resamp_ratio(input_rate_hz: f64, output_rate_hz: f64) -> f64 {
         return 1.0;
     }
     let ratio = input_rate_hz / output_rate_hz;
-    if ratio.is_finite() && ratio > 0.0 {
+    if ratio.is_finite() && (MIN_RESAMP_RATIO..=MAX_RESAMP_RATIO).contains(&ratio) {
         ratio
     } else {
         1.0
@@ -125,7 +139,12 @@ impl ClockDriftLoop {
     }
 
     pub fn effective_ratio(&self) -> f64 {
-        self.nominal_ratio + self.current_correction
+        let r = self.nominal_ratio + self.current_correction;
+        if r.is_finite() && r >= 0.0 {
+            r
+        } else {
+            self.nominal_ratio
+        }
     }
 
     /// Current estimated clock offset in parts per million (ppm).
@@ -133,7 +152,12 @@ impl ClockDriftLoop {
         if self.nominal_ratio.abs() < 1.0e-12 {
             0.0
         } else {
-            (self.current_correction / self.nominal_ratio) * 1.0e6
+            let ppm = (self.current_correction / self.nominal_ratio) * 1.0e6;
+            if ppm.is_finite() {
+                ppm
+            } else {
+                0.0
+            }
         }
     }
 }
@@ -158,7 +182,7 @@ impl FarrowResamplerF32 {
     }
 
     pub fn set_ratio(&mut self, ratio: f64) {
-        if ratio.is_finite() && ratio > 0.0 {
+        if ratio.is_finite() && (MIN_RESAMP_RATIO..=MAX_RESAMP_RATIO).contains(&ratio) {
             self.ratio = ratio;
         }
     }
@@ -223,9 +247,7 @@ impl FarrowResamplerF32 {
         fill_error: f64,
     ) -> (usize, usize) {
         let r = loop_ctrl.update(fill_error);
-        if r.is_finite() && r > 0.0 {
-            self.ratio = r;
-        }
+        self.set_ratio(r);
         self.process(input, output)
     }
 }
@@ -250,7 +272,7 @@ impl FarrowResamplerC32 {
     }
 
     pub fn set_ratio(&mut self, ratio: f64) {
-        if ratio.is_finite() && ratio > 0.0 {
+        if ratio.is_finite() && (MIN_RESAMP_RATIO..=MAX_RESAMP_RATIO).contains(&ratio) {
             self.ratio = ratio;
         }
     }
@@ -514,5 +536,32 @@ mod tests {
         }
         assert_eq!(written, nb);
         assert_eq!(&step_out[..nb], &bulk_out[..nb]);
+    }
+
+    #[test]
+    fn farrow_handles_f32_max_subnormals_and_extreme_ratios() {
+        let y_max = farrow_cubic_f32(f32::MAX, f32::MAX, -f32::MAX, f32::MAX, 0.5);
+        assert!(y_max.is_finite());
+        assert_eq!(farrow_cubic_f32(f32::NAN, 1.0, 1.0, 1.0, 0.5), 0.0);
+        assert_eq!(farrow_cubic_f32(1.0, 1.0, 1.0, 1.0, f32::INFINITY), 0.0);
+
+        let mut rs = FarrowResamplerF32::new(50_000.0, 48_000.0);
+        let before = rs.ratio();
+        rs.set_ratio(f64::MAX);
+        rs.set_ratio(f64::MIN_POSITIVE);
+        assert_eq!(rs.ratio(), before);
+
+        let extreme = [
+            f32::MAX,
+            -f32::MAX,
+            f32::MAX,
+            -f32::MAX,
+            f32::from_bits(1),
+            0.5,
+        ];
+        let mut out = [0.0_f32; 8];
+        let (_, n) = rs.process(&extreme, &mut out);
+        assert!(n > 0);
+        assert!(out[..n].iter().all(|x| x.is_finite()));
     }
 }

@@ -149,10 +149,10 @@ fn hot_path_dsp_non_finite_and_single_sample_zero_alloc() {
     let bad_iq = [
         Complex32::new(f32::NAN, 0.0),
         Complex32::new(f32::INFINITY, f32::NEG_INFINITY),
-        Complex32::new(0.0, f32::NAN),
-        Complex32::new(0.5, -0.5),
+        Complex32::new(f32::MAX, -f32::MAX),
+        Complex32::new(f32::from_bits(1), -f32::MIN_POSITIVE),
     ];
-    let bad_audio = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.25];
+    let bad_audio = [f32::NAN, f32::INFINITY, f32::MAX, f32::from_bits(1)];
 
     let mut nco = Nco::new(f32::MAX, 48_000.0);
     let mut spectrum = SpectrumEngine::new(SpectrumConfig {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
-use crate::{power_to_dbfs, DBFS_FLOOR};
+use crate::{power_f64_to_dbfs, DBFS_FLOOR};
 
 /// Analysis window function applied prior to the forward FFT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,7 +30,7 @@ impl WindowType {
             return 1.0;
         }
         let denom = (n - 1) as f32;
-        let mut sum = 0.0_f32;
+        let mut sum = 0.0_f64;
         for (i, coeff) in out.iter_mut().enumerate() {
             let phase = TAU * (i as f32) / denom;
             let w = match self {
@@ -47,9 +47,9 @@ impl WindowType {
                 }
             };
             *coeff = w;
-            sum += w;
+            sum += f64::from(w);
         }
-        sum
+        sum as f32
     }
 }
 
@@ -84,11 +84,11 @@ pub struct SpectrumEngine {
     fft_size: usize,
     avg_alpha: f32,
     offset_db: f32,
-    norm_sq: f32,
+    norm_sq: f64,
     window: Vec<f32>,
     work: Vec<Complex32>,
     scratch: Vec<Complex32>,
-    avg_power: Vec<f32>,
+    avg_power: Vec<f64>,
     dbfs: Vec<f32>,
     median_scratch: Vec<f32>,
     initialized: bool,
@@ -103,8 +103,8 @@ impl SpectrumEngine {
         let scratch_len = fft.get_inplace_scratch_len();
 
         let mut window = vec![0.0_f32; config.fft_size];
-        let coherent_sum = config.window.build_into(&mut window);
-        let norm_sq = if coherent_sum > 0.0 {
+        let coherent_sum = f64::from(config.window.build_into(&mut window));
+        let norm_sq = if coherent_sum > 0.0 && coherent_sum.is_finite() {
             1.0 / (coherent_sum * coherent_sum)
         } else {
             1.0
@@ -127,7 +127,7 @@ impl SpectrumEngine {
             window,
             work: vec![Complex32::new(0.0, 0.0); config.fft_size],
             scratch: vec![Complex32::new(0.0, 0.0); scratch_len],
-            avg_power: vec![0.0_f32; config.fft_size],
+            avg_power: vec![0.0_f64; config.fft_size],
             dbfs: vec![DBFS_FLOOR; config.fft_size],
             median_scratch: vec![DBFS_FLOOR; config.fft_size],
             initialized: false,
@@ -160,16 +160,37 @@ impl SpectrumEngine {
     pub fn process_block(&mut self, samples: &[Complex32]) -> &[f32] {
         let n = self.fft_size;
         let copy_len = samples.len().min(n);
+        let mut max_abs = 0.0_f32;
         for i in 0..copy_len {
             let s = samples[i];
             if s.re.is_finite() && s.im.is_finite() {
                 let w = self.window[i];
-                self.work[i] = Complex32::new(s.re * w, s.im * w);
+                let wr = s.re * w;
+                let wi = s.im * w;
+                let a = wr.abs().max(wi.abs());
+                if a > max_abs {
+                    max_abs = a;
+                }
+                self.work[i] = Complex32::new(wr, wi);
             } else {
                 self.work[i] = Complex32::new(0.0, 0.0);
             }
         }
         self.work[copy_len..n].fill(Complex32::new(0.0, 0.0));
+
+        // Pre-scale extreme finite frames to prevent FFT butterfly overflow (inf - inf = NaN)
+        // and subnormal collapse, then restore the exact power scale in f64.
+        let power_scale = if max_abs > 1.0e15 || (max_abs > 0.0 && max_abs < 1.0e-18) {
+            let inv = 1.0 / f64::from(max_abs);
+            for c in &mut self.work[..copy_len] {
+                c.re = (f64::from(c.re) * inv) as f32;
+                c.im = (f64::from(c.im) * inv) as f32;
+            }
+            let s = f64::from(max_abs);
+            s * s
+        } else {
+            1.0
+        };
 
         self.fft
             .process_with_scratch(&mut self.work, &mut self.scratch);
@@ -177,23 +198,38 @@ impl SpectrumEngine {
         // FFT shift so DC sits at index `n / 2`.
         let half = n / 2;
         let alpha = if self.initialized {
-            self.avg_alpha
+            f64::from(self.avg_alpha)
         } else {
             0.0
         };
         let one_minus = 1.0 - alpha;
+        let eff_norm_sq = self.norm_sq * power_scale;
+        let offset_db = f64::from(self.offset_db);
 
         for out_bin in 0..n {
             let src_bin = (out_bin + half) % n;
-            let p = self.work[src_bin].norm_sqr() * self.norm_sq;
-            let avg = if p.is_finite() {
-                alpha * self.avg_power[out_bin] + one_minus * p
-            } else {
+            let c = self.work[src_bin];
+            let re = f64::from(c.re);
+            let im = f64::from(c.im);
+            let p = (re * re + im * im) * eff_norm_sq;
+            let prev = if self.avg_power[out_bin].is_finite() {
                 self.avg_power[out_bin]
+            } else {
+                0.0
             };
-            let avg = if avg.is_finite() { avg } else { 0.0 };
+            let avg = if p.is_finite() {
+                alpha * prev + one_minus * p
+            } else {
+                prev
+            };
+            let avg = if avg.is_finite() && avg >= 0.0 {
+                avg
+            } else {
+                0.0
+            };
             self.avg_power[out_bin] = avg;
-            self.dbfs[out_bin] = (power_to_dbfs(avg) + self.offset_db).max(DBFS_FLOOR);
+            let db = f64::from(power_f64_to_dbfs(avg)) + offset_db;
+            self.dbfs[out_bin] = db.clamp(f64::from(DBFS_FLOOR), f64::from(f32::MAX)) as f32;
         }
         self.initialized = true;
         &self.dbfs
@@ -250,7 +286,12 @@ pub fn bin_to_freq_hz(
     }
     let half = (fft_size / 2) as f64;
     let rel = (bin as f64) - half;
-    center_freq_hz + rel * (sample_rate_hz / (fft_size as f64))
+    let out = center_freq_hz + rel * (sample_rate_hz / (fft_size as f64));
+    if out.is_finite() {
+        out
+    } else {
+        center_freq_hz
+    }
 }
 
 #[cfg(test)]
@@ -397,5 +438,50 @@ mod tests {
         assert!(b0.abs() < 1.0e-4);
         assert_eq!(one_bin.noise_floor_dbfs(), b0);
         assert_eq!(bin_to_freq_hz(0, 64, 100.0, f64::NAN), 100.0);
+        assert_eq!(bin_to_freq_hz(63, 64, f64::MAX, f64::MAX), f64::MAX);
+    }
+
+    #[test]
+    fn spectrum_handles_f32_max_subnormals_odd_fft_and_extreme_offset() {
+        let mut engine = SpectrumEngine::new(SpectrumConfig {
+            fft_size: 63, // odd FFT size
+            window: WindowType::Hann,
+            avg_alpha: 0.6,
+            offset_db: f32::MAX,
+        });
+
+        let max_tone = complex_tone(63, 7.0, 63.0, f32::MAX * 0.5);
+        let bins = engine.process_block(&max_tone);
+        assert!(bins.iter().all(|b| b.is_finite()));
+        assert!(engine.noise_floor_dbfs().is_finite());
+
+        let mut engine_exact = SpectrumEngine::new(SpectrumConfig {
+            fft_size: 64,
+            window: WindowType::Hann,
+            avg_alpha: 0.5,
+            offset_db: 0.0,
+        });
+        let huge = complex_tone(64, 8.0, 64.0, f32::MAX * 0.5);
+        let _ = engine_exact.process_block(&huge);
+        let (peak_bin, peak_db) = engine_exact.peak_bin();
+        assert_eq!(peak_bin, 32 + 8);
+        assert!(peak_db.is_finite() && peak_db > 700.0, "peak_db={peak_db}");
+
+        // Recovery after NaN/Inf frame into normal signal stays finite.
+        let bad = [Complex32::new(f32::NAN, f32::INFINITY); 64];
+        assert!(engine_exact
+            .process_block(&bad)
+            .iter()
+            .all(|b| b.is_finite()));
+        let normal = complex_tone(64, 8.0, 64.0, 0.5);
+        assert!(engine_exact
+            .process_block(&normal)
+            .iter()
+            .all(|b| b.is_finite()));
+
+        // Subnormal tone does not NaN or poison averaging.
+        let sub = [Complex32::new(f32::MIN_POSITIVE, -f32::from_bits(1)); 64];
+        let sub_bins = engine_exact.process_block(&sub);
+        assert!(sub_bins.iter().all(|b| b.is_finite()));
     }
 }

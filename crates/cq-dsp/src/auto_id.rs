@@ -405,7 +405,7 @@ fn analyze_freq_deviation(iq: &[Complex32], active_thresh: f64, sample_rate_hz: 
     }
 
     // 2-FSK has kurtosis ≈ 1.0 (dwells at ±std), sine FM ≈ 1.5, voice/Gaussian FM ≈ 3.0.
-    let kurtosis = ((m4 / (pair_count as f64)) / (var * var)) as f32;
+    let kurtosis = sanitize_finite(((m4 / (pair_count as f64)) / (var * var)) as f32, 3.0);
     let kurt_score = (1.0 - (kurtosis - 1.05) / 0.40).clamp(0.0, 1.0);
 
     let center_band = 0.35 * rms_rad;
@@ -599,7 +599,10 @@ fn compute_obw_99(
     }
     let width_bins = (high_bin.saturating_sub(low_bin) + 1).min(n) as f32;
     let obw = (width_bins * bin_hz).min(sample_rate_hz);
-    let center = (0.5 * ((low_bin + high_bin) as f32) - (n / 2) as f32) * bin_hz;
+    let center = sanitize_finite(
+        (0.5 * ((low_bin + high_bin) as f32) - (n / 2) as f32) * bin_hz,
+        0.0,
+    );
     (obw, center)
 }
 
@@ -713,7 +716,7 @@ fn analyze_spectrum(spectrum_dbfs: &[f32], sample_rate_hz: f32) -> SpectrumStats
     } else {
         0.0
     };
-    let peak_offset_hz = ((peak_bin as f32) - (n / 2) as f32) * bin_hz;
+    let peak_offset_hz = sanitize_finite(((peak_bin as f32) - (n / 2) as f32) * bin_hz, 0.0);
     let noise_floor_dbfs = estimate_noise_floor(spectrum_dbfs, min_db, max_db, valid_bins);
     let snr_db = (max_db - noise_floor_dbfs).max(0.0);
     let floor_gate_db = noise_floor_dbfs + 3.0;
@@ -989,6 +992,48 @@ mod tests {
         assert!(huge_rep.features.freq_dev_rms_hz.is_finite());
         assert!(huge_rep.features.fsk_bimodality_score.is_finite());
         assert!(huge_rep.candidates.iter().all(|c| c.confidence.is_finite()));
+
+        // f32::MAX IQ, odd buffer length, subnormals, and extreme direct SignalFeatures.
+        let max_iq: Vec<Complex32> = (0..127)
+            .map(|i| {
+                let p = 0.2 * (i as f32);
+                Complex32::new(f32::MAX * 0.5 * p.cos(), f32::MAX * 0.5 * p.sin())
+            })
+            .collect();
+        let max_rep = run_id(&max_iq, f32::MAX, 127);
+        assert!(max_rep.features.mean_power_dbfs.is_finite());
+        assert!(max_rep.features.peak_offset_hz.is_finite());
+        assert!(max_rep.features.center_offset_hz.is_finite());
+        assert!(max_rep.candidates.iter().all(|c| c.confidence.is_finite()));
+
+        let sub_iq = [Complex32::new(f32::from_bits(1), -f32::MIN_POSITIVE); 63];
+        let sub_rep = run_id(&sub_iq, 48_000.0, 63);
+        assert_eq!(sub_rep.top_mode(), SignalMode::Noise);
+
+        let ext_feat = SignalFeatures {
+            sample_rate_hz: f32::MAX,
+            valid_iq_samples: 1024,
+            valid_spectrum_bins: 1024,
+            mean_power_dbfs: f32::MAX,
+            peak_power_dbfs: f32::MAX,
+            papr_db: f32::MAX,
+            obw_99_hz: f32::MAX,
+            center_offset_hz: f32::INFINITY,
+            peak_offset_hz: f32::NEG_INFINITY,
+            noise_floor_dbfs: f32::NAN,
+            snr_db: f32::MAX,
+            spectral_flatness: f32::NAN,
+            envelope_variation: f32::MAX,
+            constant_envelope_score: f32::NAN,
+            carrier_score: f32::INFINITY,
+            carrier_present: true,
+            spectral_symmetry: f32::NEG_INFINITY,
+            silence_fraction: f32::MAX,
+            freq_dev_rms_hz: f32::MAX,
+            fsk_bimodality_score: f32::MAX,
+        };
+        let ext_rep = classify_features(ext_feat);
+        assert!(ext_rep.candidates.iter().all(|c| c.confidence.is_finite()));
     }
 
     #[test]

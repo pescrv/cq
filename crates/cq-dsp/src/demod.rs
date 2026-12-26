@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use num_complex::Complex32;
 
-use crate::{mean_power_dbfs, SimpleSquelch};
+use crate::{clamp_f64_to_f32, mean_power_dbfs, SimpleSquelch};
 
 /// Standard 50-tone EIA/TIA CTCSS (PL) sub-audible tone frequencies in Hz.
 pub const CTCSS_TONES_HZ: [f32; 50] = [
@@ -67,10 +67,12 @@ impl DeEmphasisFilter {
         if self.alpha <= 0.0 {
             return x;
         }
-        let y = (1.0 - self.alpha) * x + self.alpha * self.state;
+        let alpha = f64::from(self.alpha);
+        let y = (1.0 - alpha) * f64::from(x) + alpha * f64::from(self.state);
         if y.is_finite() {
-            self.state = y;
-            y
+            let y_clamped = clamp_f64_to_f32(y);
+            self.state = y_clamped;
+            y_clamped
         } else {
             self.state = 0.0;
             0.0
@@ -109,11 +111,13 @@ impl DcBlocker {
         if !x.is_finite() {
             return 0.0;
         }
-        let y = x - self.prev_in + self.r * self.prev_out;
+        let y =
+            f64::from(x) - f64::from(self.prev_in) + f64::from(self.r) * f64::from(self.prev_out);
         if y.is_finite() {
+            let y_clamped = clamp_f64_to_f32(y);
             self.prev_in = x;
-            self.prev_out = y;
-            y
+            self.prev_out = y_clamped;
+            y_clamped
         } else {
             self.prev_in = 0.0;
             self.prev_out = 0.0;
@@ -137,31 +141,31 @@ pub struct BiquadLpf {
 impl BiquadLpf {
     pub fn new(cutoff_hz: f32, sample_rate_hz: f32, q: f32) -> Self {
         let sr = if sample_rate_hz.is_finite() {
-            sample_rate_hz.max(1.0)
+            f64::from(sample_rate_hz.max(1.0))
         } else {
             1.0
         };
-        let fc_max = (sr * 0.45).max(1.0);
+        let fc_max = sr * 0.45;
         let fc = if cutoff_hz.is_finite() {
-            cutoff_hz.clamp(1.0, fc_max)
+            f64::from(cutoff_hz).clamp(fc_max.min(1.0), fc_max)
         } else {
-            1.0
+            fc_max.min(1.0)
         };
         let q = if q.is_finite() {
-            q.max(0.1)
+            f64::from(q.max(0.1))
         } else {
-            FRAC_1_SQRT_2
+            f64::from(FRAC_1_SQRT_2)
         };
-        let omega = TAU * fc / sr;
+        let omega = std::f64::consts::TAU * fc / sr;
         let (sin_w, cos_w) = omega.sin_cos();
-        let alpha = sin_w / (2.0 * q);
+        let alpha = sin_w.max(0.0) / (2.0 * q);
         let a0 = 1.0 + alpha;
         Self {
-            b0: ((1.0 - cos_w) * 0.5) / a0,
-            b1: (1.0 - cos_w) / a0,
-            b2: ((1.0 - cos_w) * 0.5) / a0,
-            a1: (-2.0 * cos_w) / a0,
-            a2: (1.0 - alpha) / a0,
+            b0: (((1.0 - cos_w) * 0.5) / a0) as f32,
+            b1: ((1.0 - cos_w) / a0) as f32,
+            b2: (((1.0 - cos_w) * 0.5) / a0) as f32,
+            a1: ((-2.0 * cos_w) / a0) as f32,
+            a2: ((1.0 - alpha) / a0) as f32,
             z1: 0.0,
             z2: 0.0,
         }
@@ -181,13 +185,14 @@ impl BiquadLpf {
         if !x.is_finite() {
             return 0.0;
         }
-        let y = self.b0 * x + self.z1;
-        let z1 = self.b1 * x - self.a1 * y + self.z2;
-        let z2 = self.b2 * x - self.a2 * y;
+        let x64 = f64::from(x);
+        let y = f64::from(self.b0) * x64 + f64::from(self.z1);
+        let z1 = f64::from(self.b1) * x64 - f64::from(self.a1) * y + f64::from(self.z2);
+        let z2 = f64::from(self.b2) * x64 - f64::from(self.a2) * y;
         if y.is_finite() && z1.is_finite() && z2.is_finite() {
-            self.z1 = z1;
-            self.z2 = z2;
-            y
+            self.z1 = clamp_f64_to_f32(z1);
+            self.z2 = clamp_f64_to_f32(z2);
+            clamp_f64_to_f32(y)
         } else {
             self.z1 = 0.0;
             self.z2 = 0.0;
@@ -219,10 +224,13 @@ impl FmDiscriminator {
             self.prev = Complex32::new(1.0, 0.0);
             return 0.0;
         }
-        let prod = s * self.prev.conj();
+        let re =
+            f64::from(s.re) * f64::from(self.prev.re) + f64::from(s.im) * f64::from(self.prev.im);
+        let im =
+            f64::from(s.im) * f64::from(self.prev.re) - f64::from(s.re) * f64::from(self.prev.im);
         self.prev = s;
-        if prod.re.is_finite() && prod.im.is_finite() {
-            prod.im.atan2(prod.re)
+        if re.is_finite() && im.is_finite() {
+            im.atan2(re) as f32
         } else {
             0.0
         }
@@ -232,12 +240,12 @@ impl FmDiscriminator {
 /// Zero-allocation Goertzel bank detecting standard 50-tone CTCSS sub-audible tones.
 #[derive(Debug, Clone)]
 pub struct CtcssDetector {
-    coeffs: [f32; CTCSS_TONES_HZ.len()],
-    s1: [f32; CTCSS_TONES_HZ.len()],
-    s2: [f32; CTCSS_TONES_HZ.len()],
+    coeffs: [f64; CTCSS_TONES_HZ.len()],
+    s1: [f64; CTCSS_TONES_HZ.len()],
+    s2: [f64; CTCSS_TONES_HZ.len()],
     window_samples: usize,
     count: usize,
-    energy_sum: f32,
+    energy_sum: f64,
     min_snr_db: f32,
     min_amplitude: f32,
     last_tone_hz: Option<f32>,
@@ -255,9 +263,10 @@ impl CtcssDetector {
         } else {
             1.0
         };
-        let mut coeffs = [0.0_f32; CTCSS_TONES_HZ.len()];
+        let sr64 = f64::from(sr);
+        let mut coeffs = [0.0_f64; CTCSS_TONES_HZ.len()];
         for (i, &tone) in CTCSS_TONES_HZ.iter().enumerate() {
-            coeffs[i] = 2.0 * (TAU * tone / sr).cos();
+            coeffs[i] = 2.0 * (std::f64::consts::TAU * f64::from(tone) / sr64).cos();
         }
         let window_samples = ((sr * 0.40) as usize).max(64);
         Self {
@@ -306,11 +315,20 @@ impl CtcssDetector {
         if !x.is_finite() {
             return;
         }
-        self.energy_sum += x * x;
+        let x64 = f64::from(x);
+        let e = self.energy_sum + x64 * x64;
+        if e.is_finite() {
+            self.energy_sum = e;
+        }
         for i in 0..CTCSS_TONES_HZ.len() {
-            let s0 = x + self.coeffs[i] * self.s1[i] - self.s2[i];
-            self.s2[i] = self.s1[i];
-            self.s1[i] = s0;
+            let s0 = x64 + self.coeffs[i] * self.s1[i] - self.s2[i];
+            if s0.is_finite() {
+                self.s2[i] = self.s1[i];
+                self.s1[i] = s0;
+            } else {
+                self.s2[i] = 0.0;
+                self.s1[i] = 0.0;
+            }
         }
         self.count += 1;
         if self.count >= self.window_samples {
@@ -319,31 +337,37 @@ impl CtcssDetector {
     }
 
     fn finalize_window(&mut self) {
-        let n = self.count as f32;
+        let n = self.count as f64;
         let inv_n2 = 1.0 / (n * n).max(1.0);
         let mut best_idx = 0_usize;
-        let mut best_pow = 0.0_f32;
-        let mut sum_pow = 0.0_f32;
+        let mut best_pow = 0.0_f64;
+        let mut sum_pow = 0.0_f64;
 
         for i in 0..CTCSS_TONES_HZ.len() {
             let s1 = self.s1[i];
             let s2 = self.s2[i];
             let p = (s1 * s1 + s2 * s2 - self.coeffs[i] * s1 * s2).max(0.0) * 4.0 * inv_n2;
-            sum_pow += p;
-            if p > best_pow {
-                best_pow = p;
-                best_idx = i;
+            if p.is_finite() {
+                sum_pow += p;
+                if p > best_pow {
+                    best_pow = p;
+                    best_idx = i;
+                }
             }
         }
 
         if best_pow.is_finite() && sum_pow.is_finite() {
             let avg_other =
-                ((sum_pow - best_pow) / ((CTCSS_TONES_HZ.len() - 1) as f32)).max(1.0e-12);
-            let snr_db = 10.0 * (best_pow.max(1.0e-12) / avg_other).log10();
-            let est_amp = best_pow.sqrt();
+                ((sum_pow - best_pow) / ((CTCSS_TONES_HZ.len() - 1) as f64)).max(1.0e-12);
+            let snr_db = (10.0 * (best_pow.max(1.0e-12) / avg_other).log10()) as f32;
+            let est_amp = best_pow.sqrt() as f32;
 
             self.last_snr_db = if snr_db.is_finite() { snr_db } else { 0.0 };
-            if snr_db >= self.min_snr_db && est_amp >= self.min_amplitude {
+            if snr_db.is_finite()
+                && est_amp.is_finite()
+                && snr_db >= self.min_snr_db
+                && est_amp >= self.min_amplitude
+            {
                 self.last_tone_hz = Some(CTCSS_TONES_HZ[best_idx]);
             } else {
                 self.last_tone_hz = None;
@@ -517,7 +541,7 @@ impl NfmDemod {
             if self.burst_hold_remaining > 0 {
                 self.burst_hold_remaining -= 1;
                 burst_rejected += 1;
-                self.burst_rejected_total += 1;
+                self.burst_rejected_total = self.burst_rejected_total.saturating_add(1);
                 output[i] = 0.0;
                 continue;
             }
@@ -690,39 +714,62 @@ impl AmDemod {
     }
 
     pub fn process(&mut self, input: &[Complex32], output: &mut [f32]) -> usize {
+        const MAX_F64: f64 = f32::MAX as f64;
         let n = input.len().min(output.len());
         for i in 0..n {
             let s = input[i];
-            let det = match self.mode {
-                AmMode::Envelope => s.norm(),
-                AmMode::Synchronous => {
-                    let (sin_p, cos_p) = self.pll_phase.sin_cos();
-                    let mixed = s * Complex32::new(cos_p, -sin_p);
-                    let mag = mixed.norm();
-                    let valid_mag = mag > 1.0e-6 && mag.is_finite();
-                    let err = if valid_mag {
-                        mixed.im.atan2(mixed.re)
-                    } else {
-                        0.0
-                    };
-                    self.pll_freq = (self.pll_freq + self.pll_ki * err)
-                        .clamp(-self.max_pll_freq, self.max_pll_freq);
-                    self.pll_phase += self.pll_freq + self.pll_kp * err;
-                    if self.pll_phase >= TAU {
-                        self.pll_phase -= TAU;
-                    } else if self.pll_phase <= -TAU {
-                        self.pll_phase += TAU;
+            let det = if !s.re.is_finite() || !s.im.is_finite() {
+                0.0
+            } else {
+                match self.mode {
+                    AmMode::Envelope => {
+                        let mag = f64::from(s.re).hypot(f64::from(s.im));
+                        if mag.is_finite() {
+                            mag.min(MAX_F64) as f32
+                        } else {
+                            0.0
+                        }
                     }
-                    let coh = if valid_mag {
-                        (mixed.re / mag).abs()
-                    } else {
-                        0.0
-                    };
-                    self.lock_metric = 0.99 * self.lock_metric + 0.01 * coh;
-                    mixed.re
+                    AmMode::Synchronous => {
+                        let (sin_p, cos_p) = self.pll_phase.sin_cos();
+                        let s_re = f64::from(s.re);
+                        let s_im = f64::from(s.im);
+                        let c = f64::from(cos_p);
+                        let sn = f64::from(sin_p);
+                        let mixed_re = s_re * c + s_im * sn;
+                        let mixed_im = s_im * c - s_re * sn;
+                        let mag = mixed_re.hypot(mixed_im);
+                        let valid_mag = mag > 1.0e-6 && mag.is_finite();
+                        let err = if valid_mag {
+                            mixed_im.atan2(mixed_re) as f32
+                        } else {
+                            0.0
+                        };
+                        self.pll_freq = (self.pll_freq + self.pll_ki * err)
+                            .clamp(-self.max_pll_freq, self.max_pll_freq);
+                        self.pll_phase += self.pll_freq + self.pll_kp * err;
+                        if self.pll_phase >= TAU {
+                            self.pll_phase -= TAU;
+                        } else if self.pll_phase <= -TAU {
+                            self.pll_phase += TAU;
+                        }
+                        let coh = if valid_mag {
+                            (mixed_re / mag).abs() as f32
+                        } else {
+                            0.0
+                        };
+                        let next_lock = 0.99 * self.lock_metric + 0.01 * coh;
+                        if next_lock.is_finite() {
+                            self.lock_metric = next_lock;
+                        }
+                        if mixed_re.is_finite() {
+                            mixed_re.clamp(-MAX_F64, MAX_F64) as f32
+                        } else {
+                            0.0
+                        }
+                    }
                 }
             };
-            let det = if det.is_finite() { det } else { 0.0 };
             let y = self.dc_block.process_sample(det);
             output[i] = self.lpf.process_sample(y);
         }
@@ -795,10 +842,11 @@ impl SsbDemod {
     }
 
     pub fn process(&mut self, input: &[Complex32], output: &mut [f32]) -> usize {
+        const MAX_F64: f64 = f32::MAX as f64;
         let n = input.len().min(output.len());
         let sign = match self.sideband {
-            Sideband::Usb => -1.0_f32,
-            Sideband::Lsb => 1.0_f32,
+            Sideband::Usb => -1.0_f64,
+            Sideband::Lsb => 1.0_f64,
         };
         for i in 0..n {
             let re = if input[i].re.is_finite() {
@@ -815,17 +863,22 @@ impl SsbDemod {
             self.q_hist[self.idx] = im;
 
             let center = (self.idx + HILBERT_LEN - HILBERT_CENTER) % HILBERT_LEN;
-            let i_del = self.i_hist[center];
+            let i_del = f64::from(self.i_hist[center]);
 
-            let mut q_hilb = 0.0_f32;
+            let mut q_hilb = 0.0_f64;
             for k in 0..HILBERT_PAIRS {
                 let d = 2 * k + 1;
-                let past = self.q_hist[(center + HILBERT_LEN - d) % HILBERT_LEN];
-                let future = self.q_hist[(center + d) % HILBERT_LEN];
-                q_hilb += self.taps[k] * (past - future);
+                let past = f64::from(self.q_hist[(center + HILBERT_LEN - d) % HILBERT_LEN]);
+                let future = f64::from(self.q_hist[(center + d) % HILBERT_LEN]);
+                q_hilb += f64::from(self.taps[k]) * (past - future);
             }
 
-            let raw = 0.5 * (i_del + sign * q_hilb);
+            let raw64 = 0.5 * (i_del + sign * q_hilb);
+            let raw = if raw64.is_finite() {
+                raw64.clamp(-MAX_F64, MAX_F64) as f32
+            } else {
+                0.0
+            };
             let y = self.lpf.process_sample(raw);
             output[i] = self.dc_block.process_sample(y);
 
@@ -887,6 +940,7 @@ impl CwDemod {
     }
 
     pub fn process(&mut self, input: &[Complex32], output: &mut [f32]) -> usize {
+        const MAX_F64: f64 = f32::MAX as f64;
         let n = input.len().min(output.len());
         for i in 0..n {
             let fi = self
@@ -896,7 +950,12 @@ impl CwDemod {
                 .q_lpf_2
                 .process_sample(self.q_lpf_1.process_sample(input[i].im));
             let (sin_p, cos_p) = self.bfo_phase.sin_cos();
-            output[i] = fi * cos_p - fq * sin_p;
+            let y = f64::from(fi) * f64::from(cos_p) - f64::from(fq) * f64::from(sin_p);
+            output[i] = if y.is_finite() {
+                y.clamp(-MAX_F64, MAX_F64) as f32
+            } else {
+                0.0
+            };
             self.bfo_phase += self.bfo_inc;
             if self.bfo_phase >= TAU {
                 self.bfo_phase -= TAU;
@@ -1181,7 +1240,7 @@ mod tests {
         assert_eq!(dc.process_sample(f32::INFINITY), 0.0);
         let mut bq = BiquadLpf::new(f32::NAN, f32::NAN, f32::NAN);
         assert_eq!(bq.process_sample(f32::NAN), 0.0);
-        assert_eq!(bq.process_sample(1.0), 0.0);
+        assert!(bq.process_sample(1.0).is_finite());
 
         for chunk in [&bad_iq[..], &good_iq[..]] {
             let mut o = vec![0.0_f32; chunk.len()];
@@ -1217,5 +1276,61 @@ mod tests {
             let _ = cw_ext.process(std::slice::from_ref(&sample), &mut s);
             assert!(s[0].is_finite());
         }
+    }
+
+    #[test]
+    fn demods_and_filters_stay_stable_at_f32_max_subnormal_and_low_sr() {
+        // BiquadLpf must remain strictly stable even at sr <= 2.22 Hz (no alpha < 0 pole outside unit circle).
+        let mut bq_low = BiquadLpf::new(10.0, 1.0, 0.1);
+        assert!(bq_low.a2 < 1.0, "unstable pole: a2={}", bq_low.a2);
+        for _ in 0..200 {
+            let y = bq_low.process_sample(1.0);
+            assert!(y.is_finite() && y.abs() < 1.0e3, "y={y}");
+        }
+
+        // FmDiscriminator handles f32::MAX complex rotation accurately without overflow.
+        let mut disc = FmDiscriminator::new();
+        let s0 = Complex32::new(f32::MAX * 0.5, 0.0);
+        let s1 = Complex32::new(0.0, f32::MAX * 0.5);
+        let _ = disc.process_sample(s0);
+        let dphi = disc.process_sample(s1);
+        assert!((dphi - PI * 0.5).abs() < 1.0e-5, "dphi={dphi}");
+
+        // CtcssDetector handles f32::MAX bursts across a full window without NaN/Inf.
+        let mut ctcss = CtcssDetector::new(1_000.0);
+        for i in 0..500 {
+            let x = if i % 2 == 0 { f32::MAX } else { -f32::MAX };
+            ctcss.process_sample(x);
+        }
+        assert!(ctcss.last_snr_db().is_finite());
+
+        // DeEmphasisFilter & DcBlocker handle f32::MAX transitions without NaN.
+        let mut de = DeEmphasisFilter::new(DeEmphasis::Eu50us, 48_000.0);
+        let mut dc = DcBlocker::new(0.995);
+        assert!(de.process_sample(f32::MAX).is_finite());
+        assert!(de.process_sample(-f32::MAX).is_finite());
+        assert!(dc.process_sample(f32::MAX).is_finite());
+        assert!(dc.process_sample(-f32::MAX).is_finite());
+
+        // AmDemod Envelope & SAM, SsbDemod, CwDemod stay finite on f32::MAX and subnormals.
+        let sr = 48_000.0_f32;
+        let max_iq = [
+            Complex32::new(f32::MAX, -f32::MAX),
+            Complex32::new(-f32::MAX, f32::MAX),
+            Complex32::new(f32::from_bits(1), -f32::MIN_POSITIVE),
+        ];
+        let mut out = [0.0_f32; 3];
+        let mut am_env = AmDemod::new(sr, 4_000.0, AmMode::Envelope);
+        let mut am_sam = AmDemod::new(sr, 4_000.0, AmMode::Synchronous);
+        let mut ssb = SsbDemod::new(12_000.0, Sideband::Usb, 3_000.0);
+        let mut cw = CwDemod::new(12_000.0, 700.0, 400.0);
+        am_env.process(&max_iq, &mut out);
+        assert!(out.iter().all(|x| x.is_finite()));
+        am_sam.process(&max_iq, &mut out);
+        assert!(out.iter().all(|x| x.is_finite()));
+        ssb.process(&max_iq, &mut out);
+        assert!(out.iter().all(|x| x.is_finite()));
+        cw.process(&max_iq, &mut out);
+        assert!(out.iter().all(|x| x.is_finite()));
     }
 }
