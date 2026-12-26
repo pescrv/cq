@@ -53,3 +53,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Tests stream live IQ in real time; unoptimized sample loops cannot keep up.
+[profile.dev.package.cq-dsp]
+opt-level = 3
+
+[profile.dev.package.cq-hw]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
