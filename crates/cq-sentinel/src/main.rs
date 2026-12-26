@@ -198,13 +198,13 @@ enum Commands {
         #[arg(long)]
         start: Option<String>,
         /// Observer latitude in degrees.
-        #[arg(long, default_value_t = 40.4168)]
+        #[arg(long, default_value_t = 40.4168, allow_negative_numbers = true)]
         lat: f64,
         /// Observer longitude in degrees.
-        #[arg(long, default_value_t = -3.7038)]
+        #[arg(long, default_value_t = -3.7038, allow_negative_numbers = true)]
         lon: f64,
         /// Observer altitude in meters.
-        #[arg(long, default_value_t = 667.0)]
+        #[arg(long, default_value_t = 667.0, allow_negative_numbers = true)]
         alt: f64,
         /// Prediction window in hours.
         #[arg(long, default_value_t = 24.0)]
