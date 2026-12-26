@@ -110,7 +110,18 @@ impl InstantReplayBuffer {
         let bytes_per_sample = config.datatype.bytes_per_sample();
         let capacity_samples_u64 =
             u64::from(config.duration_secs).saturating_mul(u64::from(config.sample_rate_hz));
-        let required_bytes = (capacity_samples_u64 as usize).saturating_mul(bytes_per_sample);
+        let Ok(capacity_samples) = usize::try_from(capacity_samples_u64) else {
+            return Err(ReplayError::MemoryCapExceeded {
+                required_bytes: usize::MAX,
+                max_bytes: config.max_bytes,
+            });
+        };
+        let Some(required_bytes) = capacity_samples.checked_mul(bytes_per_sample) else {
+            return Err(ReplayError::MemoryCapExceeded {
+                required_bytes: usize::MAX,
+                max_bytes: config.max_bytes,
+            });
+        };
 
         if required_bytes > config.max_bytes {
             return Err(ReplayError::MemoryCapExceeded {
@@ -122,7 +133,7 @@ impl InstantReplayBuffer {
         let last_center_freq_hz = config.center_freq_hz;
         Ok(Self {
             config,
-            capacity_samples: capacity_samples_u64 as usize,
+            capacity_samples,
             bytes_per_sample,
             ring: vec![0u8; required_bytes],
             write_pos: 0,
@@ -206,13 +217,13 @@ impl InstantReplayBuffer {
         }
 
         let requested = if seconds.is_finite() && seconds > 0.0 {
-            (seconds * f64::from(self.config.sample_rate_hz)).round() as usize
+            ((seconds * f64::from(self.config.sample_rate_hz)).round() as usize).max(1)
         } else {
             self.filled_samples
         };
         let count = requested.min(self.filled_samples);
         let cap = self.capacity_samples;
-        let start = (self.write_pos + cap - count) % cap;
+        let start = (self.write_pos + (cap - count)) % cap;
 
         let pair = SigMfPathPair::resolve(&path);
         let mut sink = SigMfSink::create(
@@ -379,5 +390,34 @@ mod tests {
 
         let _ = fs::remove_file(&summary.meta_path);
         let _ = fs::remove_file(&summary.data_path);
+    }
+
+    #[test]
+    fn guards_non_finite_dump_seconds_tiny_seconds_and_extreme_rate() {
+        let huge = InstantReplayConfig::new(60, u32::MAX, 145_775_000, SigMfDataType::Cf32Le);
+        // 60 * u32::MAX * 8 bytes is ~2 TiB, far above default cap; verify checked cap path.
+        assert!(matches!(
+            InstantReplayBuffer::new(huge),
+            Err(ReplayError::MemoryCapExceeded { .. })
+        ));
+
+        let cfg = InstantReplayConfig::new(15, 100, 145_775_000, SigMfDataType::Cf32Le);
+        let mut buf = InstantReplayBuffer::new(cfg).expect("buf");
+        buf.push_samples(&[Complex32::new(0.25, -0.5); 20]);
+
+        let stem =
+            std::env::temp_dir().join(format!("cq-engine-replay-edge-{}", std::process::id()));
+        for sec in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 0.0] {
+            let summary = buf.dump_last(&stem, sec, None).expect("fallback dump");
+            assert_eq!(summary.samples_written, 20);
+            let _ = fs::remove_file(&summary.meta_path);
+            let _ = fs::remove_file(&summary.data_path);
+        }
+
+        // Tiny positive finite seconds rounds up to at least 1 sample.
+        let tiny = buf.dump_last(&stem, 1.0e-9, None).expect("tiny dump");
+        assert_eq!(tiny.samples_written, 1);
+        let _ = fs::remove_file(&tiny.meta_path);
+        let _ = fs::remove_file(&tiny.data_path);
     }
 }

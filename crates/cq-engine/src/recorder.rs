@@ -62,6 +62,15 @@ impl WavWriter {
                 "WavWriter only supports WavPcm16 and WavF32".to_string(),
             ));
         }
+        let bytes_per_sample = match format {
+            AudioFormat::WavPcm16 => 2_u32,
+            AudioFormat::WavF32 => 4_u32,
+            AudioFormat::OggOpus => unreachable!(),
+        };
+        let block_align = u32::from(channels) * bytes_per_sample;
+        if sample_rate_hz.checked_mul(block_align).is_none() {
+            return Err(RecorderError::InvalidSampleRate(sample_rate_hz));
+        }
 
         let file = File::create(path)?;
         let mut writer = BufWriter::new(file);
@@ -102,7 +111,11 @@ impl WavWriter {
         match self.format {
             AudioFormat::WavPcm16 => {
                 for &s in samples {
-                    let clamped = s.clamp(-1.0, 1.0);
+                    let clamped = if s.is_finite() {
+                        s.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
                     let pcm = (clamped * 32_767.0).round() as i16;
                     writer.write_all(&pcm.to_le_bytes())?;
                     self.data_bytes_written = self.data_bytes_written.saturating_add(2);
@@ -110,7 +123,12 @@ impl WavWriter {
             }
             AudioFormat::WavF32 => {
                 for &s in samples {
-                    writer.write_all(&s.clamp(-1.0, 1.0).to_le_bytes())?;
+                    let clamped = if s.is_finite() {
+                        s.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    writer.write_all(&clamped.to_le_bytes())?;
                     self.data_bytes_written = self.data_bytes_written.saturating_add(4);
                 }
             }
@@ -169,7 +187,7 @@ fn write_wav_header<W: Write>(
         }
     };
     let block_align = channels * (bits_per_sample / 8);
-    let byte_rate = sample_rate_hz * u32::from(block_align);
+    let byte_rate = sample_rate_hz.saturating_mul(u32::from(block_align));
     let riff_size = 36_u32.saturating_add(data_bytes);
 
     w.write_all(b"RIFF")?;
@@ -332,5 +350,39 @@ mod tests {
             rec.finalize(),
             Err(RecorderError::CodecUnavailable(_))
         ));
+    }
+
+    #[test]
+    fn wav_rejects_byte_rate_overflow_and_sanitizes_non_finite_samples() {
+        let overflow_path = std::env::temp_dir().join(format!(
+            "cq-engine-wav-overflow-test-{}.wav",
+            std::process::id()
+        ));
+        assert!(matches!(
+            WavWriter::create(&overflow_path, u32::MAX, 2, AudioFormat::WavF32),
+            Err(RecorderError::InvalidSampleRate(u32::MAX))
+        ));
+        assert!(!overflow_path.exists());
+
+        let path =
+            std::env::temp_dir().join(format!("cq-engine-wav-nan-test-{}.wav", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let mut rec =
+            AudioRecorder::create_wav(&path, 48_000, 1, AudioFormat::WavF32).expect("create");
+        rec.write_samples(&[]).expect("empty write");
+        rec.write_samples(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5])
+            .expect("write non-finite");
+        assert_eq!(rec.finalize().expect("finalize"), 4);
+
+        let bytes = fs::read(&path).expect("read");
+        for i in 0..3 {
+            let off = 44 + i * 4;
+            let val =
+                f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+            assert_eq!(val, 0.0);
+        }
+        let last = f32::from_le_bytes([bytes[56], bytes[57], bytes[58], bytes[59]]);
+        assert_eq!(last, 0.5);
+        let _ = fs::remove_file(&path);
     }
 }

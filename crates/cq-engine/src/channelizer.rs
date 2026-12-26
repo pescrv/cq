@@ -27,6 +27,8 @@ pub enum ChannelizerError {
     },
     #[error("channel slice {0} not found")]
     UnknownSlice(u64),
+    #[error("duplicate channel slice {0}")]
+    DuplicateSlice(u64),
 }
 
 /// Supported per-VFO demodulation modes.
@@ -283,7 +285,7 @@ impl VfoChannelState {
             }
         }
 
-        self.blocks_processed += 1;
+        self.blocks_processed = self.blocks_processed.saturating_add(1);
 
         VfoOutput {
             slice_id: self.config.slice.slice_id,
@@ -380,8 +382,16 @@ impl MultiVfoChannelizer {
             .map(|c| c.blocks_processed)
     }
 
-    /// Attach a [`VfoChannelConfig`], verifying the zero-retune `±0.42 * Fs` constraint.
+    /// Attach a [`VfoChannelConfig`], verifying the zero-retune `±0.42 * Fs` constraint
+    /// and rejecting duplicate `slice_id` values.
     pub fn add_channel(&mut self, config: VfoChannelConfig) -> Result<(), ChannelizerError> {
+        if self
+            .channels
+            .iter()
+            .any(|c| c.config.slice.slice_id == config.slice.slice_id)
+        {
+            return Err(ChannelizerError::DuplicateSlice(config.slice.slice_id));
+        }
         if !within_usable_passband(
             self.center_freq_hz,
             self.sample_rate_hz,
@@ -417,6 +427,36 @@ impl MultiVfoChannelizer {
         demod: VfoDemodKind,
         target_rate_hz: u32,
     ) -> Result<VfoSlice, ChannelizerError> {
+        let lease = arbiter
+            .active_lease(device_id)
+            .ok_or_else(|| ArbiterError::NoActiveLease(device_id.to_string()))?;
+        if !within_usable_passband(
+            lease.center_freq_hz,
+            lease.sample_rate_hz,
+            freq_hz,
+            bandwidth_hz,
+        ) {
+            return Err(ArbiterError::OutsideUsablePassband {
+                freq_hz,
+                bandwidth_hz,
+                center_freq_hz: lease.center_freq_hz,
+                sample_rate_hz: lease.sample_rate_hz,
+            }
+            .into());
+        }
+        if !within_usable_passband(
+            self.center_freq_hz,
+            self.sample_rate_hz,
+            freq_hz,
+            bandwidth_hz,
+        ) {
+            return Err(ChannelizerError::OutsideUsablePassband {
+                freq_hz,
+                bandwidth_hz,
+                center_freq_hz: self.center_freq_hz,
+                sample_rate_hz: self.sample_rate_hz,
+            });
+        }
         let slice = arbiter.attach_vfo_slice(device_id, owner, freq_hz, bandwidth_hz)?;
         let config = VfoChannelConfig {
             slice: slice.clone(),
@@ -590,5 +630,116 @@ mod tests {
         assert_eq!(evicted.len(), 1);
         assert_eq!(evicted[0].slice_id, 1);
         assert_eq!(chan.channel_count(), 0);
+    }
+
+    #[test]
+    fn rejects_duplicate_slice_id_and_avoids_dangling_arbiter_slice() {
+        let center = 145_700_000;
+        let sr = 2_000_000;
+        let mut chan = MultiVfoChannelizer::new(center, sr, 512).expect("chan");
+
+        let cfg = VfoChannelConfig::nfm(VfoSlice {
+            slice_id: 7,
+            device_id: "rtlsdr:0".to_string(),
+            owner: "a".to_string(),
+            freq_hz: 145_775_000,
+            bandwidth_hz: 12_500,
+        });
+        assert!(chan.add_channel(cfg.clone()).is_ok());
+        assert_eq!(
+            chan.add_channel(cfg),
+            Err(ChannelizerError::DuplicateSlice(7))
+        );
+        assert_eq!(chan.channel_count(), 1);
+
+        // Arbiter has a wider passband than the channelizer; attach_via_arbiter must fail
+        // before creating a dangling slice in the arbiter.
+        let mut arb = DeviceArbiter::new();
+        arb.register_device(test_device());
+        arb.acquire_lease(
+            "rtlsdr:0",
+            "watch",
+            LeasePriority::IdleScan,
+            center,
+            2_400_000,
+        )
+        .expect("lease");
+        // 145_700_000 + 900_000 is within ±0.42*2.4M (±1.008M) but outside ±0.42*2.0M (±840k).
+        assert!(matches!(
+            chan.attach_via_arbiter(
+                &mut arb,
+                "rtlsdr:0",
+                "mismatch",
+                center + 900_000,
+                12_500,
+                VfoDemodKind::RawIq,
+                64_000,
+            ),
+            Err(ChannelizerError::OutsideUsablePassband { .. })
+        ));
+        assert_eq!(arb.slices("rtlsdr:0"), []);
+    }
+
+    #[test]
+    fn handles_empty_and_non_finite_blocks_across_all_demods() {
+        let center = 145_700_000;
+        let sr = 256_000;
+        let mut chan = MultiVfoChannelizer::new(center, sr, 512).expect("chan");
+
+        let demods = [
+            VfoDemodKind::RawIq,
+            VfoDemodKind::Nfm,
+            VfoDemodKind::WfmEu,
+            VfoDemodKind::WfmUs,
+            VfoDemodKind::Am,
+            VfoDemodKind::Sam,
+            VfoDemodKind::Usb,
+            VfoDemodKind::Lsb,
+            VfoDemodKind::Cw,
+        ];
+        for (i, &demod) in demods.iter().enumerate() {
+            chan.add_channel(VfoChannelConfig {
+                slice: VfoSlice {
+                    slice_id: (i + 1) as u64,
+                    device_id: "rtlsdr:0".to_string(),
+                    owner: format!("ch-{i}"),
+                    freq_hz: center,
+                    bandwidth_hz: 12_500,
+                },
+                demod,
+                squelch_threshold_dbfs: Some(f32::NAN),
+                squelch_hysteresis_db: f32::INFINITY,
+                target_rate_hz: 48_000,
+            })
+            .expect("add demod channel");
+        }
+
+        // Empty block produces finite power floor and no panic.
+        let empty = IqBlock::new(Vec::new(), center, sr, 0, 0, false);
+        let out_empty = chan.process_block(&empty);
+        assert_eq!(out_empty.len(), demods.len());
+        assert!(out_empty.iter().all(|o| o.power_dbfs.is_finite()));
+
+        // Non-finite samples must not panic or open fail-closed squelch.
+        let bad = IqBlock::new(
+            vec![
+                Complex32::new(f32::NAN, f32::INFINITY),
+                Complex32::new(f32::NEG_INFINITY, f32::NAN),
+            ],
+            center,
+            sr,
+            0,
+            1,
+            true,
+        );
+        let out_bad = chan.process_block(&bad);
+        assert_eq!(out_bad.len(), demods.len());
+        assert!(out_bad.iter().all(|o| o.power_dbfs.is_finite()));
+        assert!(out_bad.iter().all(|o| !o.squelch_open));
+
+        // blocks_processed saturates at u64::MAX.
+        chan.channels[0].blocks_processed = u64::MAX;
+        let _ = chan.process_block(&empty);
+        assert_eq!(chan.blocks_processed(1), Some(u64::MAX));
     }
 }
