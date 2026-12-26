@@ -30,10 +30,107 @@ const WAV_EXT_IEEE_FLOAT_GUID: [u8; 16] = [
     0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
 ];
 
+/// Settings of a native `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` receiver.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RtlSdrSpec {
+    pub index: u32,
+    /// Manual tuner gain in tenths of a dB; `None` is automatic gain.
+    pub gain_tenth_db: Option<i32>,
+    /// Crystal frequency correction.
+    pub ppm: i32,
+    /// `None` leaves the bias tee as it is.
+    pub bias_tee: Option<bool>,
+}
+
+impl RtlSdrSpec {
+    fn parse(rest: &str) -> Result<Self, String> {
+        let (index, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let mut spec = Self::default();
+        if !index.is_empty() {
+            spec.index = index
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| index.parse().ok())
+                .flatten()
+                .ok_or_else(|| {
+                    format!("invalid rtlsdr:// device index '{index}' (expected rtlsdr://0, rtlsdr://1, ...)")
+                })?;
+        }
+        let mut seen = Vec::new();
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if seen.contains(&key) {
+                return Err(format!("duplicate rtlsdr:// option '{key}'"));
+            }
+            seen.push(key);
+            let bad = |expected: &str| {
+                format!("invalid rtlsdr:// option {key}='{value}' (expected {expected})")
+            };
+            match key {
+                "gain" if value == "auto" => spec.gain_tenth_db = None,
+                "gain" => {
+                    let db: f64 = value
+                        .parse()
+                        .ok()
+                        .filter(|db| (-100.0..=100.0).contains(db))
+                        .ok_or_else(|| bad("auto or dB in -100..=100"))?;
+                    spec.gain_tenth_db = Some((db * 10.0).round() as i32);
+                }
+                "ppm" => {
+                    spec.ppm = value
+                        .parse()
+                        .ok()
+                        .filter(|ppm| (-1000..=1000).contains(ppm))
+                        .ok_or_else(|| bad("an integer in -1000..=1000"))?;
+                }
+                "bias_tee" => {
+                    spec.bias_tee = Some(match value {
+                        "1" | "true" | "on" => true,
+                        "0" | "false" | "off" => false,
+                        _ => return Err(bad("on or off")),
+                    });
+                }
+                _ => {
+                    return Err(format!(
+                        "unknown rtlsdr:// option '{key}' (supported: gain, ppm, bias_tee)"
+                    ))
+                }
+            }
+        }
+        Ok(spec)
+    }
+
+    pub fn gain_db(&self) -> Option<f32> {
+        self.gain_tenth_db.map(|g| g as f32 / 10.0)
+    }
+}
+
+impl fmt::Display for RtlSdrSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "rtlsdr://{}", self.index)?;
+        let mut options = Vec::new();
+        if let Some(gain) = self.gain_db() {
+            options.push(format!("gain={gain}"));
+        }
+        if self.ppm != 0 {
+            options.push(format!("ppm={}", self.ppm));
+        }
+        if let Some(on) = self.bias_tee {
+            options.push(format!("bias_tee={}", if on { "on" } else { "off" }));
+        }
+        if options.is_empty() {
+            Ok(())
+        } else {
+            write!(f, "?{}", options.join("&"))
+        }
+    }
+}
+
 /// Parsed `--device` backend selector URI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceUri {
     Sim,
+    RtlSdr(RtlSdrSpec),
     RtlTcp { addr: String },
     Pluto { addr: String },
     SpyServer { addr: String },
@@ -41,12 +138,12 @@ pub enum DeviceUri {
 }
 
 impl DeviceUri {
-    /// Parse a `--device` value (`sim`, `rtl_tcp://...`, `pluto://...`, `spyserver://...`, `sigmf://...`).
+    /// Parse a `--device` value (`sim`, `rtlsdr://...`, `rtl_tcp://...`, `pluto://...`, `spyserver://...`, `sigmf://...`).
     pub fn parse(raw: &str) -> Result<Self, String> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Err(
-                "empty --device value (expected sim, rtl_tcp://host[:port], pluto://host[:port], spyserver://host[:port], or sigmf://path)"
+                "empty --device value (expected sim, rtlsdr://[index], rtl_tcp://host[:port], pluto://host[:port], spyserver://host[:port], or sigmf://path)"
                     .to_string(),
             );
         }
@@ -58,10 +155,11 @@ impl DeviceUri {
         }
         let Some((scheme, rest)) = trimmed.split_once("://") else {
             return Err(format!(
-                "invalid --device '{raw}': expected sim, rtl_tcp://host[:port], pluto://host[:port], spyserver://host[:port], or sigmf://path"
+                "invalid --device '{raw}': expected sim, rtlsdr://[index], rtl_tcp://host[:port], pluto://host[:port], spyserver://host[:port], or sigmf://path"
             ));
         };
         match scheme.to_ascii_lowercase().as_str() {
+            "rtlsdr" => Ok(Self::RtlSdr(RtlSdrSpec::parse(rest)?)),
             "rtl_tcp" => Ok(Self::RtlTcp {
                 addr: parse_host_port(rest, DEFAULT_RTL_TCP_PORT, "rtl_tcp")?,
             }),
@@ -78,7 +176,7 @@ impl DeviceUri {
                 })
             }
             other => Err(format!(
-                "unsupported --device scheme '{other}://': expected sim, rtl_tcp://, pluto://, spyserver://, or sigmf://"
+                "unsupported --device scheme '{other}://': expected sim, rtlsdr://[index], rtl_tcp://, pluto://, spyserver://, or sigmf://"
             )),
         }
     }
@@ -88,6 +186,7 @@ impl fmt::Display for DeviceUri {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sim => f.write_str("sim"),
+            Self::RtlSdr(spec) => spec.fmt(f),
             Self::RtlTcp { addr } => write!(f, "rtl_tcp://{addr}"),
             Self::Pluto { addr } => write!(f, "pluto://{addr}"),
             Self::SpyServer { addr } => write!(f, "spyserver://{addr}"),
@@ -213,6 +312,7 @@ pub fn open_device(
             sample_rate_hz,
             cq_hw::DEFAULT_SIM_SEED,
         ))),
+        DeviceUri::RtlSdr(spec) => open_rtlsdr(spec, center_freq_hz, sample_rate_hz),
         DeviceUri::SigMf { path } => {
             let mut src = SigMfSource::open(path)
                 .map_err(|e| format!("failed to open SigMF '{path}': {e}"))?;
@@ -247,6 +347,41 @@ pub fn open_device(
             Ok(Box::new(src))
         }
     }
+}
+
+#[cfg(feature = "hw-rtlsdr-c")]
+fn open_rtlsdr(
+    spec: &RtlSdrSpec,
+    center_freq_hz: u64,
+    sample_rate_hz: u32,
+) -> Result<Box<dyn SdrBackend>, String> {
+    let fail = |step: &str, e: HwError| format!("{spec} {step} failed: {e}");
+    let mut dev = cq_hw::rtlsdr_c::RtlSdrDevice::open(spec.index).map_err(|e| fail("open", e))?;
+    // librtlsdr rejects a correction equal to the current one, which is 0 after opening.
+    if spec.ppm != 0 {
+        dev.set_freq_correction_ppm(spec.ppm)
+            .map_err(|e| fail("set ppm", e))?;
+    }
+    dev.set_sample_rate(sample_rate_hz)
+        .map_err(|e| fail("set_sample_rate", e))?;
+    dev.set_gain(spec.gain_db())
+        .map_err(|e| fail("set_gain", e))?;
+    dev.tune(center_freq_hz).map_err(|e| fail("tune", e))?;
+    if let Some(on) = spec.bias_tee {
+        dev.set_bias_tee(on).map_err(|e| fail("set bias tee", e))?;
+    }
+    Ok(Box::new(dev))
+}
+
+#[cfg(not(feature = "hw-rtlsdr-c"))]
+fn open_rtlsdr(
+    spec: &RtlSdrSpec,
+    _center_freq_hz: u64,
+    _sample_rate_hz: u32,
+) -> Result<Box<dyn SdrBackend>, String> {
+    Err(format!(
+        "{spec}: this cq-sentinel was built without native RTL-SDR support. Rebuild with `cargo build --release -p cq-sentinel --features hw-rtlsdr-c` (needs librtlsdr-dev and libusb-1.0-0-dev), or run `rtl_tcp` and use --device rtl_tcp://127.0.0.1:1234"
+    ))
 }
 
 /// Supported raw interleaved complex IQ binary file formats.
@@ -820,6 +955,43 @@ mod tests {
         assert!(resolve_device_uri(None, Some("   ")).is_err());
         assert!(resolve_device_uri(None, Some("/tmp/a\0b.sigmf-meta")).is_err());
         assert!(resolve_device_uri(Some(""), None).is_err());
+    }
+
+    #[test]
+    fn rtlsdr_uri_parses_index_and_options() {
+        for raw in ["rtlsdr://", "rtlsdr://0", "RTLSDR://0?gain=auto"] {
+            assert_eq!(
+                DeviceUri::parse(raw).unwrap(),
+                DeviceUri::RtlSdr(RtlSdrSpec::default()),
+                "{raw}"
+            );
+        }
+        let full = DeviceUri::parse("rtlsdr://2?gain=28.0&ppm=-3&bias_tee=on").unwrap();
+        assert_eq!(
+            full,
+            DeviceUri::RtlSdr(RtlSdrSpec {
+                index: 2,
+                gain_tenth_db: Some(280),
+                ppm: -3,
+                bias_tee: Some(true),
+            })
+        );
+        assert_eq!(DeviceUri::parse(&full.to_string()).unwrap(), full);
+        for bad in [
+            "rtlsdr://-1",
+            "rtlsdr://+1",
+            "rtlsdr://one",
+            "rtlsdr://0/",
+            "rtlsdr://4294967296",
+            "rtlsdr://0?gain=loud",
+            "rtlsdr://0?gain=nan",
+            "rtlsdr://0?ppm=1.5",
+            "rtlsdr://0?bias_tee",
+            "rtlsdr://0?agc=1",
+            "rtlsdr://0?ppm=1&ppm=2",
+        ] {
+            assert!(DeviceUri::parse(bad).is_err(), "expected error for {bad}");
+        }
     }
 
     #[test]

@@ -13,6 +13,10 @@ description = "Single-binary Rust SDR CLI, MCP server, autonomous watch daemon, 
 name = "cq-sentinel"
 path = "src/main.rs"
 
+[features]
+# Native USB RTL-SDR (`rtlsdr://`). Links against librtlsdr + libusb-1.0 at build time.
+hw-rtlsdr-c = ["cq-hw/hw-rtlsdr-c"]
+
 [lints]
 workspace = true
 

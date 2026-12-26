@@ -2835,6 +2835,18 @@ pub fn remove_session_file(path: &std::path::Path) -> std::io::Result<bool> {
     }
 }
 
+/// Source parameters that match how `uri` opens its device; empty means automatic gain.
+fn initial_source_params(uri: &DeviceUri) -> BTreeMap<String, Value> {
+    let mut params = BTreeMap::new();
+    if let DeviceUri::RtlSdr(spec) = uri {
+        if let Some(gain) = spec.gain_tenth_db {
+            params.insert("agc".to_string(), json!(false));
+            params.insert("gain".to_string(), json!(f64::from(gain) / 10.0));
+        }
+    }
+    params
+}
+
 /// Describe the source given on the command line.
 ///
 /// A recording keeps its own frequency and rate unless they were overridden explicitly.
@@ -2974,7 +2986,8 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         id: state.selected_source.clone(),
         ..known
     }];
-    if !is_file {
+    state.source_params = initial_source_params(&uri);
+    if !is_file && state.source_params.is_empty() {
         // Start from a known gain setting so that the reported AGC state is true.
         if let Err(err) = state.live.set_gain(None, COMMAND_TIMEOUT) {
             eprintln!("cq-sentinel serve: warning: cannot enable automatic gain: {err}");
@@ -3082,6 +3095,19 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rtlsdr_uri_gain_is_reported_and_kept_as_manual_gain() {
+        let uri = DeviceUri::parse("rtlsdr://0?gain=28").unwrap();
+        assert_eq!(
+            json!(initial_source_params(&uri)),
+            json!({"agc": false, "gain": 28.0})
+        );
+        for automatic in ["rtlsdr://0", "rtl_tcp://127.0.0.1:1234", "sim"] {
+            let uri = DeviceUri::parse(automatic).unwrap();
+            assert!(initial_source_params(&uri).is_empty(), "{automatic}");
+        }
+    }
 
     #[test]
     fn encode_frame_with_budget_accounts_and_drops_when_thin_stream_enabled() {
