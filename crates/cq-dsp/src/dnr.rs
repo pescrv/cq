@@ -88,7 +88,29 @@ impl WienerDnr {
             .collect();
 
         Self {
-            cfg,
+            cfg: WienerDnrConfig {
+                gain_floor: if cfg.gain_floor.is_finite() {
+                    cfg.gain_floor.clamp(0.0, 1.0)
+                } else {
+                    0.06
+                },
+                over_subtraction: if cfg.over_subtraction.is_finite() {
+                    cfg.over_subtraction.max(0.1)
+                } else {
+                    1.4
+                },
+                alpha_dd: if cfg.alpha_dd.is_finite() {
+                    cfg.alpha_dd.clamp(0.0, 0.99)
+                } else {
+                    0.94
+                },
+                gain_smoothing: if cfg.gain_smoothing.is_finite() {
+                    cfg.gain_smoothing.clamp(0.0, 0.95)
+                } else {
+                    0.5
+                },
+                ..cfg
+            },
             hop,
             inv_fft_size: 1.0 / (n as f32),
             fft_fwd,
@@ -135,7 +157,7 @@ impl WienerDnr {
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) -> usize {
         let n = input.len().min(output.len());
         for i in 0..n {
-            self.in_buf[self.in_fill] = input[i];
+            self.in_buf[self.in_fill] = if input[i].is_finite() { input[i] } else { 0.0 };
             self.in_fill += 1;
 
             if self.out_read < self.out_avail {
@@ -226,7 +248,10 @@ impl WienerDnr {
             .process_with_scratch(&mut self.spectrum, &mut self.scratch);
 
         for i in 0..n {
-            self.out_accum[i] += self.spectrum[i].re * self.inv_fft_size * self.window[i];
+            let val = self.spectrum[i].re * self.inv_fft_size * self.window[i];
+            if val.is_finite() {
+                self.out_accum[i] += val;
+            }
         }
         self.out_ready.copy_from_slice(&self.out_accum[..hop]);
         self.out_read = 0;
@@ -340,5 +365,23 @@ mod tests {
             dnr.process(&normal[i..=i], &mut streamed[i..=i]);
         }
         assert_eq!(bulk, streamed);
+
+        // Non-finite config parameters and mid-stream NaN/Inf samples must never poison output.
+        let mut bad_cfg_dnr = WienerDnr::new(WienerDnrConfig {
+            fft_size: 128,
+            gain_floor: f32::NAN,
+            over_subtraction: f32::NAN,
+            alpha_dd: f32::NAN,
+            gain_smoothing: f32::NAN,
+            init_noise_frames: 0,
+        });
+        let mut mixed = vec![0.25_f32; 512];
+        mixed[10] = f32::NAN;
+        mixed[130] = f32::INFINITY;
+        mixed[260] = f32::NEG_INFINITY;
+        mixed[390] = f32::MAX;
+        let mut mixed_out = vec![0.0_f32; 512];
+        bad_cfg_dnr.process(&mixed, &mut mixed_out);
+        assert!(mixed_out.iter().all(|x| x.is_finite()));
     }
 }

@@ -40,26 +40,56 @@ pub fn mean_power_dbfs(samples: &[Complex32]) -> f32 {
     if samples.is_empty() {
         return DBFS_FLOOR;
     }
-    let sum_sq: f32 = samples.iter().map(Complex32::norm_sqr).sum();
-    let mean = sum_sq / (samples.len() as f32);
-    power_to_dbfs(mean)
+    let mut sum_sq = 0.0_f64;
+    let mut count = 0_usize;
+    for s in samples {
+        if s.re.is_finite() && s.im.is_finite() {
+            let re = f64::from(s.re);
+            let im = f64::from(s.im);
+            let p = re * re + im * im;
+            if p.is_finite() {
+                sum_sq += p;
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        return DBFS_FLOOR;
+    }
+    power_f64_to_dbfs(sum_sq / (count as f64))
 }
 
 /// Compute peak instantaneous power in dBFS for a slice of complex IQ samples.
 pub fn peak_power_dbfs(samples: &[Complex32]) -> f32 {
-    let max_sq = samples
-        .iter()
-        .map(Complex32::norm_sqr)
-        .fold(0.0_f32, f32::max);
-    power_to_dbfs(max_sq)
+    let mut max_sq = 0.0_f64;
+    for s in samples {
+        if s.re.is_finite() && s.im.is_finite() {
+            let re = f64::from(s.re);
+            let im = f64::from(s.im);
+            let p = re * re + im * im;
+            if p.is_finite() && p > max_sq {
+                max_sq = p;
+            }
+        }
+    }
+    power_f64_to_dbfs(max_sq)
 }
 
 #[inline]
 pub(crate) fn power_to_dbfs(power: f32) -> f32 {
-    if power <= 1.0e-12 {
+    if !power.is_finite() || power <= 1.0e-12 {
         DBFS_FLOOR
     } else {
         (10.0 * power.log10()).max(DBFS_FLOOR)
+    }
+}
+
+#[inline]
+fn power_f64_to_dbfs(power: f64) -> f32 {
+    if !power.is_finite() || power <= 1.0e-12 {
+        DBFS_FLOOR
+    } else {
+        (10.0 * power.log10() as f32).max(DBFS_FLOOR)
     }
 }
 
@@ -73,14 +103,27 @@ pub struct SimpleSquelch {
 
 impl SimpleSquelch {
     pub fn new(threshold_dbfs: f32, hysteresis_db: f32) -> Self {
+        let threshold_dbfs = if threshold_dbfs.is_finite() {
+            threshold_dbfs
+        } else {
+            0.0
+        };
+        let hysteresis_db = if hysteresis_db.is_finite() {
+            hysteresis_db.max(0.0)
+        } else {
+            0.0
+        };
         Self {
             threshold_dbfs,
-            hysteresis_db: hysteresis_db.max(0.0),
+            hysteresis_db,
             open: false,
         }
     }
 
     pub fn update(&mut self, power_dbfs: f32) -> bool {
+        if !power_dbfs.is_finite() {
+            return self.open;
+        }
         if self.open {
             if power_dbfs < self.threshold_dbfs - self.hysteresis_db {
                 self.open = false;
@@ -109,11 +152,13 @@ pub struct Nco {
 
 impl Nco {
     pub fn new(shift_hz: f32, sample_rate_hz: f32) -> Self {
-        let phase_inc = if sample_rate_hz > 0.0 {
-            TAU * shift_hz / sample_rate_hz
-        } else {
-            0.0
-        };
+        let phase_inc =
+            if sample_rate_hz.is_finite() && sample_rate_hz > 0.0 && shift_hz.is_finite() {
+                let cycles = (f64::from(shift_hz) / f64::from(sample_rate_hz)).rem_euclid(1.0);
+                (cycles * std::f64::consts::TAU) as f32
+            } else {
+                0.0
+            };
         Self {
             phase: 0.0,
             phase_inc,
@@ -163,5 +208,45 @@ mod tests {
         assert!((samples[1].im - 1.0).abs() < 1.0e-5);
         assert!((samples[2].re + 1.0).abs() < 1.0e-5);
         assert!(samples[2].im.abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn power_squelch_and_nco_handle_non_finite_and_extreme_inputs() {
+        let mixed = [
+            Complex32::new(f32::NAN, 0.0),
+            Complex32::new(f32::INFINITY, 1.0),
+            Complex32::new(1.0, 0.0),
+        ];
+        assert!((mean_power_dbfs(&mixed) - 0.0).abs() < 1.0e-4);
+        assert!((peak_power_dbfs(&mixed) - 0.0).abs() < 1.0e-4);
+
+        let all_bad = [
+            Complex32::new(f32::NAN, f32::NAN),
+            Complex32::new(f32::INFINITY, f32::NEG_INFINITY),
+        ];
+        assert_eq!(mean_power_dbfs(&all_bad), DBFS_FLOOR);
+        assert_eq!(peak_power_dbfs(&all_bad), DBFS_FLOOR);
+
+        let huge = [Complex32::new(1.0e20, -1.0e20); 4];
+        assert!(mean_power_dbfs(&huge).is_finite());
+        assert!(peak_power_dbfs(&huge).is_finite());
+
+        let mut sq = SimpleSquelch::new(f32::NAN, f32::INFINITY);
+        assert!(!sq.update(f32::NAN));
+        assert!(!sq.update(f32::INFINITY));
+        assert!(sq.update(1.0));
+        assert!(sq.update(f32::NEG_INFINITY));
+        assert!(!sq.update(-1.0));
+
+        let mut nco_bad = Nco::new(f32::NAN, 0.0);
+        let mut buf = [Complex32::new(1.0, 0.5); 4];
+        nco_bad.mix_in_place(&mut buf);
+        assert!(buf
+            .iter()
+            .all(|s| (s.re - 1.0).abs() < 1.0e-6 && (s.im - 0.5).abs() < 1.0e-6));
+
+        let mut nco_extreme = Nco::new(f32::MAX, 1.0);
+        nco_extreme.mix_in_place(&mut buf);
+        assert!(buf.iter().all(|s| s.re.is_finite() && s.im.is_finite()));
     }
 }
