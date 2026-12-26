@@ -31,6 +31,9 @@ pub fn crc16_ccitt_ax25(data: &[u8]) -> u16 {
 
 /// Decodes a 7-byte AX.25 callsign + SSID address field.
 pub fn decode_ax25_callsign(bytes: &[u8]) -> String {
+    if bytes.len() < 7 {
+        return String::new();
+    }
     let mut call = String::with_capacity(9);
     for &b in &bytes[..6] {
         let ch = ((b >> 1) & 0x7F) as char;
@@ -60,8 +63,8 @@ pub fn parse_aprs_position(info: &str) -> Option<(f64, f64, &'static str)> {
     if pos_start + 19 > bytes.len() {
         return None;
     }
-    let lat_str = &info[pos_start..pos_start + 8];
-    let lon_str = &info[pos_start + 9..pos_start + 18];
+    let lat_str = std::str::from_utf8(&bytes[pos_start..pos_start + 8]).ok()?;
+    let lon_str = std::str::from_utf8(&bytes[pos_start + 9..pos_start + 18]).ok()?;
     let sym_code = bytes[pos_start + 18] as char;
 
     let ns = lat_str.as_bytes()[7];
@@ -79,6 +82,18 @@ pub fn parse_aprs_position(info: &str) -> Option<(f64, f64, &'static str)> {
     let lon_deg: f64 = lon_str[0..3].parse().ok()?;
     let lon_min: f64 = lon_str[3..8].parse().ok()?;
 
+    if !lat_deg.is_finite()
+        || !lat_min.is_finite()
+        || !lon_deg.is_finite()
+        || !lon_min.is_finite()
+        || !(0.0..=90.0).contains(&lat_deg)
+        || !(0.0..60.0).contains(&lat_min)
+        || !(0.0..=180.0).contains(&lon_deg)
+        || !(0.0..60.0).contains(&lon_min)
+    {
+        return None;
+    }
+
     let mut lat = lat_deg + lat_min / 60.0;
     if ns == b'S' {
         lat = -lat;
@@ -86,6 +101,9 @@ pub fn parse_aprs_position(info: &str) -> Option<(f64, f64, &'static str)> {
     let mut lon = lon_deg + lon_min / 60.0;
     if ew == b'W' {
         lon = -lon;
+    }
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
     }
 
     let symbol = match sym_code {
@@ -193,7 +211,7 @@ impl AprsDecoder {
                 let i0 = self.resample_phase as usize;
                 let frac = (self.resample_phase - i0 as f64) as f32;
                 let s = samples[i0] + frac * (samples[i0 + 1] - samples[i0]);
-                self.push_sample_24k(s, &mut out);
+                self.push_sample_24k(if s.is_finite() { s } else { 0.0 }, &mut out);
                 self.resample_phase += step;
             }
             self.resample_phase -= len as f64;
@@ -205,6 +223,7 @@ impl AprsDecoder {
     }
 
     fn push_sample_24k(&mut self, x: f32, out: &mut Vec<AprsPacket>) {
+        let x = if x.is_finite() { x } else { 0.0 };
         let d_phi_mark = TAU * 1200.0 / f64::from(DEMOD_SR_HZ);
         let d_phi_space = TAU * 2200.0 / f64::from(DEMOD_SR_HZ);
 

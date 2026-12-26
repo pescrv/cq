@@ -285,7 +285,7 @@ pub fn compute_crc14(msg: &[u8], num_bits: usize) -> u16 {
     let mut rem = 0u16;
     let mut byte_idx = 0usize;
     for b in 0..num_bits {
-        if b.trailing_zeros() >= 3 {
+        if b.trailing_zeros() >= 3 && byte_idx < msg.len() {
             rem ^= u16::from(msg[byte_idx]) << 6;
             byte_idx += 1;
         }
@@ -318,6 +318,9 @@ pub fn ldpc_check(codeword: &[u8; LDPC_N]) -> usize {
 /// Positive LLR favours bit `1`; negative LLR favours bit `0`.
 /// Returns the minimum number of parity-check failures encountered (`0` means valid codeword).
 pub fn bp_decode(llr: &[f32; LDPC_N], max_iters: usize, plain: &mut [u8; LDPC_N]) -> usize {
+    if llr.iter().any(|v| !v.is_finite()) {
+        return LDPC_M;
+    }
     let mut tov = [[0.0f32; 3]; LDPC_N];
     let mut toc = [[0.0f32; 7]; LDPC_M];
     let mut min_errors = LDPC_M;
@@ -376,13 +379,16 @@ pub fn bp_decode(llr: &[f32; LDPC_N], max_iters: usize, plain: &mut [u8; LDPC_N]
 pub fn normalize_llrs(llr: &mut [f32; LDPC_N]) {
     let mut sum = 0.0f32;
     let mut sum2 = 0.0f32;
-    for &v in llr.iter() {
-        sum += v;
-        sum2 += v * v;
+    for v in llr.iter_mut() {
+        if !v.is_finite() {
+            *v = 0.0;
+        }
+        sum += *v;
+        sum2 += *v * *v;
     }
     let n = LDPC_N as f32;
     let var = (sum2 - (sum * sum / n)) / n;
-    if var > 1e-6 {
+    if var.is_finite() && var > 1e-6 {
         let scale = (24.0 / var).sqrt();
         for v in llr.iter_mut() {
             *v *= scale;
@@ -489,9 +495,13 @@ pub fn pack_std_message_77(call_to: &str, call_de: &str, grid4: &str) -> [u8; 10
     let word_to = pack_call28(call_to) << 1;
     let word_de = pack_call28(call_de) << 1;
     let g = grid4.as_bytes();
-    let igrid4 = ((u16::from(g[0] - b'A') * 18 + u16::from(g[1] - b'A')) * 100)
-        + u16::from(g[2] - b'0') * 10
-        + u16::from(g[3] - b'0');
+    let igrid4 = if g.len() >= 4 {
+        ((u16::from(g[0].saturating_sub(b'A')) * 18 + u16::from(g[1].saturating_sub(b'A'))) * 100)
+            + u16::from(g[2].saturating_sub(b'0')) * 10
+            + u16::from(g[3].saturating_sub(b'0'))
+    } else {
+        0
+    };
 
     let mut a = [0u8; 10];
     a[0] = ((word_to >> 21) & 0xFF) as u8;
@@ -692,6 +702,9 @@ pub fn unpack_std_message(payload: &[u8; 10]) -> Option<UnpackedStdMessage> {
 
 /// Linearly resamples mono audio to `target_sr_hz`.
 pub fn resample_linear(samples: &[f32], src_sr_hz: u32, target_sr_hz: u32) -> Vec<f32> {
+    if target_sr_hz == 0 {
+        return Vec::new();
+    }
     if src_sr_hz == target_sr_hz || samples.len() < 2 || src_sr_hz == 0 {
         return samples.to_vec();
     }

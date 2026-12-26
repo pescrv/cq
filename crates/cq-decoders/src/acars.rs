@@ -192,7 +192,12 @@ fn verify_and_parse(bytes: &[u8], sig_power_avg: f32) -> Option<AcarsFrame> {
         }
     }
 
-    let snr = 10.0 * (sig_power_avg.max(1e-6) / 1e-4).log10();
+    let pwr = if sig_power_avg.is_finite() {
+        sig_power_avg
+    } else {
+        0.0
+    };
+    let snr = 10.0 * (pwr.max(1e-6) / 1e-4).log10();
     Some(AcarsFrame {
         mode,
         reg,
@@ -280,7 +285,7 @@ impl AcarsDecoder {
                 let i0 = self.resample_phase as usize;
                 let frac = (self.resample_phase - i0 as f64) as f32;
                 let s = samples[i0] + frac * (samples[i0 + 1] - samples[i0]);
-                self.push_sample_24k(s, &mut out);
+                self.push_sample_24k(if s.is_finite() { s } else { 0.0 }, &mut out);
                 self.resample_phase += step;
             }
             self.resample_phase -= len as f64;
@@ -295,6 +300,7 @@ impl AcarsDecoder {
         const LPF: [f32; 11] = [
             0.015, 0.036, 0.075, 0.122, 0.160, 0.184, 0.160, 0.122, 0.075, 0.036, 0.015,
         ];
+        let raw = if raw.is_finite() { raw } else { 0.0 };
         let d_phi_mix = TAU * 1800.0 / f64::from(AUDIO_SR_HZ);
 
         self.dc_est = self.dc_est * 0.995 + raw * 0.005;
