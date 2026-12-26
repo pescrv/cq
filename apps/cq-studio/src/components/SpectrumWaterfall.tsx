@@ -305,17 +305,35 @@ export default function SpectrumWaterfall({
     if (hit) onTune(hit.freqHz);
   };
 
+  const spectrumAriaLabel = sfft
+    ? `Live RF spectrum and waterfall centered at ${formatAxisFreqMhz(sfft.centerFreqHz)}, span ${(sfft.sampleRateHz / 1_000_000).toFixed(3)} MHz, ${sfft.binCount} FFT bins, ${frameCount} frames${vfoBandwidthHz > 0 ? `, VFO offset ${Math.round(vfoOffsetHz)} Hz with ${Math.round(vfoBandwidthHz)} Hz bandwidth` : ""}. Click to tune.`
+    : isConnected
+      ? "RF spectrum and waterfall connected, awaiting live SFFT frames"
+      : "RF spectrum and waterfall offline, awaiting connection to cq-sentinel serve";
+
+  const cursorLabel = cursor
+    ? `${formatCursorFreqMhz(cursor.freqHz)}${cursor.db !== null ? ` · ${cursor.db.toFixed(1)} dBFS` : ""}`
+    : "— MHz · — dBFS";
+
   return (
     <section className="panel panel-spectrum">
       <div className="panel-header">
         <span>Spectrum / Waterfall</span>
-        <span className="mono muted">
-          {cursor ? `${formatCursorFreqMhz(cursor.freqHz)}${cursor.db !== null ? ` · ${cursor.db.toFixed(1)} dBFS` : ""}  |  ` : ""}
-          {sfft
-            ? `${sfft.binCount} bins · ${(sfft.sampleRateHz / 1_000_000).toFixed(3)} MSPS · frames: ${frameCount}`
-            : isConnected
-              ? "connected · awaiting SFFT frames"
-              : "offline · no live SFFT stream"}
+        <span className="mono muted spectrum-header-meta">
+          <span
+            className={`spectrum-cursor-readout${cursor ? "" : " spectrum-cursor-idle"}`}
+            aria-live="off"
+          >
+            {cursorLabel}
+          </span>
+          <span className="spectrum-meta-sep" aria-hidden="true">|</span>
+          <span className="spectrum-stream-meta">
+            {sfft
+              ? `${sfft.binCount} bins · ${(sfft.sampleRateHz / 1_000_000).toFixed(3)} MSPS · frames: ${frameCount}`
+              : isConnected
+                ? "connected · awaiting SFFT frames"
+                : "offline · no live SFFT stream"}
+          </span>
         </span>
       </div>
 
@@ -324,11 +342,7 @@ export default function SpectrumWaterfall({
           ref={canvasRef}
           className={`spectrum-canvas${sfft && isConnected ? " spectrum-canvas-interactive" : ""}`}
           role="img"
-          aria-label={
-            sfft
-              ? `Live RF spectrum and waterfall centered at ${formatAxisFreqMhz(sfft.centerFreqHz)}, ${sfft.binCount} bins. Click to tune.`
-              : "RF spectrum and waterfall canvas awaiting live SFFT frames"
-          }
+          aria-label={spectrumAriaLabel}
           onMouseMove={handleMouseMove}
           onMouseLeave={() => setCursor(null)}
           onClick={handleClick}

@@ -15,6 +15,8 @@ export interface UseAudioPlayerResult {
   sampleRateHz: number | null;
   lastSeq: number | null;
   framesPlayed: number;
+  queuedMs: number | null;
+  underruns: number;
   setVolume: (vol: number) => void;
   setMuted: (muted: boolean) => void;
   setEnabled: (enabled: boolean) => void;
@@ -34,6 +36,7 @@ export function useAudioPlayer(): UseAudioPlayerResult {
   const mutedRef = useRef(false);
   const volumeRef = useRef(0.7);
   const framesPlayedRef = useRef(0);
+  const underrunsRef = useRef(0);
 
   const [enabled, setEnabledState] = useState(false);
   const [muted, setMutedState] = useState(false);
@@ -41,6 +44,8 @@ export function useAudioPlayer(): UseAudioPlayerResult {
   const [sampleRateHz, setSampleRateHz] = useState<number | null>(null);
   const [lastSeq, setLastSeq] = useState<number | null>(null);
   const [framesPlayed, setFramesPlayed] = useState(0);
+  const [queuedMs, setQueuedMs] = useState<number | null>(null);
+  const [underruns, setUnderruns] = useState(0);
 
   const ensureContext = useCallback(() => {
     if (ctxRef.current) return ctxRef.current;
@@ -119,6 +124,7 @@ export function useAudioPlayer(): UseAudioPlayerResult {
       source.buffer = buffer;
       source.connect(gain);
 
+      const wasUnderrun = framesPlayedRef.current > 0 && nextTimeRef.current < ctx.currentTime;
       const { startTimeSec, nextTimeSec } = computeAudioStartTime(
         ctx.currentTime,
         nextTimeRef.current,
@@ -127,9 +133,15 @@ export function useAudioPlayer(): UseAudioPlayerResult {
       source.start(startTimeSec);
       nextTimeRef.current = nextTimeSec;
 
+      if (wasUnderrun) {
+        underrunsRef.current += 1;
+        setUnderruns(underrunsRef.current);
+      }
+
       framesPlayedRef.current += 1;
-      if (framesPlayedRef.current % 10 === 0 || framesPlayedRef.current === 1) {
+      if (wasUnderrun || framesPlayedRef.current % 10 === 0 || framesPlayedRef.current === 1) {
         setFramesPlayed(framesPlayedRef.current);
+        setQueuedMs(Math.max(0, Math.round((nextTimeSec - ctx.currentTime) * 1000)));
       }
     },
     [ensureContext],
@@ -137,10 +149,13 @@ export function useAudioPlayer(): UseAudioPlayerResult {
 
   const reset = useCallback(() => {
     framesPlayedRef.current = 0;
+    underrunsRef.current = 0;
     nextTimeRef.current = ctxRef.current ? ctxRef.current.currentTime + AUDIO_MIN_BUFFER_SEC : 0;
     setSampleRateHz(null);
     setLastSeq(null);
     setFramesPlayed(0);
+    setQueuedMs(null);
+    setUnderruns(0);
   }, []);
 
   useEffect(() => {
@@ -160,6 +175,8 @@ export function useAudioPlayer(): UseAudioPlayerResult {
     sampleRateHz,
     lastSeq,
     framesPlayed,
+    queuedMs,
+    underruns,
     setVolume,
     setMuted,
     setEnabled,
