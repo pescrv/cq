@@ -97,16 +97,22 @@ export default function SMeter({
       <dl className="metrics smeter-metrics">
         <div>
           <dt>VFO SNR</dt>
-          <dd className="mono">{smtr ? `${smtr.vfoSnrDb.toFixed(1)} dB` : "— dB"}</dd>
+          <dd className="mono">
+            {smtr && Number.isFinite(smtr.vfoSnrDb) ? `${smtr.vfoSnrDb.toFixed(1)} dB` : "— dB"}
+          </dd>
         </div>
         <div>
           <dt>Peak Mag</dt>
-          <dd className="mono">{smtr ? smtr.peakMag.toFixed(3) : "—"}</dd>
+          <dd className="mono">
+            {smtr && Number.isFinite(smtr.peakMag) ? smtr.peakMag.toFixed(3) : "—"}
+          </dd>
         </div>
         <div>
           <dt>Clip Ratio</dt>
           <dd className={`mono${isClipping ? " text-danger" : ""}`}>
-            {smtr ? `${(smtr.clipRatio * 100).toFixed(2)}%` : "—"}
+            {smtr && Number.isFinite(smtr.clipRatio)
+              ? `${(smtr.clipRatio * 100).toFixed(2)}%`
+              : "—"}
           </dd>
         </div>
         <div>

@@ -342,6 +342,40 @@ describe("binary frame validation and edge cases", () => {
     assert.throws(() => decodeSimg(emptySimg), /SIMG dimensions must produce > 0 pixels/);
   });
 
+  it("rejects non-finite SFFT header metadata and zero sampleRateHz on SFFT/SAUD", () => {
+    const mutateSfft = (fn) => {
+      const copy = VECTORS.SFFT.slice();
+      const view = new DataView(copy.buffer, copy.byteOffset, copy.byteLength);
+      fn(view);
+      return copy;
+    };
+
+    assert.throws(
+      () => decodeSfft(mutateSfft((v) => v.setFloat64(8, Number.NaN, true))),
+      /SFFT frequency metadata must be finite with sampleRateHz > 0/,
+    );
+    assert.throws(
+      () => decodeSfft(mutateSfft((v) => v.setFloat64(16, 0, true))),
+      /SFFT frequency metadata must be finite with sampleRateHz > 0/,
+    );
+    assert.throws(
+      () => decodeSfft(mutateSfft((v) => v.setFloat64(16, -1000, true))),
+      /SFFT frequency metadata must be finite with sampleRateHz > 0/,
+    );
+    assert.throws(
+      () => decodeSfft(mutateSfft((v) => v.setFloat32(24, Number.NEGATIVE_INFINITY, true))),
+      /SFFT dB range metadata must be finite/,
+    );
+    assert.throws(
+      () => decodeSfft(mutateSfft((v) => v.setFloat32(28, Number.NaN, true))),
+      /SFFT dB range metadata must be finite/,
+    );
+
+    const badSaud = VECTORS.SAUD.slice();
+    new DataView(badSaud.buffer, badSaud.byteOffset, badSaud.byteLength).setUint32(4, 0, true);
+    assert.throws(() => decodeSaud(badSaud), /SAUD sampleRateHz must be > 0/);
+  });
+
   it("reassembles progressive SIMG chunks (1ch APT, 3ch LRPT out-of-order, 4ch RGBA, dedup by seq)", () => {
     // Reassembly mirror matching `ProgressiveImagePanel.tsx` RGBA packing semantics.
     function createAssembler() {
@@ -791,6 +825,111 @@ describe("CqBridgeClient JSON-RPC framing and transport behavior", () => {
       ws.emitMessage(JSON.stringify({ id: i, ok: true, result: { ok: true } }));
     }
     await Promise.all(calls);
+    client.disconnect();
+  });
+
+  it("ignores stale WebSocket callbacks, prevents double disconnect, and cleans up send errors", async () => {
+    installMockWebSocket();
+    const states = [];
+    const errors = [];
+    const frames = [];
+
+    const client = new CqBridgeClient(
+      {
+        onConnectionState: (s) => states.push(s),
+        onError: (e) => errors.push(e.message),
+        onFrame: (f) => frames.push(f),
+      },
+      { url: "ws://127.0.0.1:5259", reconnect: true, initialBackoffMs: Number.NaN, maxBackoffMs: -5, rpcTimeoutMs: 500 },
+    );
+
+    client.connect();
+    const ws1 = MockWebSocket.instances[0];
+    // Capture original handlers to simulate late async browser events after disconnect.
+    const staleOpen = ws1.onopen;
+    const staleMessage = ws1.onmessage;
+    const staleError = ws1.onerror;
+    const staleClose = ws1.onclose;
+    ws1.emitOpen();
+
+    client.disconnect();
+    // Only a single disconnected transition should fire even when close() is synchronous.
+    assert.deepEqual(states, ["connecting", "connected", "disconnected"]);
+
+    // Reconnect with a fresh socket and verify stale ws1 callbacks are ignored.
+    client.connect();
+    const ws2 = MockWebSocket.instances[1];
+    ws2.emitOpen();
+    const livePing = client.ping();
+
+    staleOpen?.({});
+    staleMessage?.({ data: VECTORS.SMTR.slice() });
+    staleError?.({});
+    staleClose?.({ code: 1006 });
+
+    assert.equal(frames.length, 0);
+    assert.equal(errors.length, 0);
+
+    // Non-RPC JSON objects/arrays are ignored without errors; Uint8Array binary frames decode.
+    ws2.emitMessage("[]");
+    ws2.emitMessage(JSON.stringify({ error: "not an rpc envelope" }));
+    ws2.emitMessage(VECTORS.SMTR.slice());
+    assert.equal(frames.length, 1);
+    assert.equal(frames[0].magic, "SMTR");
+    assert.equal(errors.length, 0);
+
+    // ws2's pending RPC was NOT rejected by stale ws1.onclose.
+    ws2.emitMessage(
+      JSON.stringify({
+        id: 1,
+        ok: true,
+        result: { pong: true, clients: 1, uptimeMs: 1, port: 5259 },
+      }),
+    );
+    assert.deepEqual(await livePing, { pong: true, clients: 1, uptimeMs: 1, port: 5259 });
+
+    // If send() throws, the pending promise rejects immediately without leaking timers.
+    const originalSend = ws2.send;
+    ws2.send = () => {
+      throw new Error("socket send failed");
+    };
+    await assert.rejects(() => client.call("bridge.ping"), /socket send failed/);
+    ws2.send = originalSend;
+
+    client.disconnect();
+  });
+
+  it("applies exponential reconnect backoff capped at maxBackoffMs and resets on disconnect", async () => {
+    installMockWebSocket();
+    const stateEvents = [];
+    const client = new CqBridgeClient(
+      {
+        onConnectionState: (state, detail) => stateEvents.push([state, detail]),
+      },
+      { url: "ws://127.0.0.1:5259", reconnect: true, initialBackoffMs: 10, maxBackoffMs: 25 },
+    );
+
+    client.connect();
+    const ws1 = MockWebSocket.instances[0];
+    ws1.close(1006);
+    assert.deepEqual(stateEvents.at(-1), ["reconnecting", "retry in 10 ms"]);
+
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(MockWebSocket.instances.length, 2);
+    MockWebSocket.instances[1].close(1006);
+    assert.deepEqual(stateEvents.at(-1), ["reconnecting", "retry in 20 ms"]);
+
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(MockWebSocket.instances.length, 3);
+    MockWebSocket.instances[2].close(1006);
+    assert.deepEqual(stateEvents.at(-1), ["reconnecting", "retry in 25 ms"]);
+
+    // Manual disconnect cancels pending reconnect timer and resets backoff counter.
+    client.disconnect();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(MockWebSocket.instances.length, 3);
+    client.connect();
+    assert.deepEqual(stateEvents.at(-1), ["connecting", "ws://127.0.0.1:5259"]);
     client.disconnect();
   });
 });

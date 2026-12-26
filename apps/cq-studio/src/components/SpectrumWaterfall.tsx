@@ -108,7 +108,14 @@ export default function SpectrumWaterfall({
       ctx.stroke();
     }
 
-    if (!sfft) {
+    if (
+      !sfft ||
+      !Number.isFinite(sfft.centerFreqHz) ||
+      !Number.isFinite(sfft.sampleRateHz) ||
+      sfft.sampleRateHz <= 0 ||
+      !Number.isFinite(sfft.minDb) ||
+      !Number.isFinite(sfft.maxDb)
+    ) {
       return;
     }
 
@@ -149,7 +156,9 @@ export default function SpectrumWaterfall({
     if (wfCtx && lastSfftRef.current !== sfft) {
       lastSfftRef.current = sfft;
       // Scroll existing rows down by 1px
-      wfCtx.drawImage(wfCanvas, 0, 0, wfIntW, wfIntH - 1, 0, 1, wfIntW, wfIntH - 1);
+      if (wfIntH > 1) {
+        wfCtx.drawImage(wfCanvas, 0, 0, wfIntW, wfIntH - 1, 0, 1, wfIntW, wfIntH - 1);
+      }
 
       const row = wfCtx.createImageData(wfIntW, 1);
       const data = row.data;

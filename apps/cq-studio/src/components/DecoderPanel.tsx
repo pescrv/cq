@@ -10,7 +10,9 @@ export interface DecoderPanelProps {
 }
 
 function formatTime(tsMs: number): string {
+  if (!Number.isFinite(tsMs)) return "—";
   const d = new Date(tsMs);
+  if (Number.isNaN(d.getTime())) return "—";
   return d.toISOString().slice(11, 23);
 }
 
