@@ -345,10 +345,13 @@ pub fn enforce_response_budget(value: &Value, max_bytes: usize) -> BudgetedJson 
     }
 
     let fallback = r#"{"truncated":true,"error":"response exceeded MCP byte budget"}"#;
+    let compact_fallback = r#"{"truncated":true}"#;
     let text = if fallback.len() <= max_bytes {
         fallback.to_string()
+    } else if compact_fallback.len() <= max_bytes {
+        compact_fallback.to_string()
     } else {
-        fallback[..max_bytes].to_string()
+        compact_fallback[..max_bytes].to_string()
     };
     BudgetedJson {
         text,
@@ -464,5 +467,132 @@ mod tests {
         let json = serde_json::to_string(&status).expect("serialize");
         let parsed: JobStatus = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(parsed, status);
+    }
+
+    #[test]
+    fn curated_tool_and_resource_schemas_are_internally_consistent() {
+        use std::collections::HashSet;
+
+        let resources = curated_mcp_resources();
+        assert_eq!(resources.len(), 1);
+        assert_eq!(resources[0].uri, UI_PANEL_URI);
+        assert_eq!(resources[0].mime_type, UI_PANEL_MIME);
+        let csp = &resources[0].meta.as_ref().expect("meta")["ui"]["csp"];
+        assert_eq!(csp["resourceDomains"], json!([]));
+        assert_eq!(csp["connectDomains"], json!([]));
+
+        let tools = curated_mcp_tools();
+        let mut seen = HashSet::new();
+        for tool in tools {
+            assert!(
+                seen.insert(tool.name.clone()),
+                "duplicate tool name {}",
+                tool.name
+            );
+            assert_eq!(tool.input_schema["type"], "object");
+            let props = tool.input_schema["properties"]
+                .as_object()
+                .expect("properties object");
+            if let Some(required) = tool.input_schema.get("required").and_then(Value::as_array) {
+                for req in required {
+                    let key = req.as_str().expect("required key string");
+                    assert!(
+                        props.contains_key(key),
+                        "tool {} requires missing property {key}",
+                        tool.name
+                    );
+                }
+            }
+            for (prop_name, spec) in props {
+                if let (Some(min), Some(max)) = (
+                    spec.get("minimum").and_then(Value::as_f64),
+                    spec.get("maximum").and_then(Value::as_f64),
+                ) {
+                    assert!(
+                        min.is_finite() && max.is_finite() && min <= max,
+                        "tool {} prop {prop_name} invalid range {min}..={max}",
+                        tool.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn response_budget_handles_exact_utf8_and_tiny_limits() {
+        // Exact boundary does not truncate.
+        let exact = json!({"k": "value"});
+        let exact_len = serde_json::to_string(&exact).unwrap().len();
+        let fit = enforce_response_budget(&exact, exact_len);
+        assert!(!fit.truncated);
+        assert_eq!(fit.text.len(), exact_len);
+
+        // One byte shorter triggers truncation and stays valid JSON.
+        let tight = enforce_response_budget(&exact, exact_len.max(18));
+        assert!(tight.text.len() <= exact_len.max(18));
+        let _: Value = serde_json::from_str(&tight.text).expect("valid json");
+
+        // Multi-byte UTF-8 long string shrinks without invalid UTF-8 slices.
+        let unicode = json!({"msg": "📡日本語テスト".repeat(400)});
+        let out_utf8 = enforce_response_budget(&unicode, 256);
+        assert!(out_utf8.truncated);
+        assert!(out_utf8.text.len() <= 256);
+        let parsed_utf8: Value = serde_json::from_str(&out_utf8.text).expect("valid json");
+        assert_eq!(parsed_utf8["truncated"], Value::Bool(true));
+
+        // Unshrinkable wide object hits fallback and still obeys max_bytes.
+        let mut wide = serde_json::Map::new();
+        for i in 0..80 {
+            wide.insert(format!("field_{i:03}"), json!(i));
+        }
+        let wide_val = Value::Object(wide);
+        for limit in [0usize, 5, 18, 40, 61, 62, 128] {
+            let out = enforce_response_budget(&wide_val, limit);
+            assert!(out.truncated);
+            assert!(
+                out.text.len() <= limit,
+                "limit {limit} got {}",
+                out.text.len()
+            );
+            if limit >= 18 {
+                let parsed: Value = serde_json::from_str(&out.text).expect("valid json");
+                assert_eq!(parsed["truncated"], Value::Bool(true));
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_enums_and_job_status_reject_invalid_values() {
+        for bad_mode in [r#""tx""#, r#""full_tx""#, r#""armed""#, r#""""#] {
+            assert!(
+                serde_json::from_str::<McpSafetyMode>(bad_mode).is_err(),
+                "expected McpSafetyMode error for {bad_mode}"
+            );
+        }
+        assert!(serde_json::from_str::<JobState>(r#""unknown""#).is_err());
+
+        let nan_status = JobStatus {
+            job_id: JobId("j1".to_string()),
+            state: JobState::Running,
+            kind: "scan".to_string(),
+            progress: Some(f32::NAN),
+            summary: None,
+            artifact_path: None,
+            error: None,
+        };
+        // serde_json emits `null` for non-finite floats (never invalid JSON `NaN`),
+        // and strictly rejects literal `NaN`/`Infinity` tokens on deserialization.
+        let encoded = serde_json::to_string(&nan_status).expect("valid RFC 8259 json");
+        assert!(encoded.contains(r#""progress":null"#), "got {encoded}");
+        let round_tripped: JobStatus = serde_json::from_str(&encoded).expect("valid round-trip");
+        assert_eq!(round_tripped.progress, None);
+        assert!(serde_json::from_str::<JobStatus>(
+            r#"{"jobId":"j1","state":"running","kind":"scan","progress":NaN}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<JobStatus>(
+            r#"{"jobId":"j1","state":"running","kind":"scan","progress":Infinity}"#
+        )
+        .is_err());
     }
 }
