@@ -10,7 +10,8 @@ export interface KeyboardEventLike {
 }
 
 export type StudioShortcutAction =
-  | { type: "step_freq"; direction: -1 | 1; fast: boolean }
+  | { type: "step_freq"; direction: -1 | 1 }
+  | { type: "seek"; direction: -1 | 1 }
   | { type: "toggle_mute" }
   | { type: "escape" }
   | null;
@@ -56,7 +57,7 @@ export function computeSteppedFrequency(
  * Map a keyboard event to a global CQ Studio shortcut action.
  *
  * - `Escape` is always handled so overlays/focus can be dismissed from anywhere.
- * - `ArrowLeft` / `ArrowRight` (`Shift` for 10×) and `M` are ignored when focus
+ * - `ArrowLeft` / `ArrowRight` (step; with `Shift`, seek) and `M` are ignored when focus
  *   is inside `<input>`, `<textarea>`, `<select>`, or contentEditable elements,
  *   or when Ctrl/Meta/Alt modifiers are held.
  */
@@ -73,11 +74,9 @@ export function resolveStudioShortcut(ev: KeyboardEventLike): StudioShortcutActi
     return null;
   }
 
-  if (ev.key === "ArrowLeft") {
-    return { type: "step_freq", direction: -1, fast: Boolean(ev.shiftKey) };
-  }
-  if (ev.key === "ArrowRight") {
-    return { type: "step_freq", direction: 1, fast: Boolean(ev.shiftKey) };
+  if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+    const direction = ev.key === "ArrowLeft" ? -1 : 1;
+    return { type: ev.shiftKey ? "seek" : "step_freq", direction };
   }
   if (ev.key === "m" || ev.key === "M") {
     return { type: "toggle_mute" };

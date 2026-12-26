@@ -134,13 +134,9 @@ body,
 }
 
 .brand-mark {
-  font-family: var(--font-mono);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  padding: 2px 6px;
-  background: var(--brand-mark-bg);
-  color: var(--brand-mark-text);
-  border-radius: var(--radius-sm);
+  display: block;
+  width: 28px;
+  height: 28px;
 }
 
 .brand-title {
@@ -616,17 +612,68 @@ body,
   color: var(--ok);
 }
 
-.shortcut-bar {
+.settings-dialog {
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.settings-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+.settings-head {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 14px;
-  padding: 5px 12px;
+  justify-content: space-between;
+}
+
+.settings-head h2,
+.settings-section h3 {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  box-shadow: var(--panel-shadow);
-  font-size: 10px;
+  font-size: 11px;
+}
+
+.settings-section p {
+  margin: 0;
+}
+
+.settings-row {
+  display: flex;
+  gap: 6px;
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .kbd {
@@ -1167,6 +1214,7 @@ body,
 
 .table-wrap {
   flex: 1;
+  max-height: 360px;
   overflow: auto;
   max-width: 100%;
   -webkit-overflow-scrolling: touch;
@@ -1239,6 +1287,52 @@ th {
 
 .pill-off {
   color: var(--muted);
+}
+
+/* ADS-B radar */
+.radar-stage {
+  display: flex;
+  justify-content: center;
+  padding: 8px;
+  background: var(--bg);
+}
+
+.radar-svg {
+  width: 100%;
+  max-width: 380px;
+}
+
+.radar-grid {
+  fill: none;
+  stroke: var(--border);
+}
+
+.radar-target {
+  fill: var(--accent);
+}
+
+.radar-heading {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.radar-label {
+  fill: var(--text);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.radar-label.muted {
+  fill: var(--muted);
+}
+
+.imagery-slot {
+  display: flex;
+  flex-direction: column;
+}
+
+.imagery-slot[hidden] {
+  display: none;
 }
 
 /* Progressive Satellite Imagery (SIMG) */

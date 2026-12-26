@@ -110,6 +110,8 @@ export default function VfoControls({
 
   const handleFreqKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (!connected || centerFreq === undefined) return;
+    // Shift+Left/Right is the global Seek shortcut: let it bubble.
+    if (e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
     if (e.key === "ArrowUp" || e.key === "ArrowRight") {
       e.preventDefault();
       handleStep(1, e.shiftKey);
@@ -126,7 +128,7 @@ export default function VfoControls({
           className="vfo-readout mono"
           tabIndex={connected && centerFreq !== undefined ? 0 : -1}
           role="spinbutton"
-          aria-label="Center frequency in MHz. Use arrow keys to step, Shift for 10x."
+          aria-label="Center frequency in MHz. Use arrow keys to step, Shift+Up/Down for 10x, Shift+Left/Right to seek."
           aria-valuenow={centerFreq !== undefined && Number.isFinite(centerFreq) ? centerFreq : undefined}
           aria-valuetext={`${formatFreqMhz(centerFreq)} MHz`}
           aria-disabled={!connected || centerFreq === undefined}
@@ -179,7 +181,7 @@ export default function VfoControls({
               type="button"
               className={`step-preset-btn${active ? " step-preset-btn-active" : ""}`}
               aria-pressed={active}
-              title={`Set tuning step to ${preset.label} (Shift+Arrows: ${formatStepLabel(preset.hz * 10)})`}
+              title={`Set tuning step to ${preset.label} (Shift+Up/Down on the readout: ${formatStepLabel(preset.hz * 10)})`}
               onClick={() => setStepHz(preset.hz)}
             >
               {preset.label}
