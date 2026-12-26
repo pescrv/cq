@@ -1093,8 +1093,8 @@ fn run_decode_iq(
         .collect();
     if spec.id == "meteor-lrpt" {
         warnings.push(
-            "the Meteor LRPT demodulator is unfinished: it does not recover frames even from a \
-             clean synthetic signal"
+            "Meteor LRPT stops at frames and packets: images are not decoded, and no complete \
+             pass has been verified yet"
                 .to_string(),
         );
     }
