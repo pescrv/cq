@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="CQ">
+  <title>CQ</title>
+  <!-- One ring, one needle: the open ring is C; the amber tuning needle turns it into Q. -->
+  <rect width="128" height="128" rx="28" fill="#0d1014"/>
+  <g transform="translate(3.09 3.09) scale(0.94)">
+  <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+  <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+  </g>
+</svg>
