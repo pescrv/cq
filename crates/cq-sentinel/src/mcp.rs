@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,9 +43,13 @@ pub struct SessionInfo {
     pub safety_mode: McpSafetyMode,
 }
 
+/// Maximum accepted `session.json` file size (16 KiB) to guard against
+/// corrupted or unexpectedly huge files during discovery.
+const MAX_SESSION_FILE_BYTES: usize = 16 * 1024;
+
 /// Resolve `$XDG_RUNTIME_DIR/cq-sentinel/session.json` with a safe fallback.
 pub fn default_session_path() -> PathBuf {
-    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
         PathBuf::from(runtime)
             .join("cq-sentinel")
             .join("session.json")
@@ -56,10 +60,76 @@ pub fn default_session_path() -> PathBuf {
     }
 }
 
+/// Parse and structurally validate a `session.json` payload.
+fn parse_session_info(raw: &str) -> Option<SessionInfo> {
+    let info: SessionInfo = serde_json::from_str(raw).ok()?;
+    if info.version.trim().is_empty() || info.pid == 0 || info.ws_port == 0 {
+        return None;
+    }
+    if info.rigctl_port == Some(0) {
+        return None;
+    }
+    if !(info.ws_url.starts_with("ws://") || info.ws_url.starts_with("wss://")) {
+        return None;
+    }
+    Some(info)
+}
+
+/// Best-effort check whether `pid` still refers to a live (non-zombie) process.
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if !Path::new("/proc/self").exists() {
+            return true;
+        }
+        let stat_path = format!("/proc/{pid}/stat");
+        let Ok(stat) = fs::read_to_string(stat_path) else {
+            return false;
+        };
+        // Format: "<pid> (<comm>) <state> ..."; comm may contain spaces or ')'.
+        if let Some((_, rest)) = stat.rsplit_once(')') {
+            if let Some(state) = rest.split_whitespace().next() {
+                return !matches!(state, "Z" | "X" | "x");
+            }
+        }
+        true
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 /// Attempt to discover a live `cq-sentinel serve` instance via `session.json`.
-pub fn load_session_info(path: &PathBuf) -> Option<SessionInfo> {
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<SessionInfo>(&raw).ok()
+///
+/// Gracefully returns `None` if the file is missing, not a regular file (e.g. a
+/// directory or FIFO), oversized, unreadable, corrupted, structurally invalid,
+/// or points to a dead PID.
+pub fn load_session_info(path: &Path) -> Option<SessionInfo> {
+    // Reject directories, FIFOs, sockets, and device nodes before opening so
+    // discovery cannot block or hang.
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_SESSION_FILE_BYTES as u64 {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(meta.len().min(MAX_SESSION_FILE_BYTES as u64) as usize);
+    file.take(MAX_SESSION_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > MAX_SESSION_FILE_BYTES {
+        return None;
+    }
+    let raw = std::str::from_utf8(&buf).ok()?;
+    let info = parse_session_info(raw)?;
+    if !is_pid_alive(info.pid) {
+        return None;
+    }
+    Some(info)
 }
 
 pub struct JobEntry {
@@ -1301,5 +1371,153 @@ mod tests {
         assert!(!is_err);
         assert_eq!(id_adsb["bandplan"]["txAllowed"], false);
         assert_eq!(id_adsb["bandplan"]["primaryUse"], "utility");
+    }
+
+    fn sample_session_info(pid: u32) -> SessionInfo {
+        SessionInfo {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            pid,
+            ws_url: "ws://127.0.0.1:5259".to_string(),
+            ws_port: 5259,
+            rigctl_port: Some(4532),
+            thin_stream: false,
+            safety_mode: McpSafetyMode::RxOnly,
+        }
+    }
+
+    fn temp_session_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "cq-sentinel-mcp-session-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn load_session_info_rejects_corrupted_invalid_oversized_and_stale_files() {
+        let dir = temp_session_dir("reject");
+
+        // Missing file and directory path both yield None.
+        assert!(load_session_info(&dir.join("missing.json")).is_none());
+        assert!(load_session_info(&dir).is_none());
+
+        let path = dir.join("session.json");
+
+        // Empty, whitespace-only, truncated JSON, and invalid UTF-8.
+        for bad_bytes in [
+            b"".as_slice(),
+            b"   \n\t  ".as_slice(),
+            br#"{"version":"0.1","pid":"#.as_slice(),
+            &[0xff, 0xfe, 0xfd],
+        ] {
+            fs::write(&path, bad_bytes).expect("write bad bytes");
+            assert!(
+                load_session_info(&path).is_none(),
+                "expected None for malformed session bytes"
+            );
+        }
+
+        // Oversized file (> MAX_SESSION_FILE_BYTES).
+        fs::write(&path, vec![b' '; MAX_SESSION_FILE_BYTES + 1]).expect("write oversized");
+        assert!(load_session_info(&path).is_none());
+
+        // Structurally invalid SessionInfo payloads.
+        let live_pid = std::process::id();
+        let invalid_cases = [
+            SessionInfo {
+                pid: 0,
+                ..sample_session_info(live_pid)
+            },
+            SessionInfo {
+                ws_port: 0,
+                ..sample_session_info(live_pid)
+            },
+            SessionInfo {
+                rigctl_port: Some(0),
+                ..sample_session_info(live_pid)
+            },
+            SessionInfo {
+                version: "   ".to_string(),
+                ..sample_session_info(live_pid)
+            },
+            SessionInfo {
+                ws_url: "http://127.0.0.1:5259".to_string(),
+                ..sample_session_info(live_pid)
+            },
+        ];
+        for bad in &invalid_cases {
+            fs::write(&path, serde_json::to_string(bad).expect("serialize"))
+                .expect("write invalid");
+            assert!(
+                load_session_info(&path).is_none(),
+                "expected None for structurally invalid session: {bad:?}"
+            );
+        }
+
+        // Stale PID (guaranteed non-existent on Linux).
+        #[cfg(target_os = "linux")]
+        {
+            let stale = sample_session_info(u32::MAX);
+            fs::write(&path, serde_json::to_string(&stale).expect("serialize"))
+                .expect("write stale");
+            assert!(
+                load_session_info(&path).is_none(),
+                "stale PID session must be ignored"
+            );
+        }
+
+        // Valid live SessionInfo succeeds.
+        let valid = sample_session_info(live_pid);
+        fs::write(&path, serde_json::to_string(&valid).expect("serialize")).expect("write valid");
+        assert_eq!(load_session_info(&path), Some(valid));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_server_falls_back_gracefully_on_corrupted_or_stale_session() {
+        let dir = temp_session_dir("fallback");
+        let path = dir.join("session.json");
+
+        // Corrupted JSON -> MCP server initializes cleanly with attached == false.
+        fs::write(&path, "{not valid json").expect("write corrupted");
+        let mut corrupt_server = McpServer::new(McpSafetyMode::RxOnly, Some(path.clone()));
+        let init = call_line(
+            &mut corrupt_server,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
+        );
+        assert_eq!(init["result"]["serverInfo"]["attached"], false);
+        let (_, status, is_err) =
+            call_tool(&mut corrupt_server, 2, "rf_status_and_hardware", &json!({}));
+        assert!(!is_err);
+        assert!(status["attachedSession"].is_null());
+        let (_, sentinel, is_err) = call_tool(&mut corrupt_server, 3, "rf_sentinel", &json!({}));
+        assert!(!is_err);
+        assert_eq!(sentinel["running"], false);
+        let (_, panel, is_err) = call_tool(&mut corrupt_server, 4, "rf_panel", &json!({}));
+        assert!(!is_err);
+        assert_eq!(panel["wsUrl"], "ws://127.0.0.1:5259");
+
+        // Valid live SessionInfo -> attached == true and rf_panel inherits wsUrl.
+        let mut valid = sample_session_info(std::process::id());
+        valid.ws_url = "ws://127.0.0.1:6123".to_string();
+        valid.ws_port = 6123;
+        fs::write(&path, serde_json::to_string(&valid).expect("serialize")).expect("write valid");
+        let mut attached_server = McpServer::new(McpSafetyMode::RxOnly, Some(path));
+        let init_ok = call_line(
+            &mut attached_server,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
+        );
+        assert_eq!(init_ok["result"]["serverInfo"]["attached"], true);
+        let (_, panel_ok, is_err) = call_tool(&mut attached_server, 2, "rf_panel", &json!({}));
+        assert!(!is_err);
+        assert_eq!(panel_ok["wsUrl"], "ws://127.0.0.1:6123");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
