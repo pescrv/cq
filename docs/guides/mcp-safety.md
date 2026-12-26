@@ -1,20 +1,22 @@
 # MCP Safety & Threat Model
 
-`cq-sentinel mcp` ships a native **Model Context Protocol (MCP)** server over stdio JSON-RPC 2.0 (Wave 10 on `origin/main` `403afa7`, `208` workspace tests passing). Rather than marketing "AI-powered radio", CQ treats MCP as **deterministic, RX-only RPC** in the lineage of Hamlib's `rigctld`.
+`cq-sentinel mcp` is a **Model Context Protocol** server over stdio JSON-RPC 2.0, designed to be RX-only.
+
+> **Current state (`89fced2`): MCP never touches hardware.** Every RF tool uses the simulator, and there is no `--device` option. `rf_listen` returns a hardcoded `snrDb: 12.4`; `rf_decode` and `rf_satellite` capture only sleep and report completion; `rf_record_replay` just answers `ok`; `rf_satellite` ignores the requested satellite. Do not treat any MCP result as an observation. See the [audit](../qa/WAVE_1_31_AUDIT.md) (A4, A9).
 
 ---
 
 ## Design Lineage: `rigctld` for Modern Clients
 
-Amateur radio has used simple, scriptable control daemons over local sockets for decades (`rigctld` on TCP `:4532`). `cq-sentinel serve` ships a compatible `rigctl` TCP server on `:4532` alongside a pure-Rust RFC 6455 Bridge WebSocket (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames on `:5259`), and `cq-sentinel mcp` auto-attaches to a running daemon via `$XDG_RUNTIME_DIR/cq-sentinel/session.json`. This lets local tools and coding/operator assistants inspect spectrum, decode standard protocols, or schedule satellite captures **without** fragile shell-outs, Python glue, or Node.js wrappers.
+Amateur radio has used simple, scriptable control daemons over local sockets for decades (`rigctld` on TCP `:4532`). `cq-sentinel serve` ships a compatible `rigctl` TCP server on `:4532` alongside a pure-Rust RFC 6455 Bridge WebSocket (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames on `:5259`), and `cq-sentinel mcp` reads `$XDG_RUNTIME_DIR/cq-sentinel/session.json` to report a running daemon (its RF tools still use the simulator). The goal is for assistants to inspect spectrum, decode and schedule captures without shell glue.
 
-Every tool performs deterministic DSP inside `cq-sentinel` and returns bounded, structured JSON (`~4 KB` response cap via `enforce_response_budget`) with async `JobId` handles for operations longer than ~5 seconds.
+Tools return bounded, structured JSON (`~4 KB` response cap via `enforce_response_budget`) with async `JobId` handles for operations longer than ~5 seconds.
 
 ---
 
 ## Defaults: RX-Only + Loopback-TX
 
-| Capability | Default in `cq-sentinel mcp` | Rationale |
+| Capability (design) | Default in `cq-sentinel mcp` | Rationale |
 | :--- | :--- | :--- |
 | Receive / spectrum / demod / decode | Enabled | Read-only observation of RF spectrum. |
 | Satellite prediction & Doppler capture | Enabled (async `JobId`) | Uses `DeviceArbiter` priority leases cleanly. |
@@ -45,12 +47,14 @@ If a client feeds decoded RF strings directly into an LLM context, a malicious t
    - Time-Out Timer (TOT).
    - **500 ms dead-man's switch** — loss of heartbeat immediately drops TX.
 3. **Bounded, deterministic tool outputs:** Decoded tables are deduplicated and capped at `~4 KB` so packet floods cannot exhaust client context windows or hang stdio.
-4. **Lease preemption via `DeviceArbiter`:** `Mcp` holds priority **`1`**, below `Tx (4)`, `SatPass (3)`, and `Ui (2)`. An MCP client cannot hijack a scheduled Meteor/NOAA pass or an active operator session.
+4. **Lease preemption via `DeviceArbiter` (design):** `Mcp` holds priority **`1`**, below `Tx (4)`, `SatPass (3)`, and `Ui (2)`. An MCP client cannot hijack a scheduled Meteor/NOAA pass or an active operator session.
 5. **Local-first transport:** Zero cloud relay, zero accounts, zero telemetry. Run `cq-sentinel mcp` locally or over private Tailscale.
 
 ---
 
 ## Curated MCP Tool Surface (12 Capabilities / 14 Tool Names)
+
+The purposes below are the design. Today none of them reads real RF.
 
 Shipped in `curated_mcp_tools()` (`crates/cq-protocol/src/mcp.rs`) and handled by `cq-sentinel mcp` (`crates/cq-sentinel/src/mcp.rs`):
 
@@ -80,4 +84,4 @@ Shipped in `curated_mcp_tools()` (`crates/cq-protocol/src/mcp.rs`) and handled b
 ## Related Engineering Docs
 
 - [`docs/architecture/device-arbiter-leases.md`](../architecture/device-arbiter-leases.md) — Priority preemption (`Tx > SatPass > Ui > Mcp > IdleScan`) and shared `VfoSlice` math.
-- [`docs/studio/SIDECAR_INTEGRATION.md`](../studio/SIDECAR_INTEGRATION.md) — How `cq-sentinel mcp`, CLI, and CQ Studio share one daemon via `session.json`.
+- [`docs/studio/SIDECAR_INTEGRATION.md`](../studio/SIDECAR_INTEGRATION.md) — Design for how `cq-sentinel mcp`, CLI, and CQ Studio share one daemon via `session.json`.

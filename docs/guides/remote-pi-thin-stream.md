@@ -2,7 +2,7 @@
 
 This guide documents the two supported **CQ V2** deployment topologies and the exact `cq-sentinel` commands used to run them.
 
-> **Release status (Wave 12 — `origin/main` `b901b4f`, `220` workspace tests):** All DSP, WebSocket Bridge framing (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`), `ThinStreamPacket` envelopes, `rigctl` (`:4532`), and `session.json` auto-attach discovery are implemented in `cq-sentinel`. Physical RTL-SDR Blog V4 HIL soak remains pending under `B-03`.
+> **Current state (`89fced2`):** remote viewing gives a waterfall and meters only. `serve` sends **silent audio**, runs **no decoders**, and sends a placeholder image tile. With `rtl_tcp` the waterfall falls behind real time, and several clients steal samples from each other. **Without `--device`, `serve` uses the simulator.** See the [audit](../qa/WAVE_1_31_AUDIT.md).
 
 ---
 
@@ -19,15 +19,15 @@ Run **CQ Studio** (Tauri v2) on a single workstation with the SDR connected dire
 
 How it works:
 
-- **Auto-spawn:** CQ Studio launches its bundled `cq-sentinel` sidecar on `127.0.0.1:5259` automatically when no existing session is active.
-- **`session.json` discovery:** The daemon writes `$XDG_RUNTIME_DIR/cq-sentinel/session.json` with the active WebSocket endpoint, `rigctl` port, and `thin_stream` flag. Both CQ Studio and `cq-sentinel mcp` read this file to attach to the running daemon instead of opening a second hardware handle.
-- **Survives window close:** Closing the CQ Studio window leaves the `cq-sentinel` daemon alive so active recordings, watch rules, or satellite passes continue uninterrupted. Reopening CQ Studio reattaches via `session.json`.
+- **Auto-spawn (desktop bundle pending):** CQ Studio spawns its `cq-sentinel` sidecar on `127.0.0.1:5259` when no session is active. It passes no `--device`, so that sidecar uses the simulator. For real RF, start `serve --device ...` yourself first.
+- **`session.json` discovery:** The daemon writes `$XDG_RUNTIME_DIR/cq-sentinel/session.json` with the active WebSocket endpoint, `rigctl` port, and `thin_stream` flag. CQ Studio reads this file to attach to the running daemon. `cq-sentinel mcp` reads it too, but its RF tools still use the simulator.
+- **Survives window close:** Closing the CQ Studio window leaves the `cq-sentinel` daemon alive. Recording, watch rules and satellite passes are not implemented in `serve` yet. Reopening CQ Studio reattaches via `session.json`.
 
 ---
 
 ## Topology 2: Split Headless Station (Raspberry Pi / Bazzite)
 
-Place a low-power host (**Raspberry Pi 4/5** or **Bazzite** mini-PC) right next to the antenna and run `cq-sentinel serve --thin-stream`. Connect from **CQ Studio** (Desktop or Web) over LAN or **Tailscale**.
+Place a low-power host (**Raspberry Pi 4/5** or **Bazzite** mini-PC) right next to the antenna and run `cq-sentinel serve --thin-stream --device ...`. Connect from **CQ Studio** (Desktop or Web) over LAN or **Tailscale**.
 
 ```text
 [SDR USB] ──▶ [Pi 4/5 or Bazzite: cq-sentinel serve --thin-stream]
@@ -40,17 +40,11 @@ Place a low-power host (**Raspberry Pi 4/5** or **Bazzite** mini-PC) right next 
 
 ### Bandwidth Savings
 
-Raw 8-bit IQ at `2.4 MSPS` consumes roughly **38 Mbps** (~4.8 MB/s) continuously. With `--thin-stream`, `cq-sentinel` wraps binary frames in `ThinStreamPacket` envelopes and enforces a per-second byte budget, cutting sustained link usage to roughly **80–300 KB/s** — comfortable over Wi-Fi, Tailscale, or cellular backhaul.
+Raw 8-bit IQ at `2.4 MSPS` consumes roughly **38 Mbps** (~4.8 MB/s) continuously. With `--thin-stream`, `cq-sentinel` wraps binary frames in `ThinStreamPacket` envelopes and enforces a per-second byte budget, with a design target of **80–300 KB/s**. Real link usage has not been measured.
 
-### Why Desktop and Web Render Identically
+### Desktop and Web
 
-All DSP, demodulation, waterfall FFTs, and image decoding run on the `cq-sentinel` daemon next to the antenna — not inside the browser or Tauri webview. Because the daemon emits the exact same binary frames to every connected client, **CQ Studio Desktop and Web are 100% identical** for:
-
-- **`SIMG`** — Progressive **Meteor-M2 LRPT** and **NOAA APT** image strips
-- **`SFFT`** — Spectrum and waterfall bins
-- **`SAUD`** — Demodulated audio frames
-- **`SMTR`** — Signal meter / RSSI / SNR telemetry
-- **`SCON`** — Constellation / phase plot samples
+Both receive the same frames from the daemon: `SFFT` (spectrum), `SMTR` (meter) and `SCON` (constellation) carry RF; `SAUD` (audio, zeros) and `SIMG` (image, fixed tile) are placeholders.
 
 ---
 
@@ -61,7 +55,10 @@ All DSP, demodulation, waterfall FFTs, and image decoding run on the `cq-sentine
 Bind to the host's Tailscale IP (preferred) or LAN IP rather than exposing it publicly:
 
 ```bash
+rtl_tcp -a 127.0.0.1 -p 1234 &
 cq-sentinel serve \
+  --device rtl_tcp://127.0.0.1:1234 \
+  --freq 100000000 \
   --host <tailscale-ip> \
   --port 5259 \
   --rigctl-host <tailscale-ip> \
@@ -73,6 +70,8 @@ Useful flags:
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
+| `--device <URI>` | simulator | `rtl_tcp://host:port`, `pluto://`, `spyserver://`, `sigmf://path` |
+| `--freq` / `--sample-rate` | — | Initial tuning |
 | `--host` | `127.0.0.1` | WebSocket Bridge bind address |
 | `--port` | `5259` | WebSocket Bridge port |
 | `--rigctl-host` | `127.0.0.1` | Hamlib `rigctl` TCP bind address |
@@ -94,7 +93,7 @@ Replace `127.0.0.1` with `<tailscale-ip>` when connecting from another machine.
 
 ### Run the MCP server (stdio auto-attach)
 
-`cq-sentinel mcp` runs in RX-only safety mode over stdio JSON-RPC 2.0 and automatically attaches to a running daemon via `session.json`:
+`cq-sentinel mcp` runs in RX-only safety mode over stdio JSON-RPC 2.0 and reads `session.json` to find a running daemon. Its RF tools use the simulator regardless:
 
 ```bash
 cq-sentinel mcp
@@ -117,8 +116,8 @@ cq-sentinel mcp --session /path/to/session.json
 ## Current Caveats
 
 - **Meteor-M2 LRPT is Experimental:** Live LRPT decoding still requires validation across **≥ 5 real satellite passes** against SatDump under `B-03` before being marked stable.
-- **Browser Opus decoding:** Future WAN Thin-Stream audio will use browser-side Opus decoding; verify client codec support if targeting low-bitrate remote audio over the web.
-- **Physical Blog V4 HIL soak pending (`B-03`):** Hardware-in-the-loop verification with a physical RTL-SDR Blog V4 (`hw-rtlsdr-c`) is still pending.
+- **No audio codec:** there is no Opus encoding or decoding yet.
+- **No native USB:** `hw-rtlsdr-c` is not reachable; use `rtl_tcp`.
 - **TX safety:** `cq-sentinel serve` enforces RX-only safety mode and rejects RF TX requests.
 
 ---

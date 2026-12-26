@@ -6,6 +6,14 @@
 - **Toolchain:** `rustc 1.100.1`
 - **Physical SDR hardware:** `RTLSDRBlog, Blog V4L, SN: 00000001` (`0bda:2838`)
 
+> **Correction note, 2026-12-26** (from the [audit](WAVE_1_31_AUDIT.md)). The observations below are kept as recorded; some were overstated.
+>
+> - **`tune` (row 4):** every mode used a 12.5 kHz NFM channel, so "WFM" was demodulated at 64 kHz, too narrow for broadcast FM. The WAV shows that samples were captured, not that FM audio was demodulated correctly.
+> - **`mcp` (row 9):** the MCP server only uses the simulator. This check never touched RF.
+> - **`watch` (row 8):** `watch` reads no samples and its ticks are simulated. This check never touched RF.
+> - **`record`, `serve` (rows 7, 10):** neither had a `--device` path in use at this baseline (see bug 3 for `record`), so these ran on the simulator, not the dongle.
+> - **`sat` (row 6):** passes are predicted from the TLE epoch (January 2025), not from the current time.
+
 ## Build & Test Baseline
 
 | Metric | Result |
