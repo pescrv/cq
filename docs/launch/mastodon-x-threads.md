@@ -1,36 +1,29 @@
 # Drafts: `mastodon.radio` & X Threads
 
-> Only publish once real hardware runs are recorded (20–30 s clips, zero Sandbox waterfalls presented as real RF).
+> **Draft, not publishable.** Corrected to the state at `89fced2` ([audit](../qa/WAVE_1_31_AUDIT.md)). Do not publish until the repo is public and real clips exist. Anything listed as planned is not implemented.
 
 ---
 
-## `mastodon.radio` Post (Single + Clip)
+## `mastodon.radio` Post
 
-Plug in an RTL-SDR Blog V4, run `cq-sentinel doctor`, watch the live waterfall, and decode real APRS / FT8 from a single ~15 MB Rust binary.
+CQ is an early Rust SDR engine (`cq-sentinel`) for the RTL-SDR Blog V4 via `rtl_tcp`, with an optional web UI. Spectrum, scan, IQ recording and ADS-B work; a lot is still unfinished. AGPL-3.0-or-later (`cq-protocol` MIT/Apache-2.0).
 
-- AGPL-3.0-or-later (`cq-protocol` MIT/Apache-2.0)
-- `0 dropped blocks` over 60 min @ `2.4 MSPS` (Blog V4 soak)
-- Benchmarks vs `WSJT-X`, `Dire Wolf`, `readsb`, `SatDump` with downloadable SigMF fixtures
-- Huge thanks to all those upstream projects + `SDR++`, `rtl-sdr-blog`, `Hamlib`, `SoapySDR`
-
-`https://cqradio.dev` · `https://github.com/pescrv/cq`
+`https://github.com/pescrv/cq`
 
 #amateurradio #hamradio #sdr #rtlsdr #rustlang
 
 ---
 
-## X / Short Thread (4 Posts)
+## X / Short Thread
 
-1/ I built **CQ** (`cq-sentinel`) so I could stop chaining `sdrpp` + `ffmpeg` + `satdump` + Python on a Raspberry Pi. One ~15 MB Rust binary, 0 external runtime deps, built for RTL-SDR Blog V4 stability.
-[Attach 20–30 s real-hardware clip: plug in V4 → `doctor` → live waterfall → real APRS/FT8 decode]
+1/ I'm building **CQ**, a single Rust binary to replace my chain of SDR scripts on a Raspberry Pi. Early stage.
 
-2/ Architecture highlights:
-- Lock-free IQ ring buffer (`0 dropped blocks` in 60-min @ `2.4 MSPS` soak)
-- `DeviceArbiter` lease model for multi-VFO sharing
-- Deterministic RX-only RPC/MCP (in the lineage of `rigctld` / Hamlib)
-- Optional Tauri v2 desktop UI (`CQ Studio`) bundling the exact same binary
+2/ Today:
+- Works: `spectrum`, `scan`, `record` on real hardware via `rtl_tcp`; ADS-B decoding from a real capture.
+- Partial: APRS (55/100 on Dire Wolf `gen_packets` rising-noise audio), FT8 (WSJT-X `ft8sim`: 10/10 at -15 dB, 2/10 at -18 dB); waterfall in CQ Studio.
+- Not yet: live audio and decoders in `serve`, MCP on real hardware, `watch`, native USB, soak test, signed releases.
 
-3/ Credibility over hype: reproducible `benchmarks/` with downloadable SigMF captures vs `WSJT-X` (`jt9`), `Dire Wolf` (WA8LMF CD), `readsb`/`dump1090`, and `SatDump` — plus an honest "what does NOT work yet" matrix.
+3/ Planned: audio and decoders in the daemon, native USB, a 60-minute zero-drop soak, published comparisons with `jt9`, Dire Wolf, `readsb` and SatDump.
 
-4/ AGPL-3.0-or-later (`cq-protocol` MIT/Apache-2.0). Forever free, account-free, zero-telemetry core. Standing on the shoulders of **SDR++**, **rtl-sdr-blog**, **WSJT-X**, **Dire Wolf**, **SatDump**, **readsb**, **SoapySDR**, and **Hamlib**.
-https://cqradio.dev · https://github.com/pescrv/cq
+4/ Thanks to **SDR++**, **rtl-sdr-blog**, **WSJT-X**, **Dire Wolf**, **SatDump**, **readsb**, **SoapySDR** and **Hamlib**.
+https://github.com/pescrv/cq

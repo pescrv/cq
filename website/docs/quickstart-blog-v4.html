@@ -51,12 +51,8 @@
       </p>
 
       <div class="callout">
-        <strong>Wave 10 note (<code>origin/main</code> <code>403afa7</code>, 208 workspace tests):</strong> <code>cq-sentinel</code> ships
-        <code>doctor [--json] [--fix]</code>, <code>spectrum</code>, <code>tune</code>, <code>scan</code>, <code>decode</code>,
-        <code>record</code>, <code>sat</code>, <code>watch</code>, RX-only <code>mcp</code>, and <code>serve</code>
-        (RFC 6455 Bridge WS with exhaustive <code>41/41</code> <code>BridgeRpcCall</code> dispatch + <code>rigctl</code> TCP <code>:4532</code>).
-        <code>doctor --fix</code> emits a non-destructive dry-run remediation plan without modifying system files. Live <code>rtl-sdr-blog</code>
-        capture (<code>hw-rtlsdr-c</code>) remains pending physical HIL (<code>B-03</code>).
+        <strong>State at <code>89fced2</code>:</strong> the dongle is reachable only through <code>rtl_tcp</code>; native USB
+        is not implemented. Without <code>--device</code>, every command (including <code>serve</code>) uses the built-in simulator.
       </div>
 
       <h2>Linux (Debian / Ubuntu / Fedora / Arch)</h2>
@@ -78,7 +74,7 @@ sudo update-initramfs -u   # Debian/Ubuntu</code></pre>
       <ul>
         <li><strong>Power &amp; thermals:</strong> Use an official PSU or powered USB hub for steady 2.048&ndash;2.4 MSPS sampling.</li>
         <li><strong>USB 3.0 noise:</strong> Keep the dongle on a short shielded extension away from USB 3.0 SSD cables and Wi-Fi antennas.</li>
-        <li><strong>Systemd (optional):</strong> Install <code>packaging/linux/cq-sentinel.service</code> (<code>NoNewPrivileges=true</code>, <code>ProtectSystem=strict</code>, <code>SupplementaryGroups=plugdev</code>); live USB capture remains pending <code>B-03</code>.</li>
+        <li><strong>Systemd (optional):</strong> Install <code>packaging/linux/cq-sentinel.service</code> (<code>NoNewPrivileges=true</code>, <code>ProtectSystem=strict</code>, <code>SupplementaryGroups=plugdev</code>). It runs <code>watch --config</code>, which is not implemented, so the unit does not work yet.</li>
       </ul>
 
       <h2>macOS (Apple Silicon &amp; Intel)</h2>
@@ -93,6 +89,12 @@ xcode-select --install</code></pre>
         <li>Select <code>Bulk-In, Interface (Interface 0)</code> with USB ID <code>0BDA 2838</code>. <strong>Never</strong> pick Composite Parent or Interface 1.</li>
         <li>Set the target driver to <code>WinUSB</code> and click <strong>Replace Driver</strong>.</li>
       </ol>
+
+      <h2>Use the dongle</h2>
+      <p>Start a V4-capable <code>rtl_tcp</code>, then pass it with <code>--device</code>:</p>
+      <pre><code>rtl_tcp -a 127.0.0.1 -p 1234
+cq-sentinel spectrum --freq 100000000 --device rtl_tcp://127.0.0.1:1234 --json
+cq-sentinel serve --device rtl_tcp://127.0.0.1:1234 --freq 100000000</code></pre>
 
       <h2>Run <code>cq-sentinel doctor --json</code></h2>
       <pre><code>cargo run -p cq-sentinel -- doctor --json</code></pre>

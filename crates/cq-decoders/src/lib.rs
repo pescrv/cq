@@ -72,6 +72,171 @@ impl DecoderSpec {
     }
 }
 
+/// Receive-chain output a decoder consumes through `push_audio_or_iq` / `decode_window`.
+///
+/// [`DecoderSpec::input`] is the single declaration of this contract: anything that owns raw IQ
+/// (CLI, `serve`, MCP) must demodulate to the declared kind and rate before feeding the decoder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DecoderInput {
+    /// Unfiltered FM discriminator output (instantaneous frequency), `+1.0` at
+    /// `full_scale_hz` above the channel centre.
+    FmDiscriminator {
+        sample_rate_hz: u32,
+        bandwidth_hz: u32,
+        full_scale_hz: f32,
+        shaping: DiscriminatorShaping,
+    },
+    /// FM-demodulated audio without de-emphasis, `±1.0` at `full_scale_hz` deviation.
+    FmAudio {
+        sample_rate_hz: u32,
+        bandwidth_hz: u32,
+        full_scale_hz: f32,
+    },
+    /// AM envelope normalized to the mean carrier level (`1 + m(t)`).
+    AmEnvelope {
+        sample_rate_hz: u32,
+        bandwidth_hz: u32,
+    },
+    /// Upper-sideband audio covering `low_hz..=high_hz` above the dial frequency. The dial sits
+    /// `dial_offset_hz` from the requested frequency (zero for FT8/FT4, negative for CW so that
+    /// a carrier exactly on the requested frequency lands mid-passband).
+    UsbAudio {
+        sample_rate_hz: u32,
+        low_hz: f32,
+        high_hz: f32,
+        dial_offset_hz: f32,
+    },
+    /// Interleaved complex baseband `[I0, Q0, I1, Q1, ...]` centred on the signal.
+    ComplexIq {
+        sample_rate_hz: u32,
+        bandwidth_hz: u32,
+        /// Scale to unit RMS because the decoder's loop gains depend on signal amplitude.
+        normalize_power: bool,
+    },
+}
+
+/// Post-discriminator pulse shaping expected before symbol slicing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DiscriminatorShaping {
+    /// The decoder has its own matched filter.
+    None,
+    /// Low-pass at the given cutoff, for decoders that slice raw samples.
+    LowPass { cutoff_hz: f32 },
+    /// Root-raised-cosine matched filter.
+    RootRaisedCosine { symbol_rate_hz: f32, alpha: f32 },
+}
+
+impl DecoderInput {
+    /// Short name used in CLI/MCP output.
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::FmDiscriminator { .. } => "fm_discriminator",
+            Self::FmAudio { .. } => "fm_audio",
+            Self::AmEnvelope { .. } => "am_envelope",
+            Self::UsbAudio { .. } => "usb_audio",
+            Self::ComplexIq { .. } => "complex_iq",
+        }
+    }
+
+    /// RF bandwidth the front end has to pass, in Hz.
+    pub fn rf_bandwidth_hz(&self) -> f64 {
+        match *self {
+            Self::FmDiscriminator { bandwidth_hz, .. }
+            | Self::FmAudio { bandwidth_hz, .. }
+            | Self::AmEnvelope { bandwidth_hz, .. }
+            | Self::ComplexIq { bandwidth_hz, .. } => f64::from(bandwidth_hz),
+            Self::UsbAudio {
+                low_hz, high_hz, ..
+            } => f64::from(high_hz - low_hz),
+        }
+    }
+}
+
+impl DecoderSpec {
+    /// Declares what this decoder's sample input really is. Rates are the native rates of the
+    /// decoder modules, so none of them has to fall back to its internal linear resampler.
+    pub fn input(&self) -> DecoderInput {
+        match self.id {
+            // 9600 bps GMSK, h = 0.5: +/-2.4 kHz. 5 samples/bit.
+            "ais" => DecoderInput::FmDiscriminator {
+                sample_rate_hz: ais::DEMOD_SR_HZ,
+                bandwidth_hz: 18_000,
+                full_scale_hz: 2_400.0,
+                shaping: DiscriminatorShaping::None,
+            },
+            // Direct FSK +/-4.5 kHz at 512/1200/2400 bps; the decoder slices raw samples.
+            "pocsag" => DecoderInput::FmDiscriminator {
+                sample_rate_hz: 24_000,
+                bandwidth_hz: 16_000,
+                full_scale_hz: 4_500.0,
+                shaping: DiscriminatorShaping::LowPass { cutoff_hz: 2_000.0 },
+            },
+            // 4FSK: outer symbols +/-1944 Hz are sliced at +/-0.75.
+            "dmr" => DecoderInput::FmDiscriminator {
+                sample_rate_hz: 48_000,
+                bandwidth_hz: 12_500,
+                full_scale_hz: 1_944.0 / 0.75,
+                shaping: DiscriminatorShaping::RootRaisedCosine {
+                    symbol_rate_hz: 4_800.0,
+                    alpha: 0.2,
+                },
+            },
+            "aprs" => DecoderInput::FmAudio {
+                sample_rate_hz: aprs::DEMOD_SR_HZ,
+                bandwidth_hz: 14_000,
+                full_scale_hz: 5_000.0,
+            },
+            "acars" => DecoderInput::AmEnvelope {
+                sample_rate_hz: acars::AUDIO_SR_HZ,
+                bandwidth_hz: 9_000,
+            },
+            // The 9960 Hz +/-480 Hz subcarrier has to survive.
+            "vor" => DecoderInput::AmEnvelope {
+                sample_rate_hz: 48_000,
+                bandwidth_hz: 25_000,
+            },
+            "ft8" | "ft4" => DecoderInput::UsbAudio {
+                sample_rate_hz: ft8::AUDIO_SR_HZ,
+                low_hz: 100.0,
+                high_hz: 3_100.0,
+                dial_offset_hz: 0.0,
+            },
+            "cw" => DecoderInput::UsbAudio {
+                sample_rate_hz: cw::AUDIO_SR_HZ,
+                low_hz: 250.0,
+                high_hz: 2_750.0,
+                dial_offset_hz: -1_500.0,
+            },
+            // The decoder interpolates the envelope linearly, which smears the 0.5 us chips
+            // of a 2 MSPS capture; band-limited interpolation has to happen before that.
+            "adsb" => DecoderInput::ComplexIq {
+                sample_rate_hz: 4_000_000,
+                bandwidth_hz: 1_800_000,
+                normalize_power: false,
+            },
+            // 15 samples per 4160 Hz APT word; +/-17 kHz deviation plus Doppler.
+            "noaa-apt" => DecoderInput::ComplexIq {
+                sample_rate_hz: 62_400,
+                bandwidth_hz: 46_000,
+                normalize_power: false,
+            },
+            // 4 samples per 72 kBd symbol.
+            "meteor-lrpt" => DecoderInput::ComplexIq {
+                sample_rate_hz: 288_000,
+                bandwidth_hz: 130_000,
+                normalize_power: true,
+            },
+            // One sample per chip at 125 kHz.
+            "lora" => DecoderInput::ComplexIq {
+                sample_rate_hz: 125_000,
+                bandwidth_hz: 125_000,
+                normalize_power: false,
+            },
+            other => unreachable!("decoder '{other}' has no declared input kind"),
+        }
+    }
+}
+
 /// Normalized event emitted by any decoder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecodedEvent {
@@ -85,7 +250,14 @@ pub struct DecodedEvent {
 /// Trait implemented by continuous streaming decoders (ADS-B, APRS, AIS, CW, POCSAG, NOAA APT, etc.).
 pub trait StreamingDecoder: Send {
     fn spec(&self) -> &DecoderSpec;
+    /// Feeds samples of the kind declared by [`DecoderSpec::input`].
     fn push_audio_or_iq(&mut self, samples: &[f32], sample_rate_hz: u32) -> Vec<DecodedEvent>;
+    /// Emits messages still buffered when the stream ends.
+    fn flush_events(&mut self) -> Vec<DecodedEvent> {
+        Vec::new()
+    }
+    /// Tells decoders whose output depends on the RF channel which one they are listening to.
+    fn set_channel_freq_hz(&mut self, _freq_hz: u64) {}
     fn reset(&mut self);
 }
 
@@ -315,6 +487,23 @@ mod tests {
             let dec = reg.create_utc_windowed(id).expect("utc windowed factory");
             assert_eq!(dec.spec().id, id);
             assert_eq!(dec.spec().status, DecoderStatus::Experimental);
+        }
+    }
+
+    #[test]
+    fn every_registered_decoder_declares_a_consistent_input() {
+        for spec in DecoderRegistry.all() {
+            let input = spec.input();
+            let bw = input.rf_bandwidth_hz();
+            assert!(bw > 0.0, "{}: {input:?}", spec.id);
+            let rate = match input {
+                DecoderInput::FmDiscriminator { sample_rate_hz, .. }
+                | DecoderInput::FmAudio { sample_rate_hz, .. }
+                | DecoderInput::AmEnvelope { sample_rate_hz, .. }
+                | DecoderInput::UsbAudio { sample_rate_hz, .. }
+                | DecoderInput::ComplexIq { sample_rate_hz, .. } => sample_rate_hz,
+            };
+            assert!(f64::from(rate) >= bw, "{}: {input:?}", spec.id);
         }
     }
 

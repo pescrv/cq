@@ -176,6 +176,17 @@ fn subcarrier_snr_db(samples: &[f32], sample_rate_hz: f64) -> f64 {
 
 /// Extracts a 1020 Hz Morse station identifier from composite VOR baseband audio.
 pub fn decode_morse_id_1020hz(samples: &[f32], sample_rate_hz: u32) -> Option<String> {
+    read_morse_id(samples, sample_rate_hz).map(|id| id.text)
+}
+
+/// Morse text plus whether keying touched the edges of the buffer it was read from.
+struct MorseId {
+    text: String,
+    cut_at_start: bool,
+    cut_at_end: bool,
+}
+
+fn read_morse_id(samples: &[f32], sample_rate_hz: u32) -> Option<MorseId> {
     if samples.is_empty() || sample_rate_hz < 4_000 || !samples.iter().all(|x| x.is_finite()) {
         return None;
     }
@@ -262,7 +273,14 @@ pub fn decode_morse_id_1020hz(samples: &[f32], sample_rate_hz: u32) -> Option<St
     if trimmed.is_empty() {
         None
     } else {
-        Some(trimmed.to_string())
+        let touches_edge = |run: Option<&(bool, usize)>| {
+            run.is_none_or(|&(on, len)| on || (len as f64) < word_gap_thresh)
+        };
+        Some(MorseId {
+            text: trimmed.to_string(),
+            cut_at_start: touches_edge(runs.first()),
+            cut_at_end: touches_edge(runs.last()),
+        })
     }
 }
 
@@ -480,11 +498,32 @@ pub fn synthesize_vor_composite(
     out
 }
 
+/// Seconds of audio searched for the Morse identifier. Stations repeat it at least every 30 s
+/// and usually every 7-10 s, so a one-second bearing window never holds a whole one.
+const IDENT_HISTORY_SEC: usize = 24;
+
+/// Finds an identifier in `audio` that was not cut by the edges of the buffer.
+fn complete_ident(audio: &[f32], sample_rate_hz: u32) -> Option<String> {
+    // The carrier level would leak into the 10 ms tone detector.
+    let mean = audio.iter().map(|&x| f64::from(x)).sum::<f64>() / audio.len().max(1) as f64;
+    let ac: Vec<f32> = audio.iter().map(|&x| x - mean as f32).collect();
+    let id = read_morse_id(&ac, sample_rate_hz)?;
+    let words: Vec<&str> = id.text.split_whitespace().collect();
+    let first = usize::from(id.cut_at_start);
+    let last = words.len().checked_sub(usize::from(id.cut_at_end))?;
+    words
+        .get(first..last)?
+        .iter()
+        .find(|w| (2..=4).contains(&w.len()))
+        .map(|w| (*w).to_string())
+}
+
 /// Clean-room VOR streaming decoder operating on composite AM-demodulated baseband audio.
 pub struct VorDecoder {
     spec: DecoderSpec,
     window_sec: f64,
     buffer: Vec<f32>,
+    ident_audio: Vec<f32>,
     buffered_sr: u32,
     reading_count: u64,
     elapsed_sec: f64,
@@ -505,6 +544,7 @@ impl VorDecoder {
             spec,
             window_sec,
             buffer: Vec::new(),
+            ident_audio: Vec::new(),
             buffered_sr: 0,
             reading_count: 0,
             elapsed_sec: 0.0,
@@ -522,6 +562,7 @@ impl VorDecoder {
         }
         if self.buffered_sr != sample_rate_hz {
             self.buffer.clear();
+            self.ident_audio.clear();
             self.buffered_sr = sample_rate_hz;
         }
         self.buffer.extend_from_slice(samples);
@@ -532,7 +573,12 @@ impl VorDecoder {
         let mut out = Vec::new();
         while self.buffer.len() >= win_len {
             let chunk: Vec<f32> = self.buffer.drain(..win_len).collect();
-            if let Some(reading) = analyze_vor_composite(&chunk, sample_rate_hz) {
+            self.ident_audio.extend_from_slice(&chunk);
+            let keep = sample_rate_hz as usize * IDENT_HISTORY_SEC;
+            let excess = self.ident_audio.len().saturating_sub(keep);
+            self.ident_audio.drain(..excess);
+            if let Some(mut reading) = analyze_vor_composite(&chunk, sample_rate_hz) {
+                reading.station_id = complete_ident(&self.ident_audio, sample_rate_hz);
                 self.reading_count += 1;
                 out.push(reading);
             }
@@ -599,6 +645,7 @@ impl StreamingDecoder for VorDecoder {
 
     fn reset(&mut self) {
         self.buffer.clear();
+        self.ident_audio.clear();
         self.buffered_sr = 0;
         self.reading_count = 0;
         self.elapsed_sec = 0.0;

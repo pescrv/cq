@@ -456,6 +456,23 @@ fn update_channel_tracker(
     emitted
 }
 
+impl CwDecoder {
+    fn event(&self, d: &CwDecode, ts: f64) -> DecodedEvent {
+        DecodedEvent {
+            decoder_id: self.spec.id.to_string(),
+            timestamp_utc: format!("{ts:.3}s"),
+            freq_hz: self.spec.default_freq_r1_hz,
+            snr_db_x10: Some((d.snr_db * 10.0).round() as i32),
+            payload: serde_json::json!({
+                "audio_hz": d.audio_hz,
+                "wpm": d.wpm,
+                "callsign": d.callsign,
+                "text": d.text,
+            }),
+        }
+    }
+}
+
 impl StreamingDecoder for CwDecoder {
     fn spec(&self) -> &DecoderSpec {
         &self.spec
@@ -468,18 +485,15 @@ impl StreamingDecoder for CwDecoder {
         }
         self.process_audio(samples, sample_rate_hz)
             .into_iter()
-            .map(|d| DecodedEvent {
-                decoder_id: self.spec.id.to_string(),
-                timestamp_utc: format!("{ts:.3}s"),
-                freq_hz: self.spec.default_freq_r1_hz,
-                snr_db_x10: Some((d.snr_db * 10.0).round() as i32),
-                payload: serde_json::json!({
-                    "audio_hz": d.audio_hz,
-                    "wpm": d.wpm,
-                    "callsign": d.callsign,
-                    "text": d.text,
-                }),
-            })
+            .map(|d| self.event(&d, ts))
+            .collect()
+    }
+
+    fn flush_events(&mut self) -> Vec<DecodedEvent> {
+        let ts = self.elapsed_sec;
+        self.flush()
+            .into_iter()
+            .map(|d| self.event(&d, ts))
             .collect()
     }
 

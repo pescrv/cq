@@ -40,3 +40,7 @@ The libraries are largely real. The product layer that joins them is largely stu
 - "FT8 -19.0 dB": measured about -15 dB.
 - "`hw-rtlsdr-c` active", "60-min 0-dropout" capability, and `sat predict`, `scan --band`, `watch --config` in the README: not implemented.
 - "Golden oracle": the vectors come from our own encoders, so they cannot catch shared misunderstandings.
+
+## Follow-up
+
+- 2026-12-26, W32-2 (`c3aef80`): A5, A6, A9, A12 and A13 fixed in the CLI. A4 contained: MCP no longer invents results but still has no hardware access. AIS had never been able to read a real ship (bytes were bit-reversed, and our test encoder shared the mistake).
