@@ -89,10 +89,22 @@ export default function ProgressiveImagePanel({ tile, connected }: ProgressiveIm
               ? `${stats.width}×${stats.height} · ${stats.channels}ch · #${stats.seq}${stats.isFinal ? " FINAL" : ""}`
               : "NOAA APT / Meteor-M2 LRPT"}
           </span>
-          <button type="button" className="btn btn-xs" onClick={handleExportPng} disabled={!stats}>
+          <button
+            type="button"
+            className="btn btn-xs"
+            onClick={handleExportPng}
+            disabled={!stats}
+            aria-label="Export satellite imagery as PNG"
+          >
             PNG
           </button>
-          <button type="button" className="btn btn-xs" onClick={clearCanvas} disabled={!stats}>
+          <button
+            type="button"
+            className="btn btn-xs"
+            onClick={clearCanvas}
+            disabled={!stats}
+            aria-label="Clear satellite imagery canvas"
+          >
             Clear
           </button>
         </div>
@@ -102,6 +114,12 @@ export default function ProgressiveImagePanel({ tile, connected }: ProgressiveIm
         <canvas
           ref={canvasRef}
           className={`simg-canvas${stats ? "" : " simg-canvas-hidden"}`}
+          role="img"
+          aria-label={
+            stats
+              ? `Progressive satellite image ${stats.width} by ${stats.height} pixels, ${stats.channels} channels, sequence ${stats.seq}`
+              : "Progressive satellite image canvas awaiting SIMG tiles"
+          }
         />
         {!stats && (
           <div className="simg-empty muted">
