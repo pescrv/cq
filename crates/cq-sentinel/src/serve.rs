@@ -29,8 +29,16 @@ use cq_protocol::{
 };
 use serde_json::{json, Value};
 
+use crate::cli_ops::open_source;
+use crate::input::{resolve_device_uri, DeviceUri};
 use crate::mcp::{default_session_path, SessionInfo};
 use crate::ws::{self, WsMessage};
+
+/// Default center frequency in Hz when `serve --freq` is omitted.
+pub const DEFAULT_SERVE_FREQ_HZ: u64 = 145_775_000;
+
+/// Default sample rate in Hz when `serve --sample-rate` is omitted.
+pub const DEFAULT_SERVE_SAMPLE_RATE_HZ: u32 = 2_048_000;
 
 /// Configuration for `cq-sentinel serve`.
 #[derive(Debug, Clone)]
@@ -43,6 +51,9 @@ pub struct ServeConfig {
     pub thin_stream: bool,
     pub session_path: Option<PathBuf>,
     pub json_ready: bool,
+    pub device: Option<String>,
+    pub center_freq_hz: Option<u64>,
+    pub sample_rate_hz: Option<u32>,
 }
 
 /// Handle for triggering deterministic graceful shutdown of [`run_serve_with_shutdown`].
@@ -128,13 +139,46 @@ pub struct ServeState {
 }
 
 impl ServeState {
-    #[allow(clippy::too_many_lines)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(ws_port: u16, rigctl_host: String, rigctl_port: u16, enable_rigctl: bool) -> Self {
-        let sim = SimDevice::multi_carrier_preset(145_775_000, 2_048_000, cq_hw::DEFAULT_SIM_SEED);
+        let sim = SimDevice::multi_carrier_preset(
+            DEFAULT_SERVE_FREQ_HZ,
+            DEFAULT_SERVE_SAMPLE_RATE_HZ,
+            cq_hw::DEFAULT_SIM_SEED,
+        );
+        Self::new_with_source(
+            ws_port,
+            rigctl_host,
+            rigctl_port,
+            enable_rigctl,
+            Box::new(sim),
+            DEFAULT_SERVE_FREQ_HZ,
+            DEFAULT_SERVE_SAMPLE_RATE_HZ,
+        )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub fn new_with_source(
+        ws_port: u16,
+        rigctl_host: String,
+        rigctl_port: u16,
+        enable_rigctl: bool,
+        source: Box<dyn SdrBackend>,
+        center_freq_hz: u64,
+        sample_rate_hz: u32,
+    ) -> Self {
+        let dev_info = source.info().clone();
+        let dev_id = dev_info.id.clone();
         let mut arbiter = DeviceArbiter::new();
-        arbiter.register_device(sim.info().clone());
+        arbiter.register_device(dev_info);
         let active_lease_id = arbiter
-            .acquire_lease("sim:0", "serve", LeasePriority::Ui, 145_775_000, 2_048_000)
+            .acquire_lease(
+                &dev_id,
+                "serve",
+                LeasePriority::Ui,
+                center_freq_hz,
+                sample_rate_hz,
+            )
             .ok()
             .map(|(lease, _)| lease.lease_id);
 
@@ -156,9 +200,9 @@ impl ServeState {
             ws_port,
             clients: 0,
             running: true,
-            center_freq_hz: 145_775_000.0,
-            sample_rate_hz: 2_048_000.0,
-            view_bandwidth: 2_048_000.0,
+            center_freq_hz: center_freq_hz as f64,
+            sample_rate_hz: f64::from(sample_rate_hz),
+            view_bandwidth: f64::from(sample_rate_hz),
             view_offset: 0.0,
             fft_min: -110.0,
             fft_max: -10.0,
@@ -181,7 +225,7 @@ impl ServeState {
                 fmnr_enabled: Some(false),
                 high_pass: Some(false),
             },
-            selected_source: "sim:0".to_string(),
+            selected_source: dev_id,
             source_params: BTreeMap::new(),
             frontend: FrontendConfigureParams {
                 decimation: Some(1),
@@ -233,8 +277,8 @@ impl ServeState {
                 backend: TxBackend::Loopback,
                 available_backends: vec![TxBackend::Loopback],
                 mode: TxModMode::Cw,
-                freq_hz: 145_775_000.0,
-                sample_rate_hz: 2_048_000.0,
+                freq_hz: center_freq_hz as f64,
+                sample_rate_hz: f64::from(sample_rate_hz),
                 tx_gain_db: 0.0,
                 cw_wpm: 20,
                 tot_sec: TxSafetyInterlock::DEFAULT_TOT_SECS,
@@ -252,7 +296,7 @@ impl ServeState {
             audio_vfo: Some("Radio".to_string()),
             arbiter,
             active_lease_id,
-            source: Box::new(sim),
+            source,
             last_source_error: None,
             frame_seq: 0,
         }
@@ -298,7 +342,8 @@ impl ServeState {
         self.rigctl_clients = 0;
         self.rigctl.client_connected = Some(false);
         if let Some(lease_id) = self.active_lease_id.take() {
-            self.arbiter.release_lease("sim:0", lease_id);
+            let dev_id = self.source.info().id.clone();
+            self.arbiter.release_lease(&dev_id, lease_id);
         }
     }
 
@@ -323,12 +368,18 @@ impl ServeState {
             .unwrap_or(Value::Bool(false));
         let sample_rate_u64 = self.sample_rate_hz.max(1.0).round() as u64;
         let is_sigmf = source.starts_with("sigmf") || self.sigmf.meta_path.is_some();
+        let dev_id = self.source.info().id.clone();
+        let mut sample_rates = vec![1_024_000, 2_048_000, 2_400_000];
+        if !sample_rates.contains(&sample_rate_u64) {
+            sample_rates.push(sample_rate_u64);
+            sample_rates.sort_unstable();
+        }
         HardwareSourceSchema {
             source: source.clone(),
             running: self.running,
-            devices: vec!["sim:0".to_string()],
-            selected_device: "sim:0".to_string(),
-            sample_rates: vec![1_024_000, 2_048_000, 2_400_000],
+            devices: vec![dev_id.clone()],
+            selected_device: dev_id,
+            sample_rates,
             sample_rate: sample_rate_u64,
             controls: vec![
                 HardwareControlSchema {
@@ -384,7 +435,7 @@ impl ServeState {
             fft_min: self.fft_min,
             fft_max: self.fft_max,
             selected_vfo: self.selected_vfo.clone(),
-            sources: vec!["sim:0".to_string()],
+            sources: vec![self.source.info().id.clone()],
             selected_source: Some(self.selected_source.clone()),
             hardware_schema: Some(self.hardware_schema(None)),
             audio_streaming: Some(self.audio_streaming),
@@ -804,8 +855,17 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
                 }
             }
             if let Some(sr) = new_sample_rate {
+                let sr_u32 = sr.round() as u32;
+                if let Err(err) = state.source.set_sample_rate(sr_u32) {
+                    state.record_source_error(&err);
+                    return BridgeRpcResponse::failure(
+                        id,
+                        format!("source set_sample_rate failed: {err}"),
+                    );
+                }
                 state.sample_rate_hz = sr;
                 state.view_bandwidth = sr;
+                state.last_source_error = None;
             }
             for (k, v) in staged {
                 state.source_params.insert(k, v);
@@ -1463,6 +1523,7 @@ pub fn handle_rigctl_line(state: &mut ServeState, line: &str) -> (String, bool) 
         }
         RigctlCommand::Start => {
             state.running = true;
+            state.last_source_error = None;
             (RigctlResponse::Report(0).format_wire(), false)
         }
         RigctlCommand::Stop => {
@@ -1866,22 +1927,73 @@ pub fn run_serve(cfg: ServeConfig) -> ExitCode {
     run_serve_with_shutdown(cfg, &ServeShutdownHandle::new())
 }
 
+fn emit_serve_err(message: &str, json_ready: bool) -> ExitCode {
+    if json_ready {
+        let _ = crate::stdout_writeln(&json!({ "command": "serve", "error": message }).to_string());
+    } else {
+        eprintln!("cq-sentinel serve: {message}");
+    }
+    ExitCode::FAILURE
+}
+
 /// Start the WebSocket Bridge + `rigctl` TCP server and stop cleanly once `shutdown`
 /// is triggered.
 #[allow(clippy::too_many_lines)]
 pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle) -> ExitCode {
+    if cfg.sample_rate_hz == Some(0) {
+        return emit_serve_err("--sample-rate must be greater than 0", cfg.json_ready);
+    }
+
+    let uri = match resolve_device_uri(cfg.device.as_deref(), None) {
+        Ok(u) => u,
+        Err(err) => return emit_serve_err(&err, cfg.json_ready),
+    };
+    let is_sigmf = matches!(uri, DeviceUri::SigMf { .. });
+    let initial_freq_hz = cfg.center_freq_hz.unwrap_or(DEFAULT_SERVE_FREQ_HZ);
+    let initial_rate_hz = cfg.sample_rate_hz.unwrap_or(DEFAULT_SERVE_SAMPLE_RATE_HZ);
+
+    let mut source = match open_source(
+        cfg.device.as_deref(),
+        None,
+        initial_freq_hz,
+        initial_rate_hz,
+    ) {
+        Ok(src) => src,
+        Err(err) => return emit_serve_err(&err, cfg.json_ready),
+    };
+
+    let effective_rate_hz = if let Some(sr) = cfg.sample_rate_hz {
+        if is_sigmf {
+            if let Err(err) = source.set_sample_rate(sr) {
+                return emit_serve_err(
+                    &format!("failed to set sample rate {sr} Hz: {err}"),
+                    cfg.json_ready,
+                );
+            }
+        }
+        sr
+    } else if is_sigmf && source.info().max_sample_rate_hz > 0 {
+        source.info().max_sample_rate_hz
+    } else {
+        DEFAULT_SERVE_SAMPLE_RATE_HZ
+    };
+
     let ws_addr = format_socket_addr(&cfg.ws_host, cfg.ws_port);
     let ws_listener = match TcpListener::bind(&ws_addr) {
         Ok(l) => l,
         Err(err) => {
-            eprintln!("cq-sentinel serve: failed to bind WebSocket {ws_addr}: {err}");
-            return ExitCode::FAILURE;
+            return emit_serve_err(
+                &format!("failed to bind WebSocket {ws_addr}: {err}"),
+                cfg.json_ready,
+            );
         }
     };
     let bound_ws_port = ws_listener.local_addr().map_or(cfg.ws_port, |a| a.port());
     if let Err(err) = ws_listener.set_nonblocking(true) {
-        eprintln!("cq-sentinel serve: failed to set WebSocket listener nonblocking: {err}");
-        return ExitCode::FAILURE;
+        return emit_serve_err(
+            &format!("failed to set WebSocket listener nonblocking: {err}"),
+            cfg.json_ready,
+        );
     }
 
     let rigctl_listener = if cfg.enable_rigctl {
@@ -1889,8 +2001,10 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         match TcpListener::bind(&addr) {
             Ok(l) => Some(l),
             Err(err) => {
-                eprintln!("cq-sentinel serve: failed to bind rigctl {addr}: {err}");
-                return ExitCode::FAILURE;
+                return emit_serve_err(
+                    &format!("failed to bind rigctl {addr}: {err}"),
+                    cfg.json_ready,
+                );
             }
         }
     } else {
@@ -1901,11 +2015,14 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         .and_then(|l| l.local_addr().ok())
         .map(|a| a.port());
 
-    let state = Arc::new(Mutex::new(ServeState::new(
+    let state = Arc::new(Mutex::new(ServeState::new_with_source(
         bound_ws_port,
         cfg.rigctl_host.clone(),
         bound_rigctl_port.unwrap_or(0),
         cfg.enable_rigctl,
+        source,
+        initial_freq_hz,
+        effective_rate_hz,
     )));
 
     let session_path = cfg.session_path.unwrap_or_else(default_session_path);
@@ -3100,6 +3217,9 @@ mod tests {
             thin_stream: false,
             session_path: Some(session_path.clone()),
             json_ready: false,
+            device: None,
+            center_freq_hz: None,
+            sample_rate_hz: None,
         };
 
         let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
@@ -3148,6 +3268,9 @@ mod tests {
             thin_stream: true,
             session_path: Some(session_path.clone()),
             json_ready: false,
+            device: None,
+            center_freq_hz: None,
+            sample_rate_hz: None,
         };
 
         let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
@@ -3409,6 +3532,9 @@ mod tests {
             thin_stream: false,
             session_path: Some(session_path.clone()),
             json_ready: false,
+            device: None,
+            center_freq_hz: None,
+            sample_rate_hz: None,
         };
 
         let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
@@ -4095,5 +4221,95 @@ mod tests {
 
         stop.store(true, Ordering::SeqCst);
         server_thread.join().expect("rigctl server joined");
+    }
+
+    #[test]
+    fn serve_state_new_with_source_seeds_device_metadata_and_releases_lease() {
+        let custom_freq = 433_920_000u64;
+        let custom_rate = 1_536_000u32;
+        let dev_id = "custom:mock0";
+        let sim =
+            SimDevice::multi_carrier_preset(custom_freq, custom_rate, 7).with_device_id(dev_id);
+        let mut st = ServeState::new_with_source(
+            5259,
+            "127.0.0.1".to_string(),
+            4532,
+            true,
+            Box::new(sim),
+            custom_freq,
+            custom_rate,
+        );
+
+        let snap = st.snapshot();
+        assert_eq!(snap.center_freq, custom_freq as f64);
+        assert_eq!(snap.sample_rate, f64::from(custom_rate));
+        assert_eq!(snap.view_bandwidth, f64::from(custom_rate));
+        assert_eq!(snap.selected_source.as_deref(), Some(dev_id));
+        assert_eq!(snap.sources, vec![dev_id.to_string()]);
+        let schema = snap.hardware_schema.expect("hardware schema present");
+        assert_eq!(schema.source, dev_id);
+        assert_eq!(schema.selected_device, dev_id);
+        assert_eq!(schema.devices, vec![dev_id.to_string()]);
+        assert_eq!(schema.sample_rate, u64::from(custom_rate));
+        assert!(schema.sample_rates.contains(&u64::from(custom_rate)));
+        assert!(st.active_lease_id.is_some());
+
+        st.graceful_teardown();
+        assert!(st.active_lease_id.is_none());
+        assert!(!st.running);
+        assert!(st.arbiter.active_lease(dev_id).is_none());
+    }
+
+    #[test]
+    fn source_set_params_propagates_sample_rate_errors_without_mutating_state() {
+        struct RejectRateSource {
+            inner: SimDevice,
+        }
+        impl SdrBackend for RejectRateSource {
+            fn info(&self) -> &cq_protocol::DeviceInfo {
+                self.inner.info()
+            }
+            fn tune(&mut self, hz: u64) -> Result<(), HwError> {
+                self.inner.tune(hz)
+            }
+            fn set_sample_rate(&mut self, rate: u32) -> Result<(), HwError> {
+                Err(HwError::InvalidSampleRate(rate))
+            }
+            fn set_gain(&mut self, g: Option<f32>) -> Result<(), HwError> {
+                self.inner.set_gain(g)
+            }
+            fn read_block(&mut self, n: usize) -> Result<cq_dsp::IqBlock, HwError> {
+                self.inner.read_block(n)
+            }
+        }
+
+        let sim = SimDevice::multi_carrier_preset(145_775_000, 1_024_000, 9)
+            .with_device_id("mock:reject-rate");
+        let mut st = ServeState::new_with_source(
+            5259,
+            "127.0.0.1".to_string(),
+            4532,
+            false,
+            Box::new(RejectRateSource { inner: sim }),
+            145_775_000,
+            1_024_000,
+        );
+        let resp = handle_bridge_rpc(
+            &mut st,
+            BridgeRpcRequest {
+                id: 1,
+                call: BridgeRpcCall::SourceSetParams(cq_protocol::SourceSetParams {
+                    source: None,
+                    key: Some("sampleRate".to_string()),
+                    value: Some(json!(999_999)),
+                    params: None,
+                }),
+            },
+        );
+        assert!(!resp.ok);
+        assert_eq!(st.sample_rate_hz, 1_024_000.0);
+        assert_eq!(st.view_bandwidth, 1_024_000.0);
+        assert!(!st.running);
+        assert!(st.last_source_error.is_some());
     }
 }

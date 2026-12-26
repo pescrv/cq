@@ -1658,3 +1658,232 @@ fn serve_multiclient_mid_stream_disconnect_and_reconnect() {
 
     let _ = std::fs::remove_file(&session_file);
 }
+
+#[test]
+fn serve_device_sim_with_freq_and_rate_roundtrip() {
+    let session_file = temp_path("serve-sim-freq-rate.json");
+    let (_guard, ws_port, rigctl_port) = spawn_serve(
+        &session_file,
+        &[
+            "--device",
+            "sim",
+            "--freq",
+            "433920000",
+            "--rate",
+            "1024000",
+        ],
+    );
+
+    let (mut tx, mut rx) = ws_connect(ws_port);
+    let state = ws_rpc(&mut tx, &mut rx, r#"{"id":1,"method":"engine.getState"}"#);
+    assert_eq!(state["ok"], true);
+    assert_eq!(state["result"]["centerFreq"], json!(433_920_000.0));
+    assert_eq!(state["result"]["sampleRate"], json!(1_024_000.0));
+    assert_eq!(state["result"]["viewBandwidth"], json!(1_024_000.0));
+    assert_eq!(state["result"]["selectedSource"], "sim:0");
+    assert_eq!(state["result"]["sources"], json!(["sim:0"]));
+    assert_eq!(
+        state["result"]["hardwareSchema"]["sampleRate"],
+        json!(1_024_000)
+    );
+
+    // tuner.setFrequency updates backend and SFFT center frequency.
+    let tune = ws_rpc(
+        &mut tx,
+        &mut rx,
+        r#"{"id":2,"method":"tuner.setFrequency","params":{"freq":434000000}}"#,
+    );
+    assert_eq!(tune["ok"], true);
+
+    // rigctl F also tunes the active backend.
+    let mut rig = TcpStream::connect(("127.0.0.1", rigctl_port)).expect("connect rigctl");
+    rig.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut rig_rx = BufReader::new(rig.try_clone().expect("clone rigctl"));
+    rig.write_all(b"F 433500000\n").expect("rigctl set freq");
+    rig.flush().expect("flush rigctl");
+    let mut line = String::new();
+    rig_rx.read_line(&mut line).expect("read rigctl reply");
+    assert_eq!(line, "RPRT 0\n");
+
+    send_ws_masked_binary(&mut tx, b"SYNC");
+    let (op1, f1) = read_ws_server_frame(&mut rx);
+    assert_eq!(op1, 0x2);
+    let sfft = SfftFrame::decode(&f1).expect("decode SFFT");
+    assert_eq!(sfft.center_freq_hz, 433_500_000.0);
+    assert_eq!(sfft.sample_rate_hz, 1_024_000.0);
+    let (op2, f2) = read_ws_server_frame(&mut rx);
+    assert_eq!(op2, 0x2);
+    assert!(SmtrFrame::decode(&f2).is_ok());
+
+    let _ = std::fs::remove_file(&session_file);
+}
+
+#[test]
+fn serve_device_sigmf_streams_real_sfft_smtr_and_reports_eof() {
+    let dir = temp_path("serve-sigmf");
+    std::fs::create_dir_all(&dir).expect("create sigmf temp dir");
+    let meta_path = dir.join("tone.sigmf-meta");
+    let data_path = dir.join("tone.sigmf-data");
+    let sample_rate = 1_000_000u32;
+    let num_samples = 1040usize; // 1024 (SFFT) + 16 (SCON); next SYNC hits EOF cleanly.
+    let tone_offset_hz = 125_000.0f32; // +fs/8 -> FFT-shifted bin 512 + 128 = 640.
+    let amp = 0.5f32;
+
+    let mut raw_iq = Vec::with_capacity(num_samples * 8);
+    for n in 0..num_samples {
+        let phase = 2.0 * std::f32::consts::PI * tone_offset_hz * (n as f32) / (sample_rate as f32);
+        let re = amp * phase.cos();
+        let im = amp * phase.sin();
+        raw_iq.extend_from_slice(&re.to_le_bytes());
+        raw_iq.extend_from_slice(&im.to_le_bytes());
+    }
+    std::fs::write(&data_path, &raw_iq).expect("write sigmf data");
+
+    let meta = json!({
+        "global": {
+            "core:datatype": "cf32_le",
+            "core:sample_rate": sample_rate,
+            "core:version": "1.0.0"
+        },
+        "captures": [
+            {
+                "core:sample_start": 0,
+                "core:frequency": 433_920_000.0
+            }
+        ],
+        "annotations": []
+    });
+    std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap())
+        .expect("write sigmf meta");
+
+    let device_uri = format!("sigmf://{}", meta_path.display());
+    let session_file = dir.join("session.json");
+    let (_guard, ws_port, _rigctl_port) = spawn_serve(
+        &session_file,
+        &["--device", &device_uri, "--freq", "433920000"],
+    );
+
+    let (mut tx, mut rx) = ws_connect(ws_port);
+    let state = ws_rpc(&mut tx, &mut rx, r#"{"id":1,"method":"engine.getState"}"#);
+    assert_eq!(state["ok"], true);
+    assert_eq!(state["result"]["centerFreq"], json!(433_920_000.0));
+    // Omitting --rate should auto-seed from the SigMF recording metadata sample rate.
+    assert_eq!(state["result"]["sampleRate"], json!(1_000_000.0));
+    let selected = state["result"]["selectedSource"]
+        .as_str()
+        .expect("selectedSource string");
+    assert!(
+        selected.starts_with("sigmf:"),
+        "expected sigmf:* selectedSource, got {selected}"
+    );
+    assert_eq!(state["result"]["hardwareSchema"]["isSigmf"], json!(true));
+
+    // source.start reads the first 1024 samples (+16 for SCON) and pushes real SFFT/SMTR frames.
+    let start_resp = ws_rpc(&mut tx, &mut rx, r#"{"id":2,"method":"source.start"}"#);
+    assert_eq!(start_resp["ok"], true);
+    let burst = read_five_stream_frames(&mut rx, false);
+    assert_eq!(burst.sfft.center_freq_hz, 433_920_000.0);
+    assert_eq!(burst.sfft.sample_rate_hz, 1_000_000.0);
+    assert_eq!(burst.sfft.bins.len(), 1024);
+
+    let (peak_bin, _) = burst
+        .sfft
+        .bins
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .expect("non-empty FFT bins");
+    assert!(
+        peak_bin.abs_diff(640) <= 2,
+        "expected tone peak near bin 640 (+fs/8), got {peak_bin}"
+    );
+    assert!(
+        (burst.smtr.peak_mag - amp).abs() < 0.05,
+        "expected SMTR peak_mag near {amp}, got {}",
+        burst.smtr.peak_mag
+    );
+
+    // Next SYNC hits EOF past the 1040-sample file -> emits structured source.error event.
+    send_ws_masked_binary(&mut tx, b"SYNC");
+    let (evt_op, evt_bytes) = read_ws_server_frame(&mut rx);
+    assert_eq!(evt_op, 0x1);
+    let evt: Value = serde_json::from_slice(&evt_bytes).expect("source.error json");
+    assert_eq!(evt["event"], "source.error");
+    assert_eq!(evt["data"]["kind"], "eof");
+    assert_eq!(evt["data"]["running"], false);
+
+    // source.stop continues to succeed cleanly after EOF.
+    let stop_resp = ws_rpc(&mut tx, &mut rx, r#"{"id":3,"method":"source.stop"}"#);
+    assert_eq!(stop_resp["ok"], true);
+    assert_eq!(stop_resp["result"]["running"], false);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn serve_device_invalid_uri_and_bad_rate_fail_cleanly_with_json_error() {
+    let session_file = temp_path("serve-invalid-session.json");
+    let out = Command::new(bin_path())
+        .args([
+            "serve",
+            "--device",
+            "bad://invalid",
+            "--port",
+            "0",
+            "--no-rigctl",
+            "--json",
+            "--session",
+            session_file.to_str().expect("utf8 session path"),
+        ])
+        .output()
+        .expect("run serve with invalid device URI");
+
+    assert!(!out.status.success(), "expected non-zero exit status");
+    assert!(
+        !session_file.exists(),
+        "session.json must not be created on backend startup error"
+    );
+    let err_json: Value = serde_json::from_slice(&out.stdout).expect("structured JSON error");
+    assert_eq!(err_json["command"], "serve");
+    assert!(
+        err_json["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("bad://")),
+        "expected error mentioning bad://, got {err_json}"
+    );
+
+    // Zero sample rate also fails cleanly with structured JSON error.
+    let bad_rate = Command::new(bin_path())
+        .args([
+            "serve",
+            "--device",
+            "sim",
+            "--rate",
+            "0",
+            "--port",
+            "0",
+            "--no-rigctl",
+            "--json",
+        ])
+        .output()
+        .expect("run serve with zero rate");
+    assert!(!bad_rate.status.success());
+    let rate_json: Value = serde_json::from_slice(&bad_rate.stdout).expect("JSON error for rate 0");
+    assert_eq!(rate_json["command"], "serve");
+    assert!(rate_json["error"].as_str().is_some());
+
+    // Non-JSON mode reports error on stderr and exits non-zero.
+    let human_err = Command::new(bin_path())
+        .args([
+            "serve",
+            "--device",
+            "bad://invalid",
+            "--port",
+            "0",
+            "--no-rigctl",
+        ])
+        .output()
+        .expect("run serve human mode invalid URI");
+    assert!(!human_err.status.success());
+    assert!(String::from_utf8_lossy(&human_err.stderr).contains("bad://"));
+}
