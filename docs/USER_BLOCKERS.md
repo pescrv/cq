@@ -4,10 +4,8 @@ The CQ Autopilot handles all coding, review, merges, linting, testing, thread se
 
 ## Active Now
 
-### `B-01` — Enable exact live Gemini quota telemetry (recommended, 1 minute)
-- **Why**: T3 Code does not expose account quota via MCP. The official `agy usage --json` CLI reports *"Please sign in to view account usage"* on `oracle-server`.
-- **Action**: Run `agy login` once on `oracle-server`.
-- **Impact**: Unlocks exact automated stop at `<= 7%` remaining Gemini quota (and auto-resume above `15%`). Until then, the Autopilot runs safely in conservative mode (≤2 Tech + 1 Non-Tech workers, immediate pause on any rate-limit error).
+### `B-01` — Gemini quota telemetry — **Closed 2026-12-26**
+CQ no longer uses Gemini; no `agy login` needed.
 
 ### `B-02` — Register domain (`cqradio.dev`; `cqradio.app` already registered ✅)
 - **Status**: **`cqradio.app` registered on 2026-12-25 ✅**. `cqradio.dev` still pending (optional primary OSS/docs/APT/updater domain).

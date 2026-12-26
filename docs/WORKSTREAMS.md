@@ -1,3 +1,5 @@
+> **Historical (Waves 1–2, Gemini).** Superseded on 2026-12-26: CQ runs on Claude Code only. Current rules: [`ORCHESTRATOR.md`](ORCHESTRATOR.md); current plan: [`ORCHESTRATOR_STATE.md`](ORCHESTRATOR_STATE.md).
+
 # Workstreams & Parallel Sprint Plan (24h Google AI Pro Budget)
 
 To maximize 24-hour progress within a shared Google AI Pro quota (80% starting pool, 5-hour refresh windows) and keep the root disk healthy on `oracle-server` (heavy build/cache storage lives on the 147 GiB secondary volume `/mnt/data`):
