@@ -2,9 +2,12 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Waves 12–26)
+## Current Verification Status (Waves 12–27)
 
-- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`6d39861`): **`326` Rust workspace tests + `115` CQ Studio tests (`node:test`, 36 suites) = `441` passing, `0` failed** (`cq-decoders` 53 [31 unit + 22 `rf_verification`], `cq-dsp` 44 [42 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 59 [41 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 41, `cq-sentinel` 83 [48 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]).
+- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`9edeafe`): **`333` Rust workspace tests + `125` CQ Studio tests (`node:test`, 39 suites) = `458` passing, `0` failed** (`cq-decoders` 53 [31 unit + 22 `rf_verification`], `cq-dsp` 44 [42 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 66 [47 unit + 4 `multi_sdr_engine` + 15 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 41, `cq-sentinel` 83 [48 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]).
+- **Wave 27 Highlights**:
+  - **W27-1 (`9edeafe`)**: `cq-engine` arbiter, channelizer, watch, and TX invariant hardening (`DeviceArbiter` slice cap `128` & `DeviceRxOnly`, `MultiVfoChannelizer` fail-closed squelch & discontinuity reset, `TxPipeline::arm()` `AlreadyTransmitting` & `rx_only` rejection, bounded `MemoryEventLog` `1024` & `reconcile_active_lease()`; `cq-engine` 59 → 66).
+  - **W27-2 (`20977e2`)**: Added waterfall colormaps (`turbo`/`viridis`/`classic`/`grayscale`) & dynamic-range presets with safe `localStorage` persistence to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 125 `node:test` tests, 39 suites).
 - **Wave 26 Highlights**:
   - **W26-1 (`6d39861`)**: `cq-dsp` numerical stability & `f64` accumulator hardening across 10 files (FFT/DNR pre-scaling, `BiquadLpf` low-`sr` stability, `HalfBandStage::fallback_f64`, `f32::MAX` & subnormal stress verified in `zero_alloc.rs`; `cq-dsp` 40 → 44).
   - **W26-2 (`c5422f5`)**: Added bounded in-memory `SIMG` capture history & preview strip with max item/byte budgets to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 115 `node:test` tests, 36 suites).
