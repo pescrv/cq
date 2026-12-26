@@ -2,9 +2,12 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Waves 12–23)
+## Current Verification Status (Waves 12–24)
 
-- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`0a40364`): **`311` Rust workspace tests + `75` CQ Studio tests (`node:test`, 23 suites) = `386` passing, `0` failed** (`cq-decoders` 48 [26 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 59 [41 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 41, `cq-sentinel` 77 [42 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]).
+- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`cbab25e`): **`317` Rust workspace tests + `90` CQ Studio tests (`node:test`, 29 suites) = `407` passing, `0` failed** (`cq-decoders` 48 [26 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 59 [41 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 41, `cq-sentinel` 83 [48 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]).
+- **Wave 24 Highlights**:
+  - **W24-1 (`cbab25e`)**: Hardened `cq-sentinel serve` with `ServeState.source: Box<dyn SdrBackend>`, fallible reads + structured `source.error` WS events, per-client `ClientThinStream` isolation, WS handshake/write and `rigctl` timeouts + `TCP_NODELAY`, and `rigctl` split/partial/burst hardening (`cq-sentinel` 77 → 83).
+  - **W24-2 (`4af128b`)**: Added connection/latency health tiers, reconnect countdown, audio buffer/underrun status badge, and `SpectrumWaterfall` a11y (`aria-label`) + hover cursor readout to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 90 `node:test` tests, 29 suites).
 - **Wave 23 Highlights**:
   - **W23-1 (`0a40364`)**: Hardened `crates/cq-hw/` with shared `connect_tcp_with_timeout`, `DROP_SHUTDOWN_TIMEOUT`, clean `Drop` teardown on `rtl_tcp`/`pluto_iiod`/`spyserver`, `rtlsdr_c` gain-table snapping & rate/freq guards, and callback-queue poison/timeout fixes in `hackrf_c`/`airspy_c`/`airspyhf_c`/`soapy_dlopen` (`cq-hw` 39 → 46).
   - **W23-2 (`5407b12`)**: Added ITU Region 1 (ES) quick-jump bookmarks (`localStorage`-persisted) and keyboard shortcuts (`ArrowLeft`/`ArrowRight` + `Shift` 10×, `M` mute, `Escape`) to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 75 `node:test` tests, 23 suites).
