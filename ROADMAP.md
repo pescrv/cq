@@ -4,9 +4,17 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Wave 11 Status (Current — `215` Workspace Tests Passing)
-- **Local CI (`B-06`)**: `215` workspace tests passing, `0` failed, without hardware (`8842fc6` / `c1c9c33`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 31, `cq-protocol` 26, `cq-sentinel` 39 [19 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 14 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification).
-- **Wave 11 Sentinel Wiring & Hardware Protocol Hardening**:
+### Wave 12–13 Status (Current — `220` Workspace Tests Passing)
+- **Local CI (`B-06`)**: `220` workspace tests passing, `0` failed, without hardware (`dfff63e` / `8cd8ec0`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 31, `cq-protocol` 26, `cq-sentinel` 44 [23 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 14 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification).
+- **Wave 13 Build Lockfile & Operator Docs**:
+  - **W13-1 (`699ef5d` → `8cd8ec0`)**: Committed `apps/cq-studio/package-lock.json` after clean `npx tsc --noEmit` and Vite build verification (`npm run build`). Native Tauri desktop bundling (`tauri:build`) and hardware-in-the-loop UI checks remain pending.
+  - **W13-3 (`b51bb20` → `001e849`)**: Added the remote Raspberry Pi & Thin-Stream operator guide ([`docs/guides/remote-pi-thin-stream.md`](docs/guides/remote-pi-thin-stream.md)).
+- **Wave 12 CQ Studio Scaffold & Sentinel Shutdown**:
+  - **W12-1 (`e56e23c` → `f414885`)**: Scaffolded [`apps/cq-studio/`](apps/cq-studio/README.md) Tauri v2 + React 19 + TypeScript thin desktop client for `cq-sentinel serve` (loopback-only, RX-only, zero simulated/placeholder RF data).
+  - **W12-2 (`5800234` → `09051ad`)**: Added graceful `serve` shutdown handle and `doctor --fix` safety tests in `crates/cq-sentinel/` (44 `cq-sentinel` tests).
+  - **W12-3 (`98e0b21` → `07c65f2`)**: Synced Wave 11 docs across `README.md`, `ROADMAP.md`, `docs/RF_VERIFICATION.md`, and `docs/web/cqradio-app-deploy.md`.
+  - **W12-4 (`4cd0749` → `dfff63e`)**: Added live CQ Studio UI components (`SpectrumWaterfall`, `SMeter`, `DecoderPanel`, `ProgressiveImagePanel` for `SIMG`, `VfoControls`, and `useAudioPlayer` hook).
+- **Prior Wave 11 Sentinel Wiring & Hardware Protocol Hardening**:
   - **W11-1 (`8842fc6`)**: Wired embedded ITU bandplan registry and `TxPipeline` CW loopback into `cq-sentinel` (39 `cq-sentinel` tests).
   - **W11-2 (`95eca05`)**: Hardened `rtl_tcp`, `spyserver`, `pluto_iiod`, and `sigmf` protocol/framing edge cases in `crates/cq-hw/` (31 `cq-hw` tests).
 - **Prior Wave 10 Bandplan Registry, TX Loopback Wiring & Auto-ID Integration**:
