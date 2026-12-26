@@ -454,10 +454,9 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
         &mut reader,
         r#"{"id":5,"method":"decoders.activate","params":{"module":"aprs","enabled":true}}"#,
     );
-    assert_eq!(
-        act["ok"], false,
-        "decoders are not wired to the live signal"
-    );
+    assert_eq!(act["ok"], true, "{act}");
+    assert_eq!(act["result"]["frequencies"], json!([145_500_000]));
+    assert_eq!(act["result"]["simulated"], true);
 
     let vfo_c = rpc_call(
         &mut ws,
