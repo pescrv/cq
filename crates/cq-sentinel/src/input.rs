@@ -16,6 +16,12 @@ pub const DEFAULT_RTL_TCP_PORT: u16 = 1234;
 /// Safety cap for in-memory sample loading on UTC-windowed decoders (~256 MiB as `f32`).
 pub const MAX_IN_MEMORY_SAMPLES: usize = 64 * 1024 * 1024;
 
+/// Maximum WAV `fmt ` chunk size we will allocate and read.
+const MAX_WAV_FMT_CHUNK_BYTES: u64 = 1024;
+
+/// Exclusive upper bound (`2^64`, exact in IEEE 754 `f64`) for safe `f64 -> u64` conversion.
+const U64_UPPER_BOUND_F64: f64 = 18_446_744_073_709_551_616.0;
+
 const WAV_EXT_PCM_GUID: [u8; 16] = [
     0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
 ];
@@ -43,6 +49,9 @@ impl DeviceUri {
                     .to_string(),
             );
         }
+        if trimmed.contains('\0') {
+            return Err("invalid --device value: contains NUL byte".to_string());
+        }
         if trimmed.eq_ignore_ascii_case("sim") {
             return Ok(Self::Sim);
         }
@@ -62,9 +71,7 @@ impl DeviceUri {
                 addr: parse_host_port(rest, DEFAULT_SPYSERVER_PORT, "spyserver")?,
             }),
             "sigmf" => {
-                if rest.is_empty() {
-                    return Err("invalid sigmf:// URI: missing path".to_string());
-                }
+                validate_sigmf_path(rest)?;
                 Ok(Self::SigMf {
                     path: rest.to_string(),
                 })
@@ -88,7 +95,22 @@ impl fmt::Display for DeviceUri {
     }
 }
 
+fn validate_sigmf_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("invalid sigmf:// URI: missing path".to_string());
+    }
+    if path.contains('\0') {
+        return Err("invalid sigmf:// URI: path contains NUL byte".to_string());
+    }
+    Ok(())
+}
+
 fn parse_port(raw: &str, scheme: &str) -> Result<u16, String> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid {scheme}:// port '{raw}' (expected 1..=65535)"
+        ));
+    }
     let port: u16 = raw
         .parse()
         .map_err(|_| format!("invalid {scheme}:// port '{raw}' (expected 1..=65535)"))?;
@@ -102,7 +124,9 @@ fn parse_host_port(authority: &str, default_port: u16, scheme: &str) -> Result<S
     if authority.is_empty() {
         return Err(format!("invalid {scheme}:// URI: missing host"));
     }
-    if authority.contains(char::is_whitespace) || authority.contains(['/', '?', '#']) {
+    if authority.contains(|c: char| {
+        c.is_whitespace() || c.is_control() || matches!(c, '/' | '?' | '#' | '@' | '\\')
+    }) {
         return Err(format!(
             "invalid {scheme}:// URI authority '{authority}': expected host[:port]"
         ));
@@ -117,6 +141,15 @@ fn parse_host_port(authority: &str, default_port: u16, scheme: &str) -> Result<S
         if host.is_empty() {
             return Err(format!("invalid {scheme}:// URI: empty IPv6 host"));
         }
+        let valid_ipv6 = match host.split_once('%') {
+            Some((ip, zone)) => ip.parse::<std::net::Ipv6Addr>().is_ok() && !zone.is_empty(),
+            None => host.parse::<std::net::Ipv6Addr>().is_ok(),
+        };
+        if !valid_ipv6 {
+            return Err(format!(
+                "invalid {scheme}:// URI authority '{authority}': invalid IPv6 host"
+            ));
+        }
         let port = if remainder.is_empty() {
             default_port
         } else if let Some(port_str) = remainder.strip_prefix(':') {
@@ -127,6 +160,12 @@ fn parse_host_port(authority: &str, default_port: u16, scheme: &str) -> Result<S
             ));
         };
         return Ok(format!("[{host}]:{port}"));
+    }
+
+    if authority.contains(['[', ']']) {
+        return Err(format!(
+            "invalid {scheme}:// URI authority '{authority}': unexpected IPv6 bracket"
+        ));
     }
 
     if let Some((host, port_str)) = authority.split_once(':') {
@@ -151,9 +190,12 @@ pub fn resolve_device_uri(device: Option<&str>, sigmf: Option<&str>) -> Result<D
     match (device, sigmf) {
         (Some(_), Some(_)) => Err("cannot specify both --device and --sigmf".to_string()),
         (Some(uri), None) => DeviceUri::parse(uri),
-        (None, Some(path)) => Ok(DeviceUri::SigMf {
-            path: path.to_string(),
-        }),
+        (None, Some(path)) => {
+            validate_sigmf_path(path)?;
+            Ok(DeviceUri::SigMf {
+                path: path.to_string(),
+            })
+        }
         (None, None) => Ok(DeviceUri::Sim),
     }
 }
@@ -399,6 +441,12 @@ pub fn open_decode_input(
     sample_rate_override: Option<u32>,
     default_sample_rate_hz: u32,
 ) -> Result<DecodedInput, String> {
+    if path.trim().is_empty() {
+        return Err("input path must not be empty".to_string());
+    }
+    if path.contains('\0') {
+        return Err("input path contains NUL byte".to_string());
+    }
     if sample_rate_override == Some(0) {
         return Err("--sample-rate must be greater than 0".to_string());
     }
@@ -418,12 +466,19 @@ pub fn open_decode_input(
                 .map_err(|e| format!("failed to open SigMF input '{path}': {e}"))?;
             let meta_rate = source.info().max_sample_rate_hz;
             let sample_rate_hz = sample_rate_override.unwrap_or(meta_rate);
+            if sample_rate_hz == 0 {
+                return Err("SigMF sample rate must be greater than 0".to_string());
+            }
             let center_freq_hz = source
                 .meta()
                 .captures
                 .first()
                 .and_then(|c| c.frequency)
-                .map(|f| f.round() as u64);
+                .and_then(|f| {
+                    let rounded = f.round();
+                    (rounded.is_finite() && (0.0..U64_UPPER_BOUND_F64).contains(&rounded))
+                        .then_some(rounded as u64)
+                });
             let format = match source.data_type() {
                 cq_hw::SigMfDataType::Cf32Le => "sigmf_cf32_le",
                 cq_hw::SigMfDataType::Cu8 => "sigmf_cu8",
@@ -474,7 +529,7 @@ fn parse_wav_fmt_chunk(
     path: &Path,
     chunk_len: u64,
 ) -> Result<(WavEncoding, u16, u32), String> {
-    if chunk_len < 16 {
+    if !(16..=MAX_WAV_FMT_CHUNK_BYTES).contains(&chunk_len) {
         return Err(format!(
             "invalid WAV fmt chunk length {chunk_len} in '{}'",
             path.display()
@@ -538,6 +593,15 @@ fn read_wav_data_mono(
             "WAV '{}' exceeds max in-memory sample limit ({frame_count} > {MAX_IN_MEMORY_SAMPLES})",
             path.display()
         ));
+    }
+    if let (Ok(meta), Ok(pos)) = (reader.get_ref().metadata(), reader.stream_position()) {
+        let remaining = meta.len().saturating_sub(pos);
+        if chunk_len > remaining {
+            return Err(format!(
+                "truncated WAV '{}' data chunk (declared {chunk_len} bytes, only {remaining} remaining)",
+                path.display()
+            ));
+        }
     }
     let mut raw = vec![0u8; data_len];
     reader
@@ -691,23 +755,59 @@ mod tests {
         for bad in [
             "",
             "   ",
+            "sim\0",
             "rtlsdr",
             "usb://0",
             "rtl_tcp://",
             "rtl_tcp://:1234",
+            "rtl_tcp://host:",
             "rtl_tcp://host:0",
+            "rtl_tcp://host:+1234",
+            "rtl_tcp://host:-1",
+            "rtl_tcp://host:65536",
             "rtl_tcp://host:99999",
+            "rtl_tcp://host:99999999999999999999",
             "rtl_tcp://host:abc",
+            "rtl_tcp://user:pass@host:1234",
+            "rtl_tcp://host]:1234",
+            "rtl_tcp://host\n:1234",
             "pluto://host:30431/extra",
+            "pluto://host:30431?foo=bar",
+            "pluto://host:30431#frag",
             "spyserver://[::1",
+            "spyserver://[]:5555",
+            "spyserver://[::1]:",
+            "spyserver://[::1]:0",
+            "spyserver://[::1]:+5555",
+            "spyserver://[::1]:65536",
+            "spyserver://[not-ipv6]:5555",
+            "spyserver://[::1%]:5555",
             "spyserver://::1:5555",
             "sigmf://",
+            "sigmf://   ",
+            "sigmf:///tmp/a\0b.sigmf-meta",
         ] {
             assert!(
                 DeviceUri::parse(bad).is_err(),
                 "expected error for URI '{bad}'"
             );
         }
+    }
+
+    #[test]
+    fn device_uri_supports_non_ascii_sigmf_and_ipv6_zone() {
+        assert_eq!(
+            DeviceUri::parse("sigmf:///tmp/señal_📡/captura.sigmf-meta").unwrap(),
+            DeviceUri::SigMf {
+                path: "/tmp/señal_📡/captura.sigmf-meta".to_string()
+            }
+        );
+        assert_eq!(
+            DeviceUri::parse("rtl_tcp://[fe80::1%eth0]:1234").unwrap(),
+            DeviceUri::RtlTcp {
+                addr: "[fe80::1%eth0]:1234".to_string()
+            }
+        );
     }
 
     #[test]
@@ -720,5 +820,94 @@ mod tests {
             }
         );
         assert!(resolve_device_uri(Some("sim"), Some("/tmp/a.sigmf-meta")).is_err());
+        assert!(resolve_device_uri(None, Some("")).is_err());
+        assert!(resolve_device_uri(None, Some("   ")).is_err());
+        assert!(resolve_device_uri(None, Some("/tmp/a\0b.sigmf-meta")).is_err());
+        assert!(resolve_device_uri(Some(""), None).is_err());
+    }
+
+    #[test]
+    fn open_decode_input_rejects_invalid_paths_and_non_ascii_missing_and_bogus_wav_headers() {
+        assert!(open_decode_input("", None, 48_000).is_err());
+        assert!(open_decode_input("   ", None, 48_000).is_err());
+        assert!(open_decode_input("/tmp/a\0b.wav", None, 48_000).is_err());
+        assert!(open_decode_input("/tmp/nonexistent-señal-📡.wav", None, 48_000).is_err());
+        assert!(open_decode_input("/tmp/nonexistent-señal.wav", Some(0), 48_000).is_err());
+
+        // Craft a WAV with an absurd fmt chunk length to verify we fail without huge allocation.
+        let dir =
+            std::env::temp_dir().join(format!("cq-sentinel-input-señal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create non-ascii temp dir");
+        let bad_fmt_path = dir.join("bad_fmt_📡.wav");
+        let mut bad_fmt = Vec::new();
+        bad_fmt.extend_from_slice(b"RIFF");
+        bad_fmt.extend_from_slice(&40u32.to_le_bytes());
+        bad_fmt.extend_from_slice(b"WAVE");
+        bad_fmt.extend_from_slice(b"fmt ");
+        bad_fmt.extend_from_slice(&0x7fff_ffffu32.to_le_bytes());
+        std::fs::write(&bad_fmt_path, &bad_fmt).expect("write bad fmt wav");
+        let err = open_decode_input(bad_fmt_path.to_str().expect("utf8"), None, 48_000)
+            .err()
+            .expect("must reject oversized fmt chunk");
+        assert!(err.contains("fmt chunk length"), "unexpected error: {err}");
+
+        // Craft a WAV claiming 16 MiB of data in a tiny file (must reject without allocating).
+        let trunc_data_path = dir.join("trunc_data_📡.wav");
+        let mut trunc_data = Vec::new();
+        trunc_data.extend_from_slice(b"RIFF");
+        trunc_data.extend_from_slice(&36u32.to_le_bytes());
+        trunc_data.extend_from_slice(b"WAVE");
+        trunc_data.extend_from_slice(b"fmt ");
+        trunc_data.extend_from_slice(&16u32.to_le_bytes());
+        trunc_data.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        trunc_data.extend_from_slice(&1u16.to_le_bytes()); // mono
+        trunc_data.extend_from_slice(&48_000u32.to_le_bytes());
+        trunc_data.extend_from_slice(&96_000u32.to_le_bytes());
+        trunc_data.extend_from_slice(&2u16.to_le_bytes());
+        trunc_data.extend_from_slice(&16u16.to_le_bytes());
+        trunc_data.extend_from_slice(b"data");
+        trunc_data.extend_from_slice(&(16 * 1024 * 1024u32).to_le_bytes());
+        std::fs::write(&trunc_data_path, &trunc_data).expect("write trunc data wav");
+        let err = open_decode_input(trunc_data_path.to_str().expect("utf8"), None, 48_000)
+            .err()
+            .expect("must reject truncated data chunk");
+        assert!(err.contains("truncated"), "unexpected error: {err}");
+
+        // Valid minimal PCM16 mono WAV at non-ASCII path loads cleanly.
+        let valid_path = dir.join("ok_señal_📡.wav");
+        let mut valid_wav = Vec::new();
+        valid_wav.extend_from_slice(b"RIFF");
+        valid_wav.extend_from_slice(&40u32.to_le_bytes());
+        valid_wav.extend_from_slice(b"WAVE");
+        valid_wav.extend_from_slice(b"fmt ");
+        valid_wav.extend_from_slice(&16u32.to_le_bytes());
+        valid_wav.extend_from_slice(&1u16.to_le_bytes());
+        valid_wav.extend_from_slice(&1u16.to_le_bytes());
+        valid_wav.extend_from_slice(&48_000u32.to_le_bytes());
+        valid_wav.extend_from_slice(&96_000u32.to_le_bytes());
+        valid_wav.extend_from_slice(&2u16.to_le_bytes());
+        valid_wav.extend_from_slice(&16u16.to_le_bytes());
+        valid_wav.extend_from_slice(b"data");
+        valid_wav.extend_from_slice(&4u32.to_le_bytes());
+        valid_wav.extend_from_slice(&0i16.to_le_bytes());
+        valid_wav.extend_from_slice(&16_384i16.to_le_bytes());
+        std::fs::write(&valid_path, &valid_wav).expect("write valid wav");
+        match open_decode_input(valid_path.to_str().expect("utf8"), None, 48_000)
+            .expect("open valid non-ascii wav")
+        {
+            DecodedInput::Audio {
+                samples,
+                sample_rate_hz,
+                format,
+            } => {
+                assert_eq!(sample_rate_hz, 48_000);
+                assert_eq!(format, "wav_s16le");
+                assert_eq!(samples.len(), 2);
+                assert!((samples[1] - 0.5).abs() < 1e-4);
+            }
+            DecodedInput::Iq(_) => panic!("expected Audio variant"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
