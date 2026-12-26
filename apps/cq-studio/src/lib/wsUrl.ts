@@ -1,0 +1,95 @@
+/**
+ * WebSocket URL resolution and validation for CQ Studio.
+ *
+ * Ensures standalone root hosting, Homelab Hub subpaths (e.g.
+ * `https://hub.pabloescriva.com/cq-studio/`), and Tauri v2 desktop shells all
+ * resolve to a reachable WebSocket endpoint without hardcoding unreachable
+ * LAN IPs or triggering mixed-content blocks on HTTPS origins.
+ */
+
+export const LOCAL_DEFAULT_WS_URL = "ws://127.0.0.1:5259";
+
+export interface LocationLike {
+  protocol: string;
+  host: string;
+  hostname: string;
+  pathname: string;
+  search?: string;
+}
+
+const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "tauri.localhost", ""]);
+
+/**
+ * Validate that `raw` is a syntactically valid `ws://` or `wss://` URL.
+ * Returns the trimmed normalized URL on success or `null` if invalid.
+ */
+export function validateWsUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+    return null;
+  }
+  if (!parsed.host) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Normalize a pathname to a base directory prefix (no trailing slash, no `index.html`).
+ * Examples:
+ * - `"/"` -> `""`
+ * - `"/index.html"` -> `""`
+ * - `"/cq-studio/"` -> `"/cq-studio"`
+ * - `"/cq-studio/index.html"` -> `"/cq-studio"`
+ * - `"/cq-studio"` -> `"/cq-studio"`
+ */
+function normalizeBasePath(pathname: string): string {
+  const clean = pathname.split("?")[0]?.split("#")[0] ?? "/";
+  const withoutFile = clean.replace(/\/[^/]*\.[^/]+$/, "");
+  const trimmed = withoutFile.replace(/\/+$/, "");
+  return trimmed === "/" ? "" : trimmed;
+}
+
+/**
+ * Resolve the default `cq-sentinel` WebSocket bridge URL.
+ *
+ * Resolution priority:
+ * 1. Valid `?ws=ws://...` or `?ws=wss://...` query parameter in `loc.search`.
+ * 2. When served over `http:` / `https:` from a non-loopback host, auto-match
+ *    scheme (`https:` -> `wss:`, `http:` -> `ws:`), host, and base path + `/ws`.
+ * 3. Otherwise (localhost dev, Tauri v2, `file://`, SSR/tests), return
+ *    `ws://127.0.0.1:5259`.
+ */
+export function resolveDefaultWsUrl(loc?: LocationLike | null): string {
+  const effectiveLoc =
+    loc !== undefined ? loc : typeof window !== "undefined" ? window.location : null;
+  if (!effectiveLoc) {
+    return LOCAL_DEFAULT_WS_URL;
+  }
+
+  if (effectiveLoc.search) {
+    const params = new URLSearchParams(effectiveLoc.search);
+    const override = params.get("ws");
+    if (override) {
+      const valid = validateWsUrl(override);
+      if (valid) return valid;
+    }
+  }
+
+  const proto = effectiveLoc.protocol.toLowerCase();
+  const hostname = effectiveLoc.hostname.toLowerCase();
+  if ((proto === "https:" || proto === "http:") && !LOCAL_HOSTNAMES.has(hostname) && effectiveLoc.host) {
+    const wsProto = proto === "https:" ? "wss:" : "ws:";
+    const basePath = normalizeBasePath(effectiveLoc.pathname || "/");
+    return `${wsProto}//${effectiveLoc.host}${basePath}/ws`;
+  }
+
+  return LOCAL_DEFAULT_WS_URL;
+}

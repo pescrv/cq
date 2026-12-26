@@ -188,6 +188,10 @@ body,
 }
 
 .error-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 6px 10px;
   background: #231112;
   border: 1px solid #5f1f1f;
