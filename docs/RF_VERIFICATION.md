@@ -2,9 +2,12 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Waves 12–22)
+## Current Verification Status (Waves 12–23)
 
-- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`f71de3b`): **`304` Rust workspace tests + `54` CQ Studio tests (`node:test`) = `358` passing, `0` failed** (`cq-decoders` 48 [26 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 59 [41 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 39, `cq-protocol` 41, `cq-sentinel` 77 [42 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]).
+- **Local CI (`B-06`)**: GitHub Actions CI is disabled due to a private-repo billing limit; all checks run locally on `oracle-server` before push. Latest verified `main` (`0a40364`): **`311` Rust workspace tests + `75` CQ Studio tests (`node:test`, 23 suites) = `386` passing, `0` failed** (`cq-decoders` 48 [26 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 59 [41 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 46, `cq-protocol` 41, `cq-sentinel` 77 [42 unit + 5 `bridge_vectors` + 11 `cli_qa_matrix` + 2 `doctor_cli` + 17 `integration`]).
+- **Wave 23 Highlights**:
+  - **W23-1 (`0a40364`)**: Hardened `crates/cq-hw/` with shared `connect_tcp_with_timeout`, `DROP_SHUTDOWN_TIMEOUT`, clean `Drop` teardown on `rtl_tcp`/`pluto_iiod`/`spyserver`, `rtlsdr_c` gain-table snapping & rate/freq guards, and callback-queue poison/timeout fixes in `hackrf_c`/`airspy_c`/`airspyhf_c`/`soapy_dlopen` (`cq-hw` 39 → 46).
+  - **W23-2 (`5407b12`)**: Added ITU Region 1 (ES) quick-jump bookmarks (`localStorage`-persisted) and keyboard shortcuts (`ArrowLeft`/`ArrowRight` + `Shift` 10×, `M` mute, `Escape`) to CQ Studio, live at `https://cq-studio.pabloescriva.com/` (`apps/cq-studio` → 75 `node:test` tests, 23 suites).
 - **Wave 21–22 Highlights**:
   - **W21-1 (`f71de3b`)**: Clean `BrokenPipe` exit `0` handling (no exit `101` panic when piping `--json | head`), `--rate` alias across `spectrum`/`tune`/`scan`/`decode`/`record`/`watch`, `--device` wired on `record` and `watch`, and 11-test `cli_qa_matrix.rs`.
   - **W21-2 (`23f499e`) & W22-2 (`953c5cf`)**: CQ Studio live at `https://cq-studio.pabloescriva.com` (`HTTP/2 200`), endpoint presets, `bridge.ping` RTT/throughput badges, `SIMG` PNG & `DecoderPanel` JSONL/CSV export.
