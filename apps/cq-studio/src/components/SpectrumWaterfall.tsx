@@ -533,17 +533,7 @@ export default function SpectrumWaterfall({
         {(!isConnected || !displaySfft) && (
           <div className="spectrum-empty">
             <p className="offline-title">
-              {isConnected
-                ? "Connected — awaiting live SFFT binary frames"
-                : "Offline — disconnected from cq-sentinel serve"}
-            </p>
-            <p className="muted">
-              No fake or simulated waterfall pixels are rendered. Start the daemon and click{" "}
-              <code>source.start</code> to stream real FFT bins.
-            </p>
-            <p className="muted mono">
-              cq-sentinel serve --host 127.0.0.1 --port 5259 --rigctl-host 127.0.0.1
-              --rigctl-port 4532 --device rtl_tcp://127.0.0.1:1234 --json
+              {isConnected ? "Waiting for stream…" : "Disconnected"}
             </p>
           </div>
         )}

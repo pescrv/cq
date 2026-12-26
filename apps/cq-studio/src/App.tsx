@@ -569,7 +569,6 @@ export default function App() {
         <div className="brand">
           <span className="brand-mark">CQ</span>
           <span className="brand-title">Studio</span>
-          <span className="badge badge-safety">RX-ONLY</span>
           {isSimulated && (
             <span
               className="badge badge-simulated"
