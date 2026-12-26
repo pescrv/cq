@@ -29,10 +29,20 @@ pub fn crc16_ccitt_ais(data: &[u8]) -> u16 {
 
 /// Reads an MSB-first unsigned bitfield from `payload`.
 pub fn get_bits_unsigned(payload: &[u8], bit_offset: usize, bit_len: usize) -> u32 {
+    if bit_len == 0 {
+        return 0;
+    }
+    let total_bits = payload.len().saturating_mul(8);
     let mut val = 0u32;
-    for i in 0..bit_len {
-        let pos = bit_offset + i;
-        let bit = (payload[pos >> 3] >> (7 - (pos & 7))) & 1;
+    for i in 0..bit_len.min(32) {
+        let Some(pos) = bit_offset.checked_add(i) else {
+            break;
+        };
+        let bit = if pos < total_bits {
+            (payload[pos >> 3] >> (7 - (pos & 7))) & 1
+        } else {
+            0
+        };
         val = (val << 1) | u32::from(bit);
     }
     val
@@ -40,10 +50,17 @@ pub fn get_bits_unsigned(payload: &[u8], bit_offset: usize, bit_len: usize) -> u
 
 /// Reads an MSB-first two's-complement signed bitfield from `payload`.
 pub fn get_bits_signed(payload: &[u8], bit_offset: usize, bit_len: usize) -> i32 {
-    let u = get_bits_unsigned(payload, bit_offset, bit_len);
-    let sign_mask = 1u32 << (bit_len - 1);
+    if bit_len == 0 {
+        return 0;
+    }
+    let bits = bit_len.min(32);
+    let u = get_bits_unsigned(payload, bit_offset, bits);
+    if bits == 32 {
+        return u as i32;
+    }
+    let sign_mask = 1u32 << (bits - 1);
     if (u & sign_mask) != 0 {
-        (u | !((1u32 << bit_len) - 1)) as i32
+        (u | !((1u32 << bits) - 1)) as i32
     } else {
         u as i32
     }
@@ -161,7 +178,7 @@ impl AisDecoder {
                 let i0 = self.resample_phase as usize;
                 let frac = (self.resample_phase - i0 as f64) as f32;
                 let s = samples[i0] + frac * (samples[i0 + 1] - samples[i0]);
-                self.push_sample_48k(s, &mut out);
+                self.push_sample_48k(if s.is_finite() { s } else { 0.0 }, &mut out);
                 self.resample_phase += step;
             }
             self.resample_phase -= len as f64;
@@ -174,6 +191,7 @@ impl AisDecoder {
 
     fn push_sample_48k(&mut self, x: f32, out: &mut Vec<AisMessage>) {
         const TAPS: [f32; 5] = [0.1, 0.2, 0.4, 0.2, 0.1];
+        let x = if x.is_finite() { x } else { 0.0 };
         self.fir_hist[self.fir_pos] = x;
         let mut y = 0.0f32;
         for (k, &tap) in TAPS.iter().enumerate() {

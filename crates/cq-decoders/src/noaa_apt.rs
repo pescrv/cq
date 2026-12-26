@@ -45,10 +45,16 @@ pub struct NoaaAptLine {
 
 /// Normalized zero-mean cross-correlation of `buf[start..start + 39]` against `template`.
 pub fn normalized_sync_corr(buf: &[f32], start: usize, template: &[f32; 39]) -> f32 {
-    if start + 39 > buf.len() {
+    let Some(end) = start.checked_add(39) else {
+        return -1.0;
+    };
+    if end > buf.len() {
         return -1.0;
     }
-    let slice = &buf[start..start + 39];
+    let slice = &buf[start..end];
+    if slice.iter().any(|v| !v.is_finite()) {
+        return -1.0;
+    }
     let mean = slice.iter().sum::<f32>() / 39.0;
     let mut num = 0.0f32;
     let mut den = 1e-6f32;
@@ -58,7 +64,12 @@ pub fn normalized_sync_corr(buf: &[f32], start: usize, template: &[f32; 39]) -> 
         den += d * d;
     }
     let t_energy = template.iter().map(|&t| t * t).sum::<f32>();
-    num / (t_energy * den).sqrt()
+    let corr = num / (t_energy * den).sqrt();
+    if corr.is_finite() {
+        corr
+    } else {
+        -1.0
+    }
 }
 
 /// Streaming NOAA APT scanline decoder.
@@ -116,14 +127,21 @@ impl NoaaAptDecoder {
         self.env_tmp.reserve(count);
 
         for i in 0..count {
-            let re = iq[i * 2];
-            let im = iq[i * 2 + 1];
+            let raw_re = iq[i * 2];
+            let raw_im = iq[i * 2 + 1];
+            let re = if raw_re.is_finite() { raw_re } else { 0.0 };
+            let im = if raw_im.is_finite() { raw_im } else { 0.0 };
 
             let dr = re.mul_add(self.prev_i, im * self.prev_q);
             let di = im.mul_add(self.prev_i, -re * self.prev_q);
             self.prev_i = re;
             self.prev_q = im;
-            let audio = di.atan2(dr) * fm_scale;
+            let raw_audio = di.atan2(dr) * fm_scale;
+            let audio = if raw_audio.is_finite() {
+                raw_audio
+            } else {
+                0.0
+            };
 
             let (s, c) = self.lo_phase.sin_cos();
             self.lo_phase += lo_step;
@@ -153,7 +171,12 @@ impl NoaaAptDecoder {
 
         self.env_tmp.clear();
         self.env_tmp.reserve(count);
-        for &sample in audio {
+        for &raw_sample in audio {
+            let sample = if raw_sample.is_finite() {
+                raw_sample
+            } else {
+                0.0
+            };
             let (s, c) = self.lo_phase.sin_cos();
             self.lo_phase += lo_step;
             if self.lo_phase >= TAU {

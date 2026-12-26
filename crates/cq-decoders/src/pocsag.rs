@@ -289,10 +289,14 @@ impl BaudTracker {
     }
 
     fn push_sample(&mut self, sample: f32, sample_rate_hz: u32, out: &mut Vec<PocsagMessage>) {
+        if self.baud == 0 {
+            return;
+        }
         let sps = f64::from(sample_rate_hz) / f64::from(self.baud);
         if sps < 1.0 {
             return;
         }
+        let sample = if sample.is_finite() { sample } else { 0.0 };
         self.dc_mean = self.dc_mean * 0.998 + sample * 0.002;
         let level = (sample - self.dc_mean) >= 0.0;
         if level != self.prev_level {
