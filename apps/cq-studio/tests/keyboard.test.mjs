@@ -45,17 +45,23 @@ describe("computeSteppedFrequency", () => {
 });
 
 describe("resolveStudioShortcut", () => {
-  it("maps ArrowLeft/ArrowRight with optional Shift modifier", () => {
+  it("maps arrows to step and Shift+arrows to seek", () => {
     assert.deepEqual(resolveStudioShortcut({ key: "ArrowLeft" }), {
       type: "step_freq",
       direction: -1,
-      fast: false,
     });
     assert.deepEqual(resolveStudioShortcut({ key: "ArrowRight", shiftKey: true }), {
-      type: "step_freq",
+      type: "seek",
       direction: 1,
-      fast: true,
     });
+    assert.deepEqual(resolveStudioShortcut({ key: "ArrowLeft", shiftKey: true }), {
+      type: "seek",
+      direction: -1,
+    });
+    assert.equal(
+      resolveStudioShortcut({ key: "ArrowLeft", shiftKey: true, target: { tagName: "INPUT" } }),
+      null,
+    );
   });
 
   it("maps M/m to toggle_mute and Escape to escape", () => {

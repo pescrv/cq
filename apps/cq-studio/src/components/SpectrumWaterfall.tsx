@@ -13,10 +13,7 @@ import {
   frequencyToX,
   normalizeDb,
 } from "../lib/signal";
-import {
-  SYNC_RATE_PRESETS,
-  type SyncRateHz,
-} from "../lib/syncLoop";
+import { computeAutoDbRange } from "../lib/autoRange";
 import {
   WATERFALL_COLORMAPS,
   WATERFALL_RANGE_PRESETS,
@@ -25,6 +22,7 @@ import {
   loadWaterfallPrefs,
   saveWaterfallPrefs,
   validateDbRange,
+  type DbRange,
   type WaterfallColormapId,
   type WaterfallPreferences,
   type WaterfallRangePresetId,
@@ -38,8 +36,7 @@ export interface SpectrumWaterfallProps {
   simulated?: boolean;
   vfoOffsetHz?: number;
   vfoBandwidthHz?: number;
-  syncRateHz?: SyncRateHz;
-  onSyncRateChange?: (rateHz: SyncRateHz) => void;
+  onAutoRange?: (range: DbRange) => void;
   onFrozenChange?: (frozen: boolean) => void;
   onTune: (freqHz: number) => void;
 }
@@ -57,8 +54,7 @@ export default function SpectrumWaterfall({
   simulated = false,
   vfoOffsetHz = 0,
   vfoBandwidthHz = 0,
-  syncRateHz,
-  onSyncRateChange,
+  onAutoRange,
   onFrozenChange,
   onTune,
 }: SpectrumWaterfallProps) {
@@ -78,7 +74,8 @@ export default function SpectrumWaterfall({
 
   const isConnected = connectionState === "connected";
   const displaySfft = isFrozen && frozenSfft ? frozenSfft : sfft;
-  const activePreset = getWaterfallRangePreset(prefs.rangePreset);
+  const [autoRange, setAutoRange] = useState<DbRange | null>(null);
+  const activeRange: DbRange = autoRange ?? getWaterfallRangePreset(prefs.rangePreset);
   const activeLut = getWaterfallLut(prefs.colormap);
 
   const handleToggleFreeze = () => {
@@ -105,6 +102,13 @@ export default function SpectrumWaterfall({
     setClearNonce((n) => n + 1);
   };
 
+  const handleAutoRange = () => {
+    const range = sfft ? computeAutoDbRange(sfft.bins) : null;
+    if (!range) return;
+    setAutoRange(range);
+    onAutoRange?.(range);
+  };
+
   const handleColormapChange = (colormap: WaterfallColormapId) => {
     setPrefs((prev) => {
       const next: WaterfallPreferences = { ...prev, colormap };
@@ -114,6 +118,7 @@ export default function SpectrumWaterfall({
   };
 
   const handleRangePresetChange = (rangePreset: WaterfallRangePresetId) => {
+    setAutoRange(null);
     setPrefs((prev) => {
       const next: WaterfallPreferences = { ...prev, rangePreset };
       saveWaterfallPrefs(next);
@@ -155,6 +160,7 @@ export default function SpectrumWaterfall({
       setFps(null);
       setIsFrozen(false);
       setFrozenSfft(null);
+      setAutoRange(null);
     }
   }, [isConnected]);
 
@@ -211,7 +217,7 @@ export default function SpectrumWaterfall({
     }
 
     const validatedRange =
-      validateDbRange(activePreset.minDb, activePreset.maxDb) ??
+      validateDbRange(activeRange.minDb, activeRange.maxDb) ??
       validateDbRange(displaySfft.minDb, displaySfft.maxDb) ?? {
         minDb: displaySfft.minDb,
         maxDb: Math.max(displaySfft.minDb + 1, displaySfft.maxDb),
@@ -378,12 +384,12 @@ export default function SpectrumWaterfall({
     ctx.fillText("dBFS", SPECTRUM_LEFT_PAD - 6, SPECTRUM_TOP_PAD + 2);
     ctx.fillText("WF", SPECTRUM_LEFT_PAD - 6, wfTop + 2);
     ctx.restore();
-  }, [displaySfft, size, vfoOffsetHz, vfoBandwidthHz, activePreset.minDb, activePreset.maxDb, activeLut, isFrozen, clearNonce]);
+  }, [displaySfft, size, vfoOffsetHz, vfoBandwidthHz, activeRange.minDb, activeRange.maxDb, activeLut, isFrozen, clearNonce]);
 
   const computeFreqFromEvent = (e: MouseEvent<HTMLCanvasElement>): { freqHz: number; db: number | null } | null => {
     if (!displaySfft) return null;
     const rect = e.currentTarget.getBoundingClientRect();
-    const effectiveRange = validateDbRange(activePreset.minDb, activePreset.maxDb);
+    const effectiveRange = validateDbRange(activeRange.minDb, activeRange.maxDb);
     const effectiveSfft = effectiveRange
       ? { ...displaySfft, minDb: effectiveRange.minDb, maxDb: effectiveRange.maxDb }
       : displaySfft;
@@ -450,6 +456,15 @@ export default function SpectrumWaterfall({
             >
               Clear
             </button>
+            <button
+              type="button"
+              className="btn btn-xs"
+              disabled={!isConnected || !sfft}
+              onClick={handleAutoRange}
+              title="Fit the dB range to the current spectrum"
+            >
+              Auto dB
+            </button>
             <span
               className="badge badge-metric spectrum-fps-badge"
               title="Rolling live SFFT frame rate"
@@ -457,21 +472,6 @@ export default function SpectrumWaterfall({
             >
               {fpsLabel}
             </span>
-            {syncRateHz !== undefined && onSyncRateChange && (
-              <select
-                className="select-mono spectrum-select"
-                aria-label="Live SYNC refresh rate"
-                title="Live SYNC polling rate for continuous SFFT + SMTR updates"
-                value={syncRateHz}
-                onChange={(e) => onSyncRateChange(Number(e.target.value) as SyncRateHz)}
-              >
-                {SYNC_RATE_PRESETS.map((preset) => (
-                  <option key={preset.rateHz} value={preset.rateHz}>
-                    {preset.rateHz === 0 ? "SYNC Off" : preset.label}
-                  </option>
-                ))}
-              </select>
-            )}
             <select
               className="select-mono spectrum-select"
               aria-label="Waterfall colormap"
@@ -487,11 +487,16 @@ export default function SpectrumWaterfall({
             <select
               className="select-mono spectrum-select"
               aria-label="Waterfall dynamic range preset"
-              value={prefs.rangePreset}
+              value={autoRange ? "auto" : prefs.rangePreset}
               onChange={(e) =>
                 handleRangePresetChange(e.target.value as WaterfallRangePresetId)
               }
             >
+              {autoRange && (
+                <option value="auto">
+                  Auto ({autoRange.minDb}..{autoRange.maxDb})
+                </option>
+              )}
               {WATERFALL_RANGE_PRESETS.map((preset) => (
                 <option key={preset.id} value={preset.id}>
                   {preset.label}
