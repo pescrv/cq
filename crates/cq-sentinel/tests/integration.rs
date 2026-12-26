@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cq_protocol::{SaudFrame, SconFrame, SfftFrame, SimgFrame, SmtrFrame, WireFrame};
+use cq_protocol::{
+    BinaryFrameTag, SaudFrame, SconFrame, SfftFrame, SimgFrame, SmtrFrame, ThinStreamPacket,
+    WireFrame,
+};
 use serde_json::{json, Value};
 
 fn bin_path() -> &'static str {
@@ -1295,4 +1298,363 @@ fn cli_spectrum_and_scan_json_include_bandplan_annotations() {
         saw_hit_with_bandplan,
         "expected at least one 2m scan hit with bandplan: {stdout}"
     );
+}
+
+fn spawn_serve(session_file: &std::path::Path, extra_args: &[&str]) -> (ChildGuard, u16, u16) {
+    let mut args = vec![
+        "serve",
+        "--port",
+        "0",
+        "--rigctl-port",
+        "0",
+        "--json",
+        "--session",
+        session_file.to_str().expect("utf8 session path"),
+    ];
+    args.extend_from_slice(extra_args);
+    let mut child = Command::new(bin_path())
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+
+    let stdout = child.stdout.take().expect("serve stdout");
+    let guard = ChildGuard(child);
+    let mut ready_reader = BufReader::new(stdout);
+    let mut ready_line = String::new();
+    ready_reader
+        .read_line(&mut ready_line)
+        .expect("read ready line");
+    let ready: Value = serde_json::from_str(&ready_line).expect("valid ready json");
+    let ws_port = ready["wsPort"].as_u64().expect("wsPort") as u16;
+    let rigctl_port = ready["rigctlPort"].as_u64().expect("rigctlPort") as u16;
+    (guard, ws_port, rigctl_port)
+}
+
+fn ws_connect(ws_port: u16) -> (TcpStream, BufReader<TcpStream>) {
+    let mut ws_stream = TcpStream::connect(("127.0.0.1", ws_port)).expect("connect ws");
+    ws_stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("set read timeout");
+    write!(
+        ws_stream,
+        "GET / HTTP/1.1\r\n\
+         Host: 127.0.0.1:{ws_port}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .expect("send ws upgrade");
+    ws_stream.flush().expect("flush ws upgrade");
+
+    let mut ws_reader = BufReader::new(ws_stream.try_clone().expect("clone ws"));
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        ws_reader.read_line(&mut line).expect("read http hdr");
+        headers.push_str(&line);
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        headers.starts_with("HTTP/1.1 101"),
+        "unexpected handshake: {headers}"
+    );
+    (ws_stream, ws_reader)
+}
+
+fn send_ws_masked_binary(stream: &mut TcpStream, payload: &[u8]) {
+    let mask = [0x55u8, 0x66, 0x77, 0x88];
+    let mut frame = Vec::with_capacity(payload.len() + 14);
+    frame.push(0x82); // FIN + binary opcode
+    if payload.len() <= 125 {
+        frame.push(0x80 | (payload.len() as u8));
+    } else {
+        frame.push(0x80 | 0x7e);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    }
+    frame.extend_from_slice(&mask);
+    for (i, &b) in payload.iter().enumerate() {
+        frame.push(b ^ mask[i & 3]);
+    }
+    stream.write_all(&frame).expect("send ws binary");
+    stream.flush().expect("flush ws binary");
+}
+
+fn send_ws_masked_close(stream: &mut TcpStream) {
+    let frame = [0x88u8, 0x80, 0x12, 0x34, 0x56, 0x78]; // FIN + close + masked empty
+    let _ = stream.write_all(&frame);
+    let _ = stream.flush();
+}
+
+fn ws_rpc(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, req: &str) -> Value {
+    send_ws_masked_text(stream, req);
+    let (op, body) = read_ws_server_frame(reader);
+    assert_eq!(op, 0x1, "expected text RPC response");
+    serde_json::from_slice(&body).expect("valid RPC response json")
+}
+
+fn wait_for_client_count(
+    stream: &mut TcpStream,
+    reader: &mut BufReader<TcpStream>,
+    expected: u64,
+) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let ping = ws_rpc(stream, reader, r#"{"id":99,"method":"bridge.ping"}"#);
+        if ping["result"]["clients"].as_u64() == Some(expected) {
+            return ping;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for clients == {expected}, last ping: {ping}"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+struct DecodedFiveStream {
+    sfft: SfftFrame,
+    smtr: SmtrFrame,
+    saud: SaudFrame,
+    scon: SconFrame,
+    simg: SimgFrame,
+}
+
+fn read_five_stream_frames(reader: &mut BufReader<TcpStream>, thin: bool) -> DecodedFiveStream {
+    let read_one = |r: &mut BufReader<TcpStream>, expected_tag: BinaryFrameTag| -> Vec<u8> {
+        let (op, bytes) = read_ws_server_frame(r);
+        assert_eq!(op, 0x2, "expected binary frame");
+        if thin {
+            let pkt = ThinStreamPacket::decode(&bytes).expect("valid ThinStreamPacket");
+            assert_eq!(pkt.header.tag, expected_tag);
+            pkt.payload
+        } else {
+            bytes
+        }
+    };
+
+    let f1 = read_one(reader, BinaryFrameTag::Fft);
+    let f2 = read_one(reader, BinaryFrameTag::Meter);
+    let f3 = read_one(reader, BinaryFrameTag::Audio);
+    let f4 = read_one(reader, BinaryFrameTag::Constellation);
+    let f5 = read_one(reader, BinaryFrameTag::SatelliteImage);
+
+    DecodedFiveStream {
+        sfft: SfftFrame::decode(&f1).expect("valid SFFT"),
+        smtr: SmtrFrame::decode(&f2).expect("valid SMTR"),
+        saud: SaudFrame::decode(&f3).expect("valid SAUD"),
+        scon: SconFrame::decode(&f4).expect("valid SCON"),
+        simg: SimgFrame::decode(&f5).expect("valid SIMG"),
+    }
+}
+
+#[test]
+fn serve_multiclient_concurrent_ws_and_shared_state() {
+    let session_file = temp_path("multiclient-session.json");
+    let (_guard, ws_port, _rigctl_port) = spawn_serve(&session_file, &[]);
+    assert!(session_file.exists(), "session.json should exist");
+
+    // Simulate CQ Studio Desktop and CQ Studio Web connected simultaneously.
+    let (mut desktop_tx, mut desktop_rx) = ws_connect(ws_port);
+    let (mut web_tx, mut web_rx) = ws_connect(ws_port);
+
+    let ping_desktop = wait_for_client_count(&mut desktop_tx, &mut desktop_rx, 2);
+    let ping_web = ws_rpc(
+        &mut web_tx,
+        &mut web_rx,
+        r#"{"id":1,"method":"bridge.ping"}"#,
+    );
+    assert_eq!(ping_desktop["ok"], true);
+    assert_eq!(ping_desktop["result"]["clients"], 2);
+    assert_eq!(ping_web["ok"], true);
+    assert_eq!(ping_web["result"]["clients"], 2);
+
+    // State mutation from Desktop is immediately visible on Web (single shared DeviceArbiter).
+    let tune = ws_rpc(
+        &mut desktop_tx,
+        &mut desktop_rx,
+        r#"{"id":2,"method":"tuner.setFrequency","params":{"freq":144800000}}"#,
+    );
+    assert_eq!(tune["ok"], true);
+    let mode = ws_rpc(
+        &mut desktop_tx,
+        &mut desktop_rx,
+        r#"{"id":3,"method":"radio.setMode","params":{"mode":"USB"}}"#,
+    );
+    assert_eq!(mode["ok"], true);
+
+    let desktop_state = ws_rpc(
+        &mut desktop_tx,
+        &mut desktop_rx,
+        r#"{"id":4,"method":"engine.getState"}"#,
+    );
+    let web_state = ws_rpc(
+        &mut web_tx,
+        &mut web_rx,
+        r#"{"id":5,"method":"engine.getState"}"#,
+    );
+    assert_eq!(desktop_state["result"]["centerFreq"], json!(144_800_000.0));
+    assert_eq!(web_state["result"]["centerFreq"], json!(144_800_000.0));
+    assert_eq!(desktop_state["result"]["radio"]["mode"], "USB");
+    assert_eq!(web_state["result"]["radio"]["mode"], "USB");
+
+    // Both clients trigger source.start and receive identical 5-frame schema & metadata.
+    let start_d = ws_rpc(
+        &mut desktop_tx,
+        &mut desktop_rx,
+        r#"{"id":6,"method":"source.start"}"#,
+    );
+    assert_eq!(start_d["ok"], true);
+    let frames_d = read_five_stream_frames(&mut desktop_rx, false);
+
+    let start_w = ws_rpc(
+        &mut web_tx,
+        &mut web_rx,
+        r#"{"id":7,"method":"source.start"}"#,
+    );
+    assert_eq!(start_w["ok"], true);
+    let frames_w = read_five_stream_frames(&mut web_rx, false);
+
+    // SFFT parity
+    assert_eq!(frames_d.sfft.center_freq_hz, 144_800_000.0);
+    assert_eq!(frames_w.sfft.center_freq_hz, 144_800_000.0);
+    assert_eq!(frames_d.sfft.sample_rate_hz, frames_w.sfft.sample_rate_hz);
+    assert_eq!(frames_d.sfft.bins.len(), frames_w.sfft.bins.len());
+
+    // SMTR parity
+    assert!(frames_d.smtr.rms_dbfs.is_finite() && frames_w.smtr.rms_dbfs.is_finite());
+
+    // SAUD parity
+    assert_eq!(frames_d.saud.sample_rate_hz, frames_w.saud.sample_rate_hz);
+    assert_eq!(frames_d.saud.channels, frames_w.saud.channels);
+    assert_eq!(frames_d.saud.frames, frames_w.saud.frames);
+
+    // SCON parity
+    assert_eq!(frames_d.scon.points.len(), frames_w.scon.points.len());
+    assert_eq!(frames_d.scon.flags, frames_w.scon.flags);
+
+    // SIMG parity
+    assert_eq!(frames_d.simg.width, frames_w.simg.width);
+    assert_eq!(frames_d.simg.row_index, frames_w.simg.row_index);
+    assert_eq!(frames_d.simg.row_count, frames_w.simg.row_count);
+    assert_eq!(frames_d.simg.channels, frames_w.simg.channels);
+    assert_eq!(frames_d.simg.flags, frames_w.simg.flags);
+    assert_eq!(frames_d.simg.pixels, frames_w.simg.pixels);
+    assert_eq!(frames_d.simg.timestamp_ms, frames_w.simg.timestamp_ms);
+
+    let _ = std::fs::remove_file(&session_file);
+}
+
+#[test]
+fn serve_multiclient_thin_stream_simg_parity() {
+    let session_file = temp_path("thin-stream-session.json");
+    let (_guard, ws_port, _rigctl_port) = spawn_serve(&session_file, &["--thin-stream"]);
+
+    let (mut desktop_tx, mut desktop_rx) = ws_connect(ws_port);
+    let (mut web_tx, mut web_rx) = ws_connect(ws_port);
+    let _ = wait_for_client_count(&mut desktop_tx, &mut desktop_rx, 2);
+
+    assert_eq!(
+        ws_rpc(
+            &mut desktop_tx,
+            &mut desktop_rx,
+            r#"{"id":1,"method":"source.start"}"#
+        )["ok"],
+        true
+    );
+    let thin_d = read_five_stream_frames(&mut desktop_rx, true);
+
+    assert_eq!(
+        ws_rpc(
+            &mut web_tx,
+            &mut web_rx,
+            r#"{"id":2,"method":"source.start"}"#
+        )["ok"],
+        true
+    );
+    let thin_w = read_five_stream_frames(&mut web_rx, true);
+
+    assert_eq!(thin_d.sfft.bins.len(), thin_w.sfft.bins.len());
+    assert_eq!(thin_d.saud.frames, thin_w.saud.frames);
+    assert_eq!(thin_d.scon.points.len(), thin_w.scon.points.len());
+    assert_eq!(thin_d.simg.width, thin_w.simg.width);
+    assert_eq!(thin_d.simg.row_count, thin_w.simg.row_count);
+    assert_eq!(thin_d.simg.channels, thin_w.simg.channels);
+    assert_eq!(thin_d.simg.flags, thin_w.simg.flags);
+    assert_eq!(thin_d.simg.pixels, thin_w.simg.pixels);
+    assert_eq!(thin_d.simg.timestamp_ms, thin_w.simg.timestamp_ms);
+    assert!(thin_w.simg.seq > thin_d.simg.seq);
+
+    let _ = std::fs::remove_file(&session_file);
+}
+
+#[test]
+fn serve_multiclient_mid_stream_disconnect_and_reconnect() {
+    let session_file = temp_path("disconnect-session.json");
+    let (_guard, ws_port, _rigctl_port) = spawn_serve(&session_file, &[]);
+
+    let (mut client_a_tx, mut client_a_rx) = ws_connect(ws_port);
+    let (mut client_b_tx, mut client_b_rx) = ws_connect(ws_port);
+    let _ = wait_for_client_count(&mut client_b_tx, &mut client_b_rx, 2);
+
+    // Mutate state on client A before disconnecting cleanly with WS Close frame.
+    assert_eq!(
+        ws_rpc(
+            &mut client_a_tx,
+            &mut client_a_rx,
+            r#"{"id":1,"method":"tuner.setFrequency","params":{"freq":145525000}}"#
+        )["ok"],
+        true
+    );
+    send_ws_masked_close(&mut client_a_tx);
+    drop(client_a_rx);
+    drop(client_a_tx);
+
+    // Client B stays healthy with clients == 1 and receives uninterrupted frames.
+    let ping_after_drop = wait_for_client_count(&mut client_b_tx, &mut client_b_rx, 1);
+    assert_eq!(ping_after_drop["result"]["clients"], 1);
+
+    send_ws_masked_binary(&mut client_b_tx, b"SYNC");
+    let (op1, f1) = read_ws_server_frame(&mut client_b_rx);
+    assert_eq!(op1, 0x2);
+    let sfft = SfftFrame::decode(&f1).expect("SFFT after peer disconnect");
+    assert_eq!(sfft.center_freq_hz, 145_525_000.0);
+    let (op2, f2) = read_ws_server_frame(&mut client_b_rx);
+    assert_eq!(op2, 0x2);
+    assert!(SmtrFrame::decode(&f2).is_ok());
+
+    // Reconnect client C -> clients returns to 2 and state is preserved.
+    let (mut client_c_tx, mut client_c_rx) = ws_connect(ws_port);
+    let ping_reconnected = wait_for_client_count(&mut client_c_tx, &mut client_c_rx, 2);
+    assert_eq!(ping_reconnected["result"]["clients"], 2);
+
+    let state_c = ws_rpc(
+        &mut client_c_tx,
+        &mut client_c_rx,
+        r#"{"id":2,"method":"engine.getState"}"#,
+    );
+    assert_eq!(state_c["result"]["centerFreq"], json!(145_525_000.0));
+
+    assert_eq!(
+        ws_rpc(
+            &mut client_c_tx,
+            &mut client_c_rx,
+            r#"{"id":3,"method":"source.start"}"#
+        )["ok"],
+        true
+    );
+    let frames_c = read_five_stream_frames(&mut client_c_rx, false);
+    assert_eq!(frames_c.sfft.center_freq_hz, 145_525_000.0);
+
+    // Abrupt TCP drop of client C leaves client B intact.
+    drop(client_c_rx);
+    drop(client_c_tx);
+    let ping_final = wait_for_client_count(&mut client_b_tx, &mut client_b_rx, 1);
+    assert_eq!(ping_final["result"]["clients"], 1);
+
+    let _ = std::fs::remove_file(&session_file);
 }
