@@ -4,8 +4,13 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Wave 12–16a Status (Current — `249` Rust Workspace Tests + `31` Studio Tests Passing)
-- **Local CI (`B-06`)**: `249` Rust workspace tests passing, `0` failed, without hardware (`29f5a79`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 45 [27 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 31, `cq-protocol` 41, `cq-sentinel` 53 [29 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification). CQ Studio verification: `31/31` `apps/cq-studio` `npm test` tests passing (`15` Bridge WS protocol + `16` pure signal/waterfall/SIMG/audio helper tests, zero new npm deps).
+### Wave 12–17a Status (Current — `261` Rust Workspace Tests + `31` Studio Tests Passing)
+- **Local CI (`B-06`)**: `261` Rust workspace tests passing, `0` failed, without hardware (`4444209`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 50 [32 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 34, `cq-protocol` 41, `cq-sentinel` 53 [29 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`]; including both `zero_alloc` tests and all 22 `rf_verification` tests; `SimDevice` + synthetic RF verification). CQ Studio verification: `31/31` `apps/cq-studio` `npm test` tests passing (`15` Bridge WS protocol + `16` pure signal/waterfall/SIMG/audio helper tests, zero new npm deps).
+- **Wave 17a Engine Arbiter Hardening**:
+  - **W17-1 (`4d0b41b` → `4444209`)**: `crates/cq-engine/` `DeviceArbiter::acquire_lease` zero sample-rate rejection (`ArbiterError::InvalidSampleRate`), saturating `alloc_id`, and `within_usable_passband` zero-rate guard (`cq-engine` 45 → 50).
+- **Wave 16b DSP & Hardware Edge-Case Hardening**:
+  - **W16-2 (`a805876` → `b014a05`)**: `crates/cq-dsp/` non-finite, zero-sample-rate, overflow, and 1-sample boundary hardening while preserving zero-alloc (`cq-dsp` 36 → 40).
+  - **W16-3 (`6d3ac9c` → `c38ac43`)**: `crates/cq-hw/` TX interlock and `SimDevice` non-finite/boundary edge-case hardening (`cq-hw` 31 → 34).
 - **Wave 16a Protocol Overflow & Edge-Case Hardening**:
   - **W16-1 (`2058903` → `29f5a79`)**: Fixed `ThinStreamBudget` overflow, added `SaudFrame::encode` `checked_mul` guards, and added boundary/wraparound/RPC serde edge tests in `crates/cq-protocol/` (`cq-protocol` 26 → 41).
 - **Wave 15 Studio Helper Tests, Engine Hardening & Docs Sync**:

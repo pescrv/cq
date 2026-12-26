@@ -2,10 +2,21 @@
 
 CQ refuses to ship unverified DSP. Every decoder port and DSP optimization is gated by deterministic, reproducible benchmarks against industry reference tools.
 
-## Current Verification Status (Wave 11)
+## Current Verification Status (Waves 12–17a)
 
-- **Local CI (`B-06`)**: **`215` workspace tests passing, `0` failed** (`8842fc6` / `c1c9c33`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 36 [35 unit + 1 `zero_alloc`], `cq-engine` 40 [22 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 31, `cq-protocol` 26, `cq-sentinel` 39 [19 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 14 `integration`]; including `hot_path_dsp_performs_zero_heap_allocations` and all 22 `rf_verification` tests) via `SimDevice` and synthetic RF vectors only. No physical SDR / HIL soak claims are made yet (`B-03`).
-- **Wave 11 Sentinel Wiring & Hardware Protocol Hardening**:
+- **Local CI (`B-06`)**: **`261` workspace tests passing, `0` failed** (`4444209`: `cq-decoders` 43 [21 unit + 22 `rf_verification`], `cq-dsp` 40 [38 unit + 2 `zero_alloc`: `hot_path_dsp_performs_zero_heap_allocations` + `hot_path_dsp_non_finite_and_single_sample_zero_alloc`], `cq-engine` 50 [32 unit + 4 `multi_sdr_engine` + 14 `sigmf_watch_tx_e2e`], `cq-hw` 34, `cq-protocol` 41, `cq-sentinel` 53 [29 unit + 5 `bridge_vectors` + 2 `doctor_cli` + 17 `integration`]; including both `zero_alloc` tests and all 22 `rf_verification` tests) via `SimDevice` and synthetic RF vectors only. CQ Studio verification: **`31/31` `apps/cq-studio` `npm test` tests passing** (`15` Bridge WS protocol + `16` pure signal/waterfall/SIMG/audio helper tests, zero new npm deps). No physical SDR / HIL soak claims are made yet (`B-03`).
+- **Wave 17a Engine Arbiter Hardening**:
+  - **W17-1 (`4d0b41b` → `4444209`)**: `crates/cq-engine/` `DeviceArbiter::acquire_lease` zero sample-rate rejection (`ArbiterError::InvalidSampleRate`), saturating `alloc_id`, and `within_usable_passband` zero-rate guard (`cq-engine` 45 → 50).
+- **Wave 16b DSP & Hardware Edge-Case Hardening**:
+  - **W16-2 (`a805876` → `b014a05`)**: `crates/cq-dsp/` non-finite, zero-sample-rate, overflow, and 1-sample boundary hardening while preserving zero-alloc (`cq-dsp` 36 → 40).
+  - **W16-3 (`6d3ac9c` → `c38ac43`)**: `crates/cq-hw/` TX interlock and `SimDevice` non-finite/boundary edge-case hardening (`cq-hw` 31 → 34).
+- **Wave 16a Protocol Overflow & Edge-Case Hardening**:
+  - **W16-1 (`2058903` → `29f5a79`)**: Fixed `ThinStreamBudget` overflow, added `SaudFrame::encode` `checked_mul` guards, and added boundary/wraparound/RPC serde edge tests in `crates/cq-protocol/` (`cq-protocol` 26 → 41).
+- **Waves 12–15 Highlights**:
+  - **W15-3 (`91695be`)**: Atomic TLE cache writes (`sgp4.rs`) and bandplan overflow/non-ASCII/NaN guards (`bandplan.rs`) in `crates/cq-engine/` (`cq-engine` 40 → 45).
+  - **W15-1 (`f4b71bf`) & W14-1 (`f69af4d`)**: `apps/cq-studio` `npm test` suite (`15` Bridge WS protocol & vector parity tests + `16` pure signal/waterfall/SIMG/audio helper tests, zero new npm deps) and `decodeSimg` zero-pixel parity fix.
+  - **W14-3 (`2dddb6e`) & W13-2 (`b80a561`) & W12-2 (`09051ad`)**: Atomic `0o600` `session.json` lifecycle with stale-PID/FIFO guards and `rigctl` edge hardening, multi-client `serve` E2E, Thin-Stream `SIMG` parity, live-client shutdown, and `doctor --fix` safety tests in `crates/cq-sentinel/` (`cq-sentinel` 39 → 53).
+- **Prior Wave 11 Sentinel Wiring & Hardware Protocol Hardening**:
   - **W11-1 (`8842fc6`)**: Wired embedded ITU bandplan registry and `TxPipeline` CW loopback into `cq-sentinel` (39 `cq-sentinel` tests).
   - **W11-2 (`95eca05`)**: Hardened `rtl_tcp`, `spyserver`, `pluto_iiod`, and `sigmf` protocol/framing edge cases in `crates/cq-hw/` (31 `cq-hw` tests).
 - **Prior Wave 10 Bandplan Registry, TX Loopback Wiring & Auto-ID Integration**:
