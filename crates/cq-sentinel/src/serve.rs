@@ -76,6 +76,8 @@ pub const DEFAULT_SERVE_FREQ_HZ: u64 = 145_775_000;
 
 /// Default sample rate in Hz when `serve --sample-rate` is omitted.
 pub const DEFAULT_SERVE_SAMPLE_RATE_HZ: u32 = 2_048_000;
+/// Offset of the FM carrier in [`SimDevice::multi_carrier_preset`].
+const SIM_NFM_OFFSET_HZ: i32 = 12_500;
 
 /// Configuration for `cq-sentinel serve`.
 #[derive(Debug, Clone)]
@@ -2994,6 +2996,13 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         }
     }
     let is_simulated = state.is_simulated();
+    if is_simulated {
+        eprintln!(
+            "cq-sentinel serve: SIMULATED source. Its NFM test carrier is at centre +{SIM_NFM_OFFSET_HZ} Hz; \
+             the default VFO is at the centre and hears only noise, which the NFM demodulator mutes, \
+             so audio and recordings are silent until the VFO moves there (vfo.setOffset)."
+        );
+    }
     let state = Arc::new(Mutex::new(state));
 
     let session_path = cfg.session_path.unwrap_or_else(default_session_path);
@@ -3805,6 +3814,49 @@ mod tests {
         assert_eq!(st.radio.bandwidth, Some(150_000.0));
         assert_eq!(st.radio.squelch_level, Some(-48.0));
         assert_eq!(st.radio.deemphasis_us, Some(75));
+    }
+
+    /// `serve --device sim` records silence until the VFO is moved to the test carrier.
+    #[test]
+    fn sim_audio_is_silent_at_the_centre_and_a_tone_on_the_carrier() {
+        let dir = TempDir::new();
+        let mut st = sim_state(&dir);
+        let record = |st: &mut ServeState| {
+            thread::sleep(Duration::from_millis(300));
+            rpc(st, "recorder.start", Value::Null).expect("recorder.start");
+            thread::sleep(Duration::from_millis(800));
+            let wav = rpc(st, "recorder.stop", Value::Null).expect("recorder.stop");
+            let bytes = fs::read(wav["dataPath"].as_str().expect("path")).expect("wav");
+            bytes[44..]
+                .chunks_exact(2)
+                .map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])) / 32_767.0)
+                .collect::<Vec<f64>>()
+        };
+
+        let centre = record(&mut st);
+        assert!(centre.len() > 10_000, "{}", centre.len());
+        let loud = centre.iter().filter(|x| x.abs() > 0.01).count();
+        assert!(loud * 100 < centre.len(), "{loud} of {}", centre.len());
+
+        rpc(
+            &mut st,
+            "vfo.setOffset",
+            json!({ "offset": SIM_NFM_OFFSET_HZ }),
+        )
+        .expect("vfo.setOffset");
+        let carrier = record(&mut st);
+        assert!(carrier.len() > 10_000, "{}", carrier.len());
+        // Share of the audio power at the carrier's 1 kHz modulation.
+        let (mut re, mut im, mut total) = (0.0, 0.0, 0.0);
+        for (i, &x) in carrier.iter().enumerate() {
+            let p = std::f64::consts::TAU * 1_000.0 * i as f64 / 48_000.0;
+            re += x * p.cos();
+            im += x * p.sin();
+            total += x * x;
+        }
+        let tone = 2.0 * (re * re + im * im) / carrier.len() as f64;
+        assert!(total / carrier.len() as f64 > 0.01, "silent: {total}");
+        assert!(tone / total > 0.8, "purity {}", tone / total);
     }
 
     #[test]

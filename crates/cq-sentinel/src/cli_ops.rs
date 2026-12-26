@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cq_decoders::{DecodedEvent, DecoderKind, DecoderRegistry, DecoderSpec, DecoderStatus};
@@ -28,6 +29,7 @@ use crate::frontend::{
 use crate::input::{
     open_decode_input, open_device, resolve_device_uri, DecodedInput, DeviceUri, IqFileReader,
 };
+use crate::signals;
 use crate::{stdout_exit_code, stdout_writeln, StdoutStatus};
 
 const STREAM_CHUNK_SAMPLES: usize = 65_536;
@@ -46,6 +48,10 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// TLE age in days above which predictions are flagged, and refused.
 const TLE_WARN_DAYS: f64 = 3.0;
 const TLE_MAX_DAYS: f64 = 14.0;
+/// Longest `record --duration`. A satellite pass is at most about 20 minutes.
+const MAX_RECORD_SECONDS: f64 = 3_600.0;
+/// Exit status of a `record` cut short by SIGTERM / Ctrl-C (files are still finalized).
+const EXIT_INTERRUPTED: u8 = 130;
 
 /// Arguments for `cq-sentinel decode`.
 pub struct DecodeArgs<'a> {
@@ -379,6 +385,7 @@ fn settle(source: &mut dyn SdrBackend, sample_rate_hz: u32) -> Result<(), HwErro
         .map(|_| ())
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn cmd_spectrum(
     freq_hz: u64,
     sample_rate_hz: u32,
@@ -446,9 +453,15 @@ pub fn cmd_spectrum(
         }
         obj.insert("peaks".to_string(), json!(peaks_annotated));
         obj.insert("autoId".to_string(), auto_id);
+        if is_simulated(&source.info().id) {
+            mark_simulated(&mut obj);
+        }
         let payload = Value::Object(obj);
         stdout_exit_code(stdout_writeln(&payload.to_string()))
     } else {
+        if is_simulated(&source.info().id) {
+            warn_simulated("spectrum");
+        }
         let top = report.top_candidate();
         match stdout_writeln(&format!(
             "spectrum: device={} center={} Hz sr={} Hz floor={noise_floor:.1} dBFS peaks={}",
@@ -1519,7 +1532,7 @@ pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn cmd_record(
     freq_hz: u64,
     sample_rate_hz: u32,
@@ -1540,14 +1553,36 @@ pub fn cmd_record(
             json_out,
         );
     }
+    if duration_s > MAX_RECORD_SECONDS {
+        return emit_err(
+            "record",
+            &format!("--duration must be at most {MAX_RECORD_SECONDS} seconds"),
+            json_out,
+        );
+    }
+    let total_samples = (duration_s * f64::from(sample_rate_hz)).round() as u64;
+    if total_samples == 0 {
+        return emit_err(
+            "record",
+            "--duration is shorter than one sample at this --sample-rate",
+            json_out,
+        );
+    }
     let mut source = match open_source(device, sigmf, freq_hz, sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("record", &err, json_out),
     };
 
-    let total_samples = (duration_s.clamp(0.05, 60.0) * f64::from(sample_rate_hz)).round() as usize;
-    let block_len = 4096usize;
+    let block_len = 4096u64;
     let mut remaining = total_samples;
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Err(err) = signals::install(&stop) {
+        return emit_err(
+            "record",
+            &format!("cannot install signal handlers: {err}"),
+            json_out,
+        );
+    }
 
     if let Some(secs) = replay_secs {
         let cfg = InstantReplayConfig::new(secs, sample_rate_hz, freq_hz, SigMfDataType::Ci16Le);
@@ -1555,29 +1590,37 @@ pub fn cmd_record(
             Ok(r) => r,
             Err(err) => return emit_err("record", &err.to_string(), json_out),
         };
-        while remaining > 0 {
-            let take = remaining.min(block_len);
+        while remaining > 0 && !stop.load(Ordering::SeqCst) {
+            let take = remaining.min(block_len) as usize;
             let block = match source.read_block(take) {
                 Ok(b) => b,
                 Err(err) => return emit_err("record", &err.to_string(), json_out),
             };
-            remaining -= block.samples.len();
+            remaining = remaining.saturating_sub(block.samples.len() as u64);
             replay.push_block(&block);
         }
         let summary = match replay.dump_last(Path::new(output), f64::from(secs), None) {
             Ok(s) => s,
             Err(err) => return emit_err("record", &err.to_string(), json_out),
         };
-        return if json_out {
-            stdout_exit_code(stdout_writeln(
-                &serde_json::to_string(&summary).unwrap_or_default(),
-            ))
+        let status = if json_out {
+            let mut report = serde_json::to_value(&summary).unwrap_or_default();
+            if let Some(obj) = report.as_object_mut() {
+                if remaining > 0 {
+                    obj.insert("interrupted".to_string(), Value::Bool(true));
+                }
+                if is_simulated(&source.info().id) {
+                    mark_simulated(obj);
+                }
+            }
+            stdout_writeln(&report.to_string())
         } else {
-            stdout_exit_code(stdout_writeln(&format!(
+            stdout_writeln(&format!(
                 "record (replay): meta={} data={} samples={}",
                 summary.meta_path, summary.data_path, summary.samples_written
-            )))
+            ))
         };
+        return record_exit_code(status, remaining, total_samples);
     }
 
     let mut sink = match SigMfSink::create(output, SigMfDataType::Ci16Le, sample_rate_hz, freq_hz) {
@@ -1588,13 +1631,13 @@ pub fn cmd_record(
     let mut written = 0u64;
     let mut last_rms = -120.0_f32;
     let mut last_peak = -120.0_f32;
-    while remaining > 0 {
-        let take = remaining.min(block_len);
+    while remaining > 0 && !stop.load(Ordering::SeqCst) {
+        let take = remaining.min(block_len) as usize;
         let block = match source.read_block(take) {
             Ok(b) => b,
             Err(err) => return emit_err("record", &err.to_string(), json_out),
         };
-        remaining -= block.samples.len();
+        remaining = remaining.saturating_sub(block.samples.len() as u64);
         last_rms = mean_power_dbfs(&block.samples);
         last_peak = peak_power_dbfs(&block.samples);
         written += block.samples.len() as u64;
@@ -1608,28 +1651,47 @@ pub fn cmd_record(
         return emit_err("record", &err.to_string(), json_out);
     }
 
-    if json_out {
-        stdout_exit_code(stdout_writeln(
-            &json!({
-                "command": "record",
-                "device": source.info().id,
-                "metaPath": paths.meta.display().to_string(),
-                "dataPath": paths.data.display().to_string(),
-                "samplesWritten": written,
-                "sampleRateHz": sample_rate_hz,
-                "centerFreqHz": freq_hz,
-                "rmsDbfs": (last_rms * 100.0).round() / 100.0,
-                "peakDbfs": (last_peak * 100.0).round() / 100.0,
-            })
-            .to_string(),
-        ))
+    let status = if json_out {
+        let mut report = json!({
+            "command": "record",
+            "device": source.info().id,
+            "metaPath": paths.meta.display().to_string(),
+            "dataPath": paths.data.display().to_string(),
+            "samplesWritten": written,
+            "sampleRateHz": sample_rate_hz,
+            "centerFreqHz": freq_hz,
+            "rmsDbfs": (last_rms * 100.0).round() / 100.0,
+            "peakDbfs": (last_peak * 100.0).round() / 100.0,
+        });
+        if let Some(obj) = report.as_object_mut() {
+            if remaining > 0 {
+                obj.insert("interrupted".to_string(), Value::Bool(true));
+            }
+            if is_simulated(&source.info().id) {
+                mark_simulated(obj);
+            }
+        }
+        stdout_writeln(&report.to_string())
     } else {
-        stdout_exit_code(stdout_writeln(&format!(
+        stdout_writeln(&format!(
             "record: device={} meta={} data={} samples={written}",
             source.info().id,
             paths.meta.display(),
             paths.data.display()
-        )))
+        ))
+    };
+    record_exit_code(status, remaining, total_samples)
+}
+
+fn record_exit_code(status: StdoutStatus, remaining: u64, total_samples: u64) -> ExitCode {
+    if remaining > 0 {
+        eprintln!(
+            "cq-sentinel record: interrupted after {} of {total_samples} samples",
+            total_samples - remaining
+        );
+        ExitCode::from(EXIT_INTERRUPTED)
+    } else {
+        stdout_exit_code(status)
     }
 }
 

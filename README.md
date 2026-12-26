@@ -4,7 +4,7 @@
 
 CQ aims to replace fragile chains of `rtl_sdr` + `ffmpeg` + `satdump` + Python glue + headless OpenGL plugins with one native binary (`cq-sentinel`, target ~15 MB), designed for real radio hardware, deterministic CLI pipelines, autonomous monitoring, safe RX-only MCP automation, and **CQ Studio** (Tauri v2 desktop UI).
 
-> Status: **private pre-release (`pescrv/cq`)**. The DSP and decoder libraries are largely real; much of the product layer that joins them still answers `ok` without doing the work. See [Current status](#current-status) and the [audit](docs/qa/WAVE_1_31_AUDIT.md) (commit `89fced2`).
+> Status: **private pre-release (`pescrv/cq`)**. The DSP and decoder libraries are largely real and most of the product layer now does the work or returns an error; several parts are still untested on physical hardware. See [Current status](#current-status).
 
 ## Family Overview
 
@@ -16,40 +16,48 @@ CQ aims to replace fragile chains of `rtl_sdr` + `ffmpeg` + `satdump` + Python g
 
 ## Current status
 
-State at `89fced2`. Evidence codes (A1–A14) refer to the [audit](docs/qa/WAVE_1_31_AUDIT.md).
+State after Wave 35. Codes (A1–A14) refer to the [audit](docs/qa/WAVE_1_31_AUDIT.md) of commit `89fced2`.
 
 | Area | State | Evidence |
 | :--- | :--- | :--- |
-| `spectrum`, `scan`, `record` | **Works** | Read real samples from the selected device. `scan` covers the whole range or fails with a message; `record` stops at 60 s |
+| `spectrum`, `scan` | **Works** | Read samples from the selected device. `scan` covers the whole range or fails with a message |
+| `record` | **Works** | IQ streamed to SigMF, up to 3600 s per run; Ctrl-C / SIGTERM finalizes the files (exit 130). A 900 s run is tested on the simulator at a low rate, not on a dongle |
 | `doctor` | **Works** | Run on Bazzite ([HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md)); `--fix` is a dry run |
 | ADS-B decoder | **Works** | Real 1090 MHz capture (HIL report) |
-| APRS, AIS, POCSAG decoders | **Works on generated signals** | Off-centre I/Q, checked with independent generators or readers; not yet with off-air recordings |
-| FT8, FT4 decoders | **Partial** | I/Q and audio; weak signals missed, see independent results below |
-| ACARS, CW, VOR, NOAA APT | **Partial** | Decode our own generated I/Q. APT also emits lines from pure noise, some marked `synced` |
+| APRS, AIS, POCSAG decoders | **Works on generated signals** | Off-centre I/Q, checked with independent generators or readers; not yet with off-air recordings. POCSAG no longer pages on white noise |
+| FT8 | **Works on generated signals** | `ft8sim` files to -20 dB, see below. Free text and `CQ PJ4/K1ABC` are not decoded |
+| FT4 | **Partial** | I/Q and audio; not scored against an independent generator |
+| ACARS, CW, VOR, NOAA APT | **Partial** | Checked with our own generated I/Q. APT no longer emits lines from white noise; no real pass decoded yet |
 | DMR, LoRa | **Partial** | Only tested with our own encoders; LoRa is SF7/125 kHz and probably cannot read real packets |
-| Meteor LRPT | **Not yet** | Recovers no frame even from a clean synthetic signal |
+| Meteor LRPT | **Not yet** | The demodulator is broken: no frame is recovered even from a clean synthetic signal. `serve` and `mcp` refuse it |
 | `decode` from I/Q or `--device` | **Works** | One front end tunes, filters and demodulates for each decoder; streams for the whole duration. Live path tested with a fake `rtl_tcp`, not yet on the dongle |
 | `tune` | **Works on generated signals** | Bandwidth per mode, 48 kHz audio |
 | `serve` waterfall, meters, audio | **Works on generated signals** | One capture thread, 48 kHz audio of the selected VFO. A retune shows up in about 60 ms with a mock `rtl_tcp`; not yet run on the dongle |
-| `serve` decoders, images | **Not yet** | Enabling a decoder returns an error; no `SIMG` is sent (A2, A14) |
-| `serve` recording, replay, SigMF, source select | **Works on generated signals** | Real WAV and SigMF files in the data directory; anything unsupported returns an error |
+| `serve` decoders | **Works on generated signals** | Up to four on the live IQ, sent as `decoder.frame` events. No decoded images (`SIMG`) are sent |
+| `serve` recording, replay, SigMF, source select | **Works on generated signals** | Real WAV and SigMF files in the data directory, finalized on SIGTERM / Ctrl-C; anything unsupported returns an error |
 | `rigctl` server | **Works on generated signals** | `f`/`F`/`m` exercised (HIL report); `STRENGTH` is the measured level |
-| `mcp` | **Not yet** | Never touches hardware. Tools that do nothing say "not implemented"; survey and identify are labelled simulated (A4) |
-| `watch` | **Not yet** | Opens the device but reads no samples; ticks are simulated (A8) |
+| `watch` | **Works on generated signals** | Runs decoders on the received IQ until SIGTERM / Ctrl-C; TOML or JSON `--config`. Scheduled satellite passes are not implemented |
+| `mcp` | **Partial** | With `--device`, RF tools read that receiver; without it they are disabled. `rf_record_replay`, `rf_sentinel`, VFO changes, satellite capture and loopback TX say "not implemented" |
 | `sat` | **Works** | Predicts from now with your `--tle`; matches the reference `sgp4` library. Old elements are flagged or refused |
 
-Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") come from our own encoders. They are **self-consistency tests**: they cannot catch a misunderstanding shared by encoder and decoder. Results against independent generators (audit):
+Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") come from our own encoders. They are **self-consistency tests**: they cannot catch a misunderstanding shared by encoder and decoder. Results against independent generators:
 
 | Decoder | Independent generator | Result |
 | :--- | :--- | :--- |
 | APRS | Dire Wolf `gen_packets` | 4/4 as audio and as off-centre I/Q; **65/100** (audio) on the `-n 100` rising-noise file, where Dire Wolf gets 72 |
 | AIS | Published messages, separate encoder | 3/3 on both channels, positions correct |
 | ADS-B | Published frames as I/Q | 2/2 |
-| FT8 | WSJT-X `ft8sim` | 10/10 at 0, -10 and **-15 dB**; **2/10 at -18 dB**; 0/10 at -20 dB. `CQ PJ4/K1ABC` and free text not decoded |
+| FT8 | WSJT-X `ft8sim` (AWGN, 50 files each) | 50/50 at -15 and **-18 dB**; **46/50 at -20 dB**; no false messages. Details in [RF verification](docs/RF_VERIFICATION.md) |
 
 ## CLI
 
-**Without `--device`, everything runs on the built-in simulator.** For a physical RTL-SDR, run `rtl_tcp` and pass `--device rtl_tcp://127.0.0.1:1234`. Other URIs: `sim`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`.
+**`spectrum`, `scan`, `tune`, `record` and `decode` use the built-in simulator when `--device` is omitted** (and `decode` without `--input`). Their output then says so (`"simulated": true`, or a `SIMULATED` / "simulator" notice). `serve` and `watch` require `--device` (`sim` must be asked for); `mcp` without it leaves the RF tools disabled.
+
+Device URIs:
+
+- `rtl_tcp://127.0.0.1:1234`: RTL-SDR through a running `rtl_tcp`.
+- `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]`: native USB. Build with `cargo build --release -p cq-sentinel --features hw-rtlsdr-c` (needs librtlsdr and libusb-1.0). Without the feature it fails with that advice. **Not yet tested on a physical dongle.**
+- `sim`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`.
 
 ```bash
 cq-sentinel doctor --json
@@ -61,12 +69,15 @@ cq-sentinel decode --decoder aprs --input packets.wav --json
 cq-sentinel decode --decoder ais --device rtl_tcp://127.0.0.1:1234 --duration-ms 60000
 cq-sentinel decode --list
 cq-sentinel sat --tle current.txt --hours 24 --json
-cq-sentinel watch --ticks 3 --json          # simulated ticks
-cq-sentinel mcp                             # stdio only, simulator only
+cq-sentinel watch --config /etc/cq/sentinel.toml   # example: crates/cq-sentinel/sentinel.example.toml
+cq-sentinel watch --device sim --ticks 10 --json  # 10 s of simulated signal
+cq-sentinel mcp --device rtl_tcp://127.0.0.1:1234 # stdio only
 cq-sentinel serve --port 5259 --device rtl_tcp://127.0.0.1:1234 --freq 100000000
 ```
 
-Planned, not implemented: `watch --config`, `scan --band`, `sat predict`, positional ranges or decoder names, `bench`, MCP over HTTP, OGG/Opus output, native USB (`hw-rtlsdr-c`).
+With `--device sim`, `serve` receives nothing at its default tuning: the simulator's NFM carrier is 12.5 kHz above the centre. The empty channel is muted by the NFM demodulator, so audio and WAV recordings are all zeros until the VFO is moved there (`vfo.setOffset` 12500; `rigctl F` retunes the centre and the carrier moves with it). The same muting can affect an empty NFM channel on a real receiver.
+
+Planned, not implemented: `scan --band`, `sat predict`, positional ranges or decoder names, `bench`, MCP over HTTP, OGG/Opus output.
 
 ## Architecture
 
@@ -88,9 +99,9 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design, [`docs/O
 
 | Device | State | Notes |
 | :--- | :--- | :--- |
-| Simulator | **Works** | Default when `--device` is omitted |
+| Simulator | **Works** | `sim`; the default for one-shot commands only |
 | RTL-SDR Blog V4 via `rtl_tcp` | **Works** for spectrum, scan, record, ADS-B | [HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md) |
-| RTL-SDR native USB (`hw-rtlsdr-c`) | **Not yet** | No feature or device URI in `cq-sentinel` (A11) |
+| RTL-SDR native USB (`rtlsdr://`, feature `hw-rtlsdr-c`) | **Untested on hardware** | Wired into every command that takes `--device`; no physical RTL-SDR test yet |
 | `sigmf://` replay | **Partial** | Local tests only |
 | PlutoSDR, SpyServer | **Partial** | Mock-server tests only, no physical hardware |
 | HackRF, Airspy, SoapySDR devices | **Not yet** | Scaffolding in `cq-hw`; not reachable from `cq-sentinel` |
