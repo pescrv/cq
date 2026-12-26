@@ -1,30 +1,65 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CqBridgeClient } from "./bridge/client";
 import type {
   BridgeBinaryFrame,
   BridgeRemoteState,
+  BridgeRpcEvent,
   ConnectionState,
+  DecoderEventRow,
   DecoderStatus,
+  DemodMode,
   SFFT,
+  SIMG,
   SMTR,
 } from "./bridge/types";
+import DecoderPanel from "./components/DecoderPanel";
+import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
+import SMeter from "./components/SMeter";
+import SpectrumWaterfall from "./components/SpectrumWaterfall";
+import VfoControls from "./components/VfoControls";
+import { useAudioPlayer } from "./hooks/useAudioPlayer";
 
 const DEFAULT_WS_URL = "ws://127.0.0.1:5259";
+const MAX_DECODER_EVENTS = 200;
 
-function formatFreqMhz(hz: number | undefined): string {
-  if (hz === undefined || !Number.isFinite(hz)) return "—.——— ———— MHz";
-  const mhz = (hz / 1_000_000).toFixed(6);
-  return `${mhz} MHz`;
-}
-
-function formatDb(value: number | undefined, suffix = "dB"): string {
-  if (value === undefined || !Number.isFinite(value)) return `— ${suffix}`;
-  return `${value.toFixed(1)} ${suffix}`;
+function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
+  const data = (typeof ev.data === "object" && ev.data !== null ? ev.data : {}) as Record<
+    string,
+    unknown
+  >;
+  const decoderId =
+    typeof data.decoder === "string"
+      ? data.decoder
+      : typeof data.module === "string"
+        ? data.module
+        : ev.event;
+  const freqHz = typeof data.freqHz === "number" ? data.freqHz : typeof data.freq === "number" ? data.freq : undefined;
+  const snrDb = typeof data.snrDb === "number" ? data.snrDb : typeof data.snr === "number" ? data.snr : undefined;
+  const message =
+    typeof data.callsign === "string"
+      ? `${data.callsign}${typeof data.summary === "string" ? ` · ${data.summary}` : ""}`
+      : typeof data.message === "string"
+        ? data.message
+        : typeof data.summary === "string"
+          ? data.summary
+          : typeof data.payload === "string"
+            ? data.payload
+            : JSON.stringify(ev.data).slice(0, 120);
+  const ts = typeof data.timestampMs === "number" ? data.timestampMs : Date.now();
+  return {
+    id: `${ev.event}-${ts}-${Math.random().toString(36).slice(2, 8)}`,
+    timestampMs: ts,
+    decoderId,
+    freqHz,
+    message,
+    snrDb,
+    source: "event",
+  };
 }
 
 export default function App() {
   const clientRef = useRef<CqBridgeClient | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audio = useAudioPlayer();
 
   const [wsUrl, setWsUrl] = useState(DEFAULT_WS_URL);
   const [connState, setConnState] = useState<ConnectionState>("disconnected");
@@ -32,7 +67,10 @@ export default function App() {
   const [engineState, setEngineState] = useState<BridgeRemoteState | null>(null);
   const [lastSfft, setLastSfft] = useState<SFFT | null>(null);
   const [lastSmtr, setLastSmtr] = useState<SMTR | null>(null);
+  const [lastSimg, setLastSimg] = useState<SIMG | null>(null);
+  const [decoderEvents, setDecoderEvents] = useState<DecoderEventRow[]>([]);
   const [frameCount, setFrameCount] = useState(0);
+  const [thinStream, setThinStream] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -41,39 +79,14 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !lastSfft) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const { width, height } = canvas;
-    ctx.fillStyle = "#0b0d10";
-    ctx.fillRect(0, 0, width, height);
-
-    ctx.strokeStyle = "#1f242c";
-    ctx.lineWidth = 1;
-    for (let i = 1; i < 4; i += 1) {
-      const y = (height / 4) * i;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
-      ctx.stroke();
+  const refreshState = useCallback(async (client: CqBridgeClient) => {
+    try {
+      const snapshot = await client.getState();
+      setEngineState(snapshot);
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
     }
-
-    const dbSpan = Math.max(1, lastSfft.maxDb - lastSfft.minDb);
-    ctx.strokeStyle = "#5eead4";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (let i = 0; i < lastSfft.bins.length; i += 1) {
-      const x = (i / Math.max(1, lastSfft.bins.length - 1)) * width;
-      const norm = Math.min(1, Math.max(0, (lastSfft.bins[i] - lastSfft.minDb) / dbSpan));
-      const y = height - norm * height;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }, [lastSfft]);
+  }, []);
 
   const handleConnect = () => {
     clientRef.current?.disconnect();
@@ -88,18 +101,50 @@ export default function App() {
             void (async () => {
               try {
                 await client.ping();
-                const snapshot = await client.getState();
-                setEngineState(snapshot);
+                await refreshState(client);
               } catch (err) {
                 setLastError(err instanceof Error ? err.message : String(err));
               }
             })();
           }
+          if (state === "disconnected") {
+            setLastSfft(null);
+            setLastSmtr(null);
+            audio.reset();
+          }
         },
         onFrame: (frame: BridgeBinaryFrame) => {
           setFrameCount((n) => n + 1);
-          if (frame.magic === "SFFT") setLastSfft(frame);
-          if (frame.magic === "SMTR") setLastSmtr(frame);
+          switch (frame.magic) {
+            case "SFFT":
+              setLastSfft(frame);
+              break;
+            case "SMTR":
+              setLastSmtr(frame);
+              break;
+            case "SAUD":
+              audio.pushFrame(frame);
+              break;
+            case "SIMG":
+              setLastSimg(frame);
+              break;
+            case "SCON": {
+              const row: DecoderEventRow = {
+                id: `scon-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                timestampMs: Date.now(),
+                decoderId: "scon",
+                message: `${frame.count} I/Q symbols (flags 0x${frame.flags.toString(16)})`,
+                snrDb: frame.snrDb,
+                source: "scon",
+              };
+              setDecoderEvents((prev) => [row, ...prev].slice(0, MAX_DECODER_EVENTS));
+              break;
+            }
+          }
+        },
+        onEvent: (ev: BridgeRpcEvent) => {
+          const row = extractEventRow(ev);
+          setDecoderEvents((prev) => [row, ...prev].slice(0, MAX_DECODER_EVENTS));
         },
         onError: (err) => {
           setLastError(err.message);
@@ -115,21 +160,67 @@ export default function App() {
   const handleDisconnect = () => {
     clientRef.current?.disconnect();
     clientRef.current = null;
+    audio.setEnabled(false);
   };
 
-  const handleStartSource = () => {
-    const client = clientRef.current;
-    if (!client) return;
-    setLastError(null);
-    void client
-      .startSource()
-      .then(() => client.getState())
-      .then(setEngineState)
-      .catch((err) => setLastError(err instanceof Error ? err.message : String(err)));
+  const runRpc = useCallback(
+    (action: (client: CqBridgeClient) => Promise<unknown>, refresh = true) => {
+      const client = clientRef.current;
+      if (!client) return;
+      setLastError(null);
+      void action(client)
+        .then(() => {
+          if (refresh) return refreshState(client);
+          return undefined;
+        })
+        .catch((err) => setLastError(err instanceof Error ? err.message : String(err)));
+    },
+    [refreshState],
+  );
+
+  const handleStartSource = () => runRpc((c) => c.startSource());
+  const handleStopSource = () => runRpc((c) => c.stopSource());
+
+  const handleTune = (freqHz: number) => {
+    runRpc((c) => c.tune(freqHz, engineState?.selectedVfo));
   };
 
-  const decoders: DecoderStatus[] = engineState?.decoders ?? [];
+  const handleSetMode = (mode: DemodMode) => {
+    runRpc((c) => c.setRadioMode(mode, engineState?.radio.instance));
+  };
+
+  const handleSetSquelch = (enabled: boolean, levelDb: number) => {
+    runRpc((c) => c.setSquelch(enabled, levelDb, engineState?.radio.instance));
+  };
+
+  const handleSetGain = (key: string, gainDb: number) => {
+    runRpc((c) => c.setSourceParam(key, gainDb, engineState?.selectedSource), false);
+  };
+
+  const handleToggleThinStream = (enabled: boolean) => {
+    setThinStream(enabled);
+    if (clientRef.current && connState === "connected") {
+      runRpc(
+        (c) =>
+          c.configureFrontend(
+            enabled ? { fftSize: 1024, fftRate: 15 } : { fftSize: 2048, fftRate: 30 },
+          ),
+        false,
+      );
+    }
+  };
+
+  const handleToggleAudio = (enabled: boolean) => {
+    audio.setEnabled(enabled);
+    runRpc((c) => c.configureAudio(enabled, engineState?.selectedVfo), false);
+  };
+
+  const handleToggleDecoder = (dec: DecoderStatus) => {
+    runRpc((c) => c.setDecoderEnabled(dec.instance, !dec.enabled));
+  };
+
   const isConnected = connState === "connected";
+  const activeVfo = engineState?.vfos.find((v) => v.name === engineState.selectedVfo);
 
   return (
     <div className="shell">
@@ -138,6 +229,7 @@ export default function App() {
           <span className="brand-mark">CQ</span>
           <span className="brand-title">Studio</span>
           <span className="badge badge-safety">RX-ONLY</span>
+          {thinStream && <span className="badge badge-thin">THIN</span>}
           <span className={`badge badge-${connState}`}>
             {connState.toUpperCase()}
             {connDetail ? ` · ${connDetail}` : ""}
@@ -159,8 +251,22 @@ export default function App() {
             </button>
           ) : (
             <>
-              <button type="button" className="btn" onClick={handleStartSource}>
-                source.start
+              {engineState?.running ? (
+                <button type="button" className="btn" onClick={handleStopSource}>
+                  source.stop
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary" onClick={handleStartSource}>
+                  source.start
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => clientRef.current?.requestSync()}
+                title="Request immediate SFFT + SMTR snapshot"
+              >
+                SYNC
               </button>
               <button type="button" className="btn" onClick={handleDisconnect}>
                 Disconnect
@@ -177,119 +283,74 @@ export default function App() {
       )}
 
       <main className="grid">
-        <section className="panel panel-spectrum">
-          <div className="panel-header">
-            <span>Spectrum / Waterfall</span>
-            <span className="mono muted">
-              {lastSfft
-                ? `${lastSfft.binCount} bins · ${(lastSfft.sampleRateHz / 1_000_000).toFixed(3)} MSPS · frames: ${frameCount}`
-                : "awaiting SFFT binary frames"}
-            </span>
-          </div>
-
-          <div className="spectrum-stage">
-            <canvas ref={canvasRef} className="spectrum-canvas" width={960} height={260} />
-            {!lastSfft && (
-              <div className="spectrum-empty">
-                <p>
-                  Connect to <code>cq-sentinel serve</code> — no simulated RF
-                </p>
-                <p className="muted mono">
-                  cq-sentinel serve --host 127.0.0.1 --port 5259 --rigctl-host 127.0.0.1
-                  --rigctl-port 4532 --json
-                </p>
-              </div>
-            )}
-          </div>
-        </section>
+        <SpectrumWaterfall
+          sfft={lastSfft}
+          connectionState={connState}
+          frameCount={frameCount}
+          vfoOffsetHz={activeVfo?.offset ?? 0}
+          vfoBandwidthHz={activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0}
+          onTune={handleTune}
+        />
 
         <section className="panel panel-vfo">
           <div className="panel-header">
             <span>VFO &amp; RF Meter</span>
-            <span className="mono muted">{engineState?.selectedSource ?? "no source"}</span>
+            <span className="mono muted">
+              {engineState?.selectedSource ?? "no source"}
+              {engineState?.rigctl?.listening
+                ? ` · rigctl:${engineState.rigctl.port ?? 4532}`
+                : ""}
+            </span>
           </div>
 
-          <div className="vfo-readout mono">{formatFreqMhz(engineState?.centerFreq)}</div>
+          <VfoControls
+            engineState={engineState}
+            connected={isConnected}
+            thinStream={thinStream}
+            audioEnabled={audio.enabled}
+            audioMuted={audio.muted}
+            audioVolume={audio.volume}
+            onTune={handleTune}
+            onSetMode={handleSetMode}
+            onSetSquelch={handleSetSquelch}
+            onSetGain={handleSetGain}
+            onToggleThinStream={handleToggleThinStream}
+            onToggleAudio={handleToggleAudio}
+            onToggleMute={audio.setMuted}
+            onSetVolume={audio.setVolume}
+          />
 
-          <dl className="metrics">
-            <div>
-              <dt>VFO / Mode</dt>
-              <dd className="mono">
-                {engineState ? `${engineState.selectedVfo} · ${engineState.radio.mode ?? "—"}` : "—"}
-              </dd>
-            </div>
-            <div>
-              <dt>RMS Power</dt>
-              <dd className="mono">{formatDb(lastSmtr?.rmsDbfs, "dBFS")}</dd>
-            </div>
-            <div>
-              <dt>VFO SNR</dt>
-              <dd className="mono">{formatDb(lastSmtr?.vfoSnrDb, "dB")}</dd>
-            </div>
-            <div>
-              <dt>Peak / Clip</dt>
-              <dd className="mono">
-                {lastSmtr
-                  ? `${lastSmtr.peakMag.toFixed(3)} · ${(lastSmtr.clipRatio * 100).toFixed(2)}%`
-                  : "—"}
-              </dd>
-            </div>
-            <div>
-              <dt>rigctl</dt>
-              <dd className="mono">
-                {engineState?.rigctl?.listening
-                  ? `${engineState.rigctl.host ?? "127.0.0.1"}:${engineState.rigctl.port ?? 4532}`
-                  : "offline"}
-              </dd>
-            </div>
-            <div>
-              <dt>TX Interlock</dt>
-              <dd className="mono">
-                {engineState?.tx ? `${engineState.tx.backend} (${engineState.tx.armed ? "ARMED" : "SAFE"})` : "—"}
-              </dd>
-            </div>
-          </dl>
-        </section>
+          <SMeter
+            smtr={lastSmtr}
+            squelchEnabled={engineState?.radio.squelchEnabled}
+            squelchLevelDb={engineState?.radio.squelchLevel ?? -60}
+          />
 
-        <section className="panel panel-decoders">
-          <div className="panel-header">
-            <span>Decoders</span>
-            <span className="mono muted">{decoders.length} registered</span>
-          </div>
-
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Module</th>
-                  <th>Instance</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {decoders.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="empty-row muted">
-                      No decoder snapshot yet. Connect and fetch <code>engine.getState</code>.
-                    </td>
-                  </tr>
-                ) : (
-                  decoders.map((dec) => (
-                    <tr key={dec.instance}>
-                      <td className="mono">{dec.module}</td>
-                      <td className="mono muted">{dec.instance}</td>
-                      <td>
-                        <span className={`pill ${dec.enabled ? "pill-on" : "pill-off"}`}>
-                          {dec.enabled ? "ENABLED" : "IDLE"}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+          <div className="status-footer mono muted">
+            <span>
+              TX:{" "}
+              {engineState?.tx
+                ? `${engineState.tx.backend} (${engineState.tx.armed ? "ARMED" : "SAFE"})`
+                : "rx-only"}
+            </span>
+            <span>
+              Audio:{" "}
+              {audio.sampleRateHz ? `${audio.sampleRateHz} Hz · #${audio.lastSeq ?? 0}` : "idle"}
+            </span>
           </div>
         </section>
+
+        <div className="right-stack">
+          <DecoderPanel
+            decoders={engineState?.decoders ?? []}
+            events={decoderEvents}
+            connected={isConnected}
+            onToggleDecoder={handleToggleDecoder}
+            onClearEvents={() => setDecoderEvents([])}
+          />
+
+          <ProgressiveImagePanel tile={lastSimg} connected={isConnected} />
+        </div>
       </main>
     </div>
   );

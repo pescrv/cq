@@ -410,6 +410,73 @@ export class CqBridgeClient {
     return this.call<{ running: boolean }>("source.start");
   }
 
+  stopSource(): Promise<{ running: boolean }> {
+    return this.call<{ running: boolean }>("source.stop");
+  }
+
+  tune(freq: number, vfo?: string, mode?: string): Promise<{ centerFreq: number }> {
+    const params: Record<string, unknown> = { freq };
+    if (vfo !== undefined) params.vfo = vfo;
+    if (mode !== undefined) params.mode = mode;
+    return this.call<{ centerFreq: number }>("tuner.setFrequency", params);
+  }
+
+  setSourceParam(key: string, value: unknown, source?: string): Promise<unknown> {
+    const params: Record<string, unknown> = { key, value };
+    if (source !== undefined) params.source = source;
+    return this.call("source.setParams", params);
+  }
+
+  setRadioMode(mode: string, radioName?: string): Promise<unknown> {
+    const params: Record<string, unknown> = { mode };
+    if (radioName !== undefined) params.radioName = radioName;
+    return this.call("radio.setMode", params);
+  }
+
+  setRadioBandwidth(bandwidth: number, radioName?: string): Promise<unknown> {
+    const params: Record<string, unknown> = { bandwidth };
+    if (radioName !== undefined) params.radioName = radioName;
+    return this.call("radio.setBandwidth", params);
+  }
+
+  setSquelch(enabled?: boolean, level?: number, radioName?: string): Promise<unknown> {
+    const params: Record<string, unknown> = {};
+    if (enabled !== undefined) params.enabled = enabled;
+    if (level !== undefined) params.level = level;
+    if (radioName !== undefined) params.radioName = radioName;
+    return this.call("radio.setSquelch", params);
+  }
+
+  configureAudio(enabled: boolean, vfo?: string): Promise<unknown> {
+    const params: Record<string, unknown> = { enabled };
+    if (vfo !== undefined) params.vfo = vfo;
+    return this.call("audio.configure", params);
+  }
+
+  setFftRange(min: number, max: number): Promise<unknown> {
+    return this.call("fft.setRange", { min, max });
+  }
+
+  setDecoderEnabled(instance: string, enabled: boolean): Promise<unknown> {
+    return this.call("decoders.setEnabled", { instance, enabled });
+  }
+
+  activateDecoder(module: string, enabled: boolean, instance?: string): Promise<unknown> {
+    const params: Record<string, unknown> = { module, enabled };
+    if (instance !== undefined) params.instance = instance;
+    return this.call("decoders.activate", params);
+  }
+
+  configureFrontend(params: {
+    decimation?: number;
+    dcBlocking?: boolean;
+    invertIQ?: boolean;
+    fftSize?: number;
+    fftRate?: number;
+  }): Promise<unknown> {
+    return this.call("frontend.configure", params);
+  }
+
   private handleTextMessage(raw: string): void {
     let parsed: unknown;
     try {
