@@ -3,7 +3,7 @@
 //! - `WatchMachine` `SatPass` preemption, exact 30 s UI warning hook, and clean resume
 //! - `TxPipeline` 500 ms dead-man's switch, TOT boundary, and `TxSafetyInterlock` ITU-R1 ES limits
 //! - SGP4 Doppler continuity, TLE parsing & disk cache round-trip
-//! - `AudioRecorder` / `WavWriter` and `MultiVfoChannelizer` edge cases
+//! - `AudioRecorder` / `WavWriter` and `AudioChain` edge cases
 
 use std::fs;
 use std::path::PathBuf;
@@ -13,12 +13,11 @@ use std::sync::{Arc, Mutex};
 use cq_dsp::IqBlock;
 use cq_engine::{
     generate_doppler_schedule, predict_passes, within_usable_passband, ArbiterError, AudioFormat,
-    AudioRecorder, ChannelizerError, DeviceArbiter, DopplerSchedule, InstantReplayBuffer,
-    InstantReplayConfig, JsonlEventLog, MemoryEventLog, MultiVfoChannelizer, ObserverLocation,
-    OrbitError, PassWindow, RecorderError, ReplayError, Tle, TleDiskCache, TxPipeline,
-    TxPipelineError, TxPipelineState, VfoChannelConfig, VfoSlice, WatchConfig, WatchError,
-    WatchEvent, WatchEventKind, WatchMachine, WatchState, WavWriter, DEFAULT_SAT_PRE_WARN_SECS,
-    MAX_REPLAY_DURATION_SECS, MIN_REPLAY_DURATION_SECS,
+    AudioRecorder, DeviceArbiter, DopplerSchedule, InstantReplayBuffer, InstantReplayConfig,
+    JsonlEventLog, MemoryEventLog, ObserverLocation, OrbitError, PassWindow, RecorderError,
+    ReplayError, Tle, TleDiskCache, TxPipeline, TxPipelineError, TxPipelineState, WatchConfig,
+    WatchError, WatchEvent, WatchEventKind, WatchMachine, WatchState, WavWriter,
+    DEFAULT_SAT_PRE_WARN_SECS, MAX_REPLAY_DURATION_SECS, MIN_REPLAY_DURATION_SECS,
 };
 use cq_hw::{HwError, SdrBackend, SigMfDataType, SigMfMeta, SigMfSource};
 use cq_protocol::{DeviceInfo, DeviceRole, ItuRegion, LeasePriority};
@@ -987,7 +986,7 @@ fn sgp4_tle_disk_cache_exact_ttl_and_propagation_roundtrip() {
 }
 
 // ---------------------------------------------------------------------------
-// AudioRecorder / WavWriter & MultiVfoChannelizer edge-case tests
+// AudioRecorder / WavWriter & passband edge-case tests
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1069,12 +1068,7 @@ fn recorder_validation_zero_frames_clamping_stereo_and_drop_finalize() {
 }
 
 #[test]
-fn channelizer_edge_cases_and_partial_eviction_on_retune() {
-    assert_eq!(
-        MultiVfoChannelizer::new(145_700_000, 0, 1024).err(),
-        Some(ChannelizerError::InvalidSampleRate(0))
-    );
-
+fn usable_passband_edge_is_exact() {
     // Exact usable passband edge (±0.42 * 1_000_000 = ±420_000 Hz) with 10_000 Hz BW (±5_000 Hz).
     assert!(within_usable_passband(
         145_000_000,
@@ -1088,55 +1082,15 @@ fn channelizer_edge_cases_and_partial_eviction_on_retune() {
         145_415_001,
         10_000
     ));
-
-    let mut chan = MultiVfoChannelizer::new(145_500_000, 2_000_000, 1024).expect("chan");
-    chan.add_channel(VfoChannelConfig::raw_iq(
-        VfoSlice {
-            slice_id: 1,
-            device_id: "sdr:0".to_string(),
-            owner: "keep".to_string(),
-            freq_hz: 145_800_000,
-            bandwidth_hz: 12_500,
-        },
-        50_000,
-    ))
-    .expect("add keep");
-    chan.add_channel(VfoChannelConfig::raw_iq(
-        VfoSlice {
-            slice_id: 2,
-            device_id: "sdr:0".to_string(),
-            owner: "evict".to_string(),
-            freq_hz: 144_900_000,
-            bandwidth_hz: 12_500,
-        },
-        50_000,
-    ))
-    .expect("add evict");
-
-    // Retune up to 146_200_000: 145_800_000 stays within ±840 kHz; 144_900_000 falls out.
-    let evicted = chan.retune_lo(146_200_000);
-    assert_eq!(evicted.len(), 1);
-    assert_eq!(evicted[0].slice_id, 2);
-    assert_eq!(chan.channel_count(), 1);
-    assert_eq!(chan.center_freq_hz(), 146_200_000);
-
-    // Removing unknown slice fails; removing remaining slice succeeds.
-    assert_eq!(
-        chan.remove_channel(99),
-        Err(ChannelizerError::UnknownSlice(99))
-    );
-    chan.remove_channel(1).expect("remove keep");
-    assert_eq!(chan.channel_count(), 0);
 }
 
 #[test]
-fn watch_channelizer_tx_contention_and_rapid_retune_e2e() {
+fn watch_slices_and_tx_contention_e2e() {
     let mut arb = DeviceArbiter::new();
     arb.register_device(sim_rx_device("rx:0"));
     arb.register_device(sim_tx_device("tx:0"));
 
-    // Rapid LO retune across multiple cycles with shared slices and clean detach.
-    let mut chan = MultiVfoChannelizer::new(145_700_000, 2_000_000, 512).expect("chan");
+    // Shared slices attach and detach cleanly under a watch lease.
     arb.acquire_lease(
         "rx:0",
         "watch",
@@ -1145,25 +1099,11 @@ fn watch_channelizer_tx_contention_and_rapid_retune_e2e() {
         2_000_000,
     )
     .expect("rx lease");
-    let s1 = chan
-        .attach_via_arbiter(
-            &mut arb,
-            "rx:0",
-            "vfo-a",
-            145_750_000,
-            12_500,
-            cq_engine::VfoDemodKind::RawIq,
-            64_000,
-        )
+    let s1 = arb
+        .attach_vfo_slice("rx:0", "vfo-a", 145_750_000, 12_500)
         .expect("s1");
     assert!(arb.detach_vfo_slice("rx:0", s1.slice_id));
-    chan.remove_channel(s1.slice_id).expect("remove s1");
     assert_eq!(arb.slices("rx:0"), []);
-
-    for center in [145_700_000_u64, 137_900_000, 435_000_000, 145_700_000] {
-        let _ = chan.retune_lo(center);
-        assert_eq!(chan.center_freq_hz(), center);
-    }
 
     // TxPipeline refuses RX-only hardware while keeping ItuR1Es enforced.
     let mut tx = TxPipeline::new(ItuRegion::ItuR1Es);

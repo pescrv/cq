@@ -14,12 +14,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use cq_decoders::DecoderRegistry;
+use cq_dsp::DeEmphasis;
 use cq_dsp::IqBlock;
 use cq_engine::{
-    ArbiterError, AudioFormat, AudioRecorder, ChannelizerError, DeviceArbiter, InstantReplayBuffer,
-    InstantReplayConfig, JsonlEventLog, MemoryEventLog, MultiVfoChannelizer, PassWindow,
-    TxPipeline, TxPipelineError, TxPipelineState, VfoDemodKind, WatchConfig, WatchEvent,
-    WatchEventKind, WatchMachine, WatchState,
+    ArbiterError, AudioChain, AudioFormat, AudioRecorder, ChannelSettings, DeviceArbiter,
+    InstantReplayBuffer, InstantReplayConfig, JsonlEventLog, LiveMode, MemoryEventLog, PassWindow,
+    TxPipeline, TxPipelineError, TxPipelineState, WatchConfig, WatchEvent, WatchEventKind,
+    WatchMachine, WatchState, LIVE_AUDIO_RATE_HZ,
 };
 use cq_hw::{
     complex_to_cu8, HwError, PlutoGainMode, PlutoIiodClient, SdrBackend, SigMfDataType,
@@ -480,68 +481,20 @@ fn configure_mock_pluto(pluto: &mut PlutoIiodClient, center_freq_hz: u64, sample
     pluto.set_fir_enabled(true).expect("fir en");
 }
 
-fn attach_pluto_test_vfos(
-    arbiter: &mut DeviceArbiter,
-    chan: &mut MultiVfoChannelizer,
-    dev_id: &str,
-    center_freq_hz: u64,
-) -> (u64, u64, u64) {
-    let s_on = chan
-        .attach_via_arbiter(
-            arbiter,
-            dev_id,
-            "nfm-on-carrier-iq",
-            center_freq_hz + 100_000,
-            12_500,
-            VfoDemodKind::RawIq,
-            64_000,
-        )
-        .expect("attach s_on");
-    let s_off = chan
-        .attach_via_arbiter(
-            arbiter,
-            dev_id,
-            "quiet-channel-iq",
-            center_freq_hz - 150_000,
-            12_500,
-            VfoDemodKind::RawIq,
-            64_000,
-        )
-        .expect("attach s_off");
-    let s_nfm = chan
-        .attach_via_arbiter(
-            arbiter,
-            dev_id,
-            "nfm-recorder",
-            center_freq_hz + 100_000,
-            12_500,
-            VfoDemodKind::Nfm,
-            64_000,
-        )
-        .expect("attach s_nfm");
-    assert_eq!(arbiter.slices(dev_id).len(), 3);
-
-    let outside = chan.attach_via_arbiter(
-        arbiter,
-        dev_id,
-        "adsb-out",
-        1_090_000_000,
-        2_000_000,
-        VfoDemodKind::RawIq,
-        2_000_000,
-    );
-    assert!(matches!(
-        outside,
-        Err(ChannelizerError::Arbiter(
-            ArbiterError::OutsideUsablePassband { .. }
-        ))
-    ));
-    assert_eq!(arbiter.slices(dev_id).len(), 3);
-    (s_on.slice_id, s_off.slice_id, s_nfm.slice_id)
+/// The audio chain for one VFO, `offset_hz` from the centre of the capture.
+fn audio_chain(mode: LiveMode, offset_hz: f64, center_freq_hz: u64, rate_hz: u32) -> AudioChain {
+    let settings = ChannelSettings {
+        offset_hz,
+        mode,
+        bandwidth_hz: mode.default_bandwidth_hz(),
+        squelch_dbfs: None,
+        de_emphasis: DeEmphasis::Off,
+    };
+    AudioChain::new(&settings, center_freq_hz, rate_hz).expect("audio chain")
 }
 
 #[test]
-fn pluto_iiod_multi_vfo_arbiter_and_wav_recorder_pipeline() {
+fn pluto_iiod_arbiter_and_wav_recorder_pipeline() {
     let mut temps = TempPaths::new();
     let wav_path = temps.alloc("pluto-nfm", "wav");
     let center_freq_hz = 145_700_000_u64;
@@ -582,13 +535,23 @@ fn pluto_iiod_multi_vfo_arbiter_and_wav_recorder_pipeline() {
         })
     );
 
-    let mut chan =
-        MultiVfoChannelizer::new(center_freq_hz, sample_rate_hz, 4096).expect("channelizer");
-    let (id_on, id_off, id_nfm) =
-        attach_pluto_test_vfos(&mut arbiter, &mut chan, &dev_id, center_freq_hz);
-    let nfm_rate = chan.channel_rate_hz(id_nfm).expect("nfm rate");
-    let mut recorder = AudioRecorder::create_wav(&wav_path, nfm_rate, 1, AudioFormat::WavPcm16)
-        .expect("create wav recorder");
+    for (owner, offset) in [("nfm-recorder", 100_000), ("quiet-channel", -150_000_i64)] {
+        let freq = center_freq_hz.saturating_add_signed(offset);
+        arbiter
+            .attach_vfo_slice(&dev_id, owner, freq, 12_500)
+            .expect("attach");
+    }
+    assert!(matches!(
+        arbiter.attach_vfo_slice(&dev_id, "adsb-out", 1_090_000_000, 2_000_000),
+        Err(ArbiterError::OutsideUsablePassband { .. })
+    ));
+    assert_eq!(arbiter.slices(&dev_id).len(), 2);
+
+    let mut on = audio_chain(LiveMode::Nfm, 100_000.0, center_freq_hz, sample_rate_hz);
+    let mut off = audio_chain(LiveMode::Nfm, -150_000.0, center_freq_hz, sample_rate_hz);
+    let mut recorder =
+        AudioRecorder::create_wav(&wav_path, LIVE_AUDIO_RATE_HZ, 1, AudioFormat::WavPcm16)
+            .expect("create wav recorder");
 
     let mut total_audio_samples = 0usize;
     let mut last_on_power = f32::NEG_INFINITY;
@@ -599,20 +562,14 @@ fn pluto_iiod_multi_vfo_arbiter_and_wav_recorder_pipeline() {
         assert_eq!(block.sample_rate_hz, sample_rate_hz);
         assert!(!block.discontinuity);
 
-        let outputs = chan.process_block(&block);
-        assert_eq!(outputs.len(), 3);
-        let out_on = outputs.iter().find(|o| o.slice_id == id_on).expect("on");
-        let out_off = outputs.iter().find(|o| o.slice_id == id_off).expect("off");
-        let out_nfm = outputs.iter().find(|o| o.slice_id == id_nfm).expect("nfm");
-        last_on_power = out_on.power_dbfs;
-        last_off_power = out_off.power_dbfs;
-        assert!(out_nfm.squelch_open);
-        assert_ne!(out_nfm.audio, [] as [f32; 0]);
+        let mut audio = Vec::new();
+        let reading = on.process(&block, &mut audio);
+        last_on_power = reading.power_dbfs;
+        last_off_power = off.process(&block, &mut Vec::new()).power_dbfs;
+        assert!(reading.squelch_open);
 
-        recorder
-            .write_samples(&out_nfm.audio)
-            .expect("write nfm audio");
-        total_audio_samples += out_nfm.audio.len();
+        recorder.write_samples(&audio).expect("write nfm audio");
+        total_audio_samples += audio.len();
     }
 
     assert!(
@@ -624,7 +581,7 @@ fn pluto_iiod_multi_vfo_arbiter_and_wav_recorder_pipeline() {
     assert!(frames_written > 0);
     assert_wav_pcm16_valid(
         &fs::read(&wav_path).expect("read wav"),
-        nfm_rate,
+        LIVE_AUDIO_RATE_HZ,
         frames_written,
     );
 
@@ -654,7 +611,6 @@ fn pluto_iiod_multi_vfo_arbiter_and_wav_recorder_pipeline() {
 fn exercise_watch_preemption_cycle(
     watch: &mut WatchMachine,
     arbiter: &mut DeviceArbiter,
-    chan: &mut MultiVfoChannelizer,
     dev_id: &str,
     warned: &Arc<Mutex<Vec<(u32, f64)>>>,
 ) {
@@ -690,11 +646,6 @@ fn exercise_watch_preemption_cycle(
     );
     assert_eq!(arbiter.slices(dev_id), []);
 
-    // Retuning channelizer to the 137.9 MHz satellite downlink evicts all 2m slices.
-    let evicted = chan.retune_lo(137_900_000);
-    assert_eq!(evicted.len(), 3);
-    assert_eq!(chan.channel_count(), 0);
-
     let los_evs = watch.tick(arbiter, 1_600.0).expect("tick los");
     assert_eq!(los_evs.len(), 1);
     assert!(matches!(
@@ -717,106 +668,44 @@ fn exercise_watch_preemption_cycle(
     assert!(arbiter.active_lease(dev_id).is_none());
 }
 
-fn attach_spyserver_test_vfos(
-    arbiter: &mut DeviceArbiter,
-    chan: &mut MultiVfoChannelizer,
-    dev_id: &str,
-    center_freq_hz: u64,
-) -> (u64, u64, u64) {
-    let s_pos = chan
-        .attach_via_arbiter(
-            arbiter,
-            dev_id,
-            "vfo-pos-100k",
-            center_freq_hz + 100_000,
-            12_500,
-            VfoDemodKind::RawIq,
-            64_000,
-        )
-        .expect("attach s_pos");
-    let s_neg = chan
-        .attach_via_arbiter(
-            arbiter,
-            dev_id,
-            "vfo-neg-200k",
-            center_freq_hz - 200_000,
-            12_500,
-            VfoDemodKind::RawIq,
-            64_000,
-        )
-        .expect("attach s_neg");
-    let s_am = chan
-        .attach_via_arbiter(
-            arbiter,
-            dev_id,
-            "vfo-am-audio",
-            center_freq_hz - 200_000,
-            12_500,
-            VfoDemodKind::Am,
-            64_000,
-        )
-        .expect("attach s_am");
-    (s_pos.slice_id, s_neg.slice_id, s_am.slice_id)
-}
-
 fn verify_spyserver_blocks_and_record_f32(
     spy: &mut SpyServerSource,
-    chan: &mut MultiVfoChannelizer,
-    ids: (u64, u64, u64),
+    center_freq_hz: u64,
+    rate_hz: u32,
     block_samples: usize,
     wav_path: &std::path::Path,
 ) {
-    let (id_pos, id_neg, id_am) = ids;
-    let mut rec = AudioRecorder::create_wav(
-        wav_path,
-        chan.channel_rate_hz(id_am).expect("am rate"),
-        1,
-        AudioFormat::WavF32,
-    )
-    .expect("wav f32");
+    let mut pos = audio_chain(LiveMode::Nfm, 100_000.0, center_freq_hz, rate_hz);
+    let mut neg = audio_chain(LiveMode::Nfm, -200_000.0, center_freq_hz, rate_hz);
+    let mut am = audio_chain(LiveMode::Am, -200_000.0, center_freq_hz, rate_hz);
+    let mut rec = AudioRecorder::create_wav(wav_path, LIVE_AUDIO_RATE_HZ, 1, AudioFormat::WavF32)
+        .expect("wav f32");
 
     // Block 0: Int16 IQ tone at +100 kHz, continuous.
     let b0 = spy.read_block(block_samples).expect("spy b0");
     assert!(!b0.discontinuity);
-    let out0 = chan.process_block(&b0);
-    let p0_pos = out0
-        .iter()
-        .find(|o| o.slice_id == id_pos)
-        .expect("pos")
-        .power_dbfs;
-    let p0_neg = out0
-        .iter()
-        .find(|o| o.slice_id == id_neg)
-        .expect("neg")
-        .power_dbfs;
+    let p0_pos = pos.process(&b0, &mut Vec::new()).power_dbfs;
+    let p0_neg = neg.process(&b0, &mut Vec::new()).power_dbfs;
     assert!(p0_pos > p0_neg + 20.0, "block 0: {p0_pos} vs {p0_neg}");
 
     // Block 1: Uint8 IQ tone at -200 kHz after sequence jump (10 -> 14 => discontinuity).
     let b1 = spy.read_block(block_samples).expect("spy b1");
     assert!(b1.discontinuity);
-    let out1 = chan.process_block(&b1);
-    assert!(out1.iter().all(|o| o.discontinuity));
-    let p1_pos = out1
-        .iter()
-        .find(|o| o.slice_id == id_pos)
-        .expect("pos")
-        .power_dbfs;
-    let p1_neg = out1
-        .iter()
-        .find(|o| o.slice_id == id_neg)
-        .expect("neg")
-        .power_dbfs;
+    let p1_pos = pos.process(&b1, &mut Vec::new()).power_dbfs;
+    let p1_neg = neg.process(&b1, &mut Vec::new()).power_dbfs;
     assert!(p1_neg > p1_pos + 20.0, "block 1: {p1_neg} vs {p1_pos}");
 
-    let am_audio = &out1.iter().find(|o| o.slice_id == id_am).expect("am").audio;
-    rec.write_samples(am_audio).expect("write f32");
+    let mut am_audio = Vec::new();
+    am.process(&b1, &mut am_audio);
+    assert_ne!(am_audio, [] as [f32; 0]);
+    rec.write_samples(&am_audio).expect("write f32");
     assert_eq!(rec.finalize().expect("finalize f32"), am_audio.len() as u64);
     let wav_bytes = fs::read(wav_path).expect("read f32 wav");
     assert_eq!(u16::from_le_bytes([wav_bytes[20], wav_bytes[21]]), 3);
 }
 
 #[test]
-fn spyserver_multi_vfo_discontinuity_watch_preemption_and_wav_f32() {
+fn spyserver_discontinuity_watch_preemption_and_wav_f32() {
     let mut temps = TempPaths::new();
     let log_path = temps.alloc("spyserver-watch", "jsonl");
     let wav_path = temps.alloc("spyserver-audio", "wav");
@@ -875,12 +764,15 @@ fn spyserver_multi_vfo_discontinuity_watch_preemption_and_wav_f32() {
         WatchEventKind::Started { .. }
     ));
 
-    let mut chan =
-        MultiVfoChannelizer::new(center_freq_hz, stream_rate_hz, block_samples).expect("chan");
-    let ids = attach_spyserver_test_vfos(&mut arbiter, &mut chan, &dev_id, center_freq_hz);
-    verify_spyserver_blocks_and_record_f32(&mut spy, &mut chan, ids, block_samples, &wav_path);
+    verify_spyserver_blocks_and_record_f32(
+        &mut spy,
+        center_freq_hz,
+        stream_rate_hz,
+        block_samples,
+        &wav_path,
+    );
 
-    exercise_watch_preemption_cycle(&mut watch, &mut arbiter, &mut chan, &dev_id, &warned);
+    exercise_watch_preemption_cycle(&mut watch, &mut arbiter, &dev_id, &warned);
     let events: Vec<WatchEvent> = fs::read_to_string(&log_path)
         .expect("read jsonl")
         .lines()

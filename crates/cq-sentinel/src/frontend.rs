@@ -18,25 +18,16 @@ use cq_decoders::{
     DecodedEvent, DecoderInput, DecoderKind, DecoderRegistry, DecoderSpec, DiscriminatorShaping,
     StreamingDecoder, UtcWindowedDecoder,
 };
-use cq_dsp::demod::{AmDemod, AmMode, NfmConfig, NfmDemod, WfmDemod};
-use cq_dsp::{FmDiscriminator, HalfBandCascade, HalfBandOrder};
-use num_complex::{Complex32, Complex64};
+use cq_dsp::demod::NfmConfig;
+use cq_dsp::{Channelizer, DeEmphasis, FmDiscriminator, Resampler, Rotator, MAX_CHUNK};
+use cq_engine::{AudioChain, ChannelSettings, LiveMode, LIVE_AUDIO_RATE_HZ};
+use num_complex::Complex32;
 
 /// Audio rate produced by [`AudioReceiver`].
-pub const AUDIO_RATE_HZ: u32 = 48_000;
+pub const AUDIO_RATE_HZ: u32 = LIVE_AUDIO_RATE_HZ;
 
-/// Fractional-delay phases stored by [`Resampler`] (linearly interpolated, about -80 dB error).
-const PHASES: usize = 64;
-/// Kaiser window shape for roughly 70 dB stop-band attenuation.
-const KAISER_BETA: f64 = 6.76;
-/// `taps = KAISER_LENGTH * rate / transition_width` for that attenuation.
-const KAISER_LENGTH: f64 = 4.32;
-/// Largest input chunk processed at once, which bounds the scratch buffers.
-const MAX_CHUNK: usize = 65_536;
 /// Silence appended by [`DecodeSession::finish`] so messages at the very end leave the decoder.
 const TAIL_SECONDS: f64 = 0.25;
-
-const ZERO: Complex32 = Complex32::new(0.0, 0.0);
 
 /// Reasons a front end cannot be built for the requested tuning.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,131 +80,6 @@ impl fmt::Display for FrontEndError {
 }
 
 impl std::error::Error for FrontEndError {}
-
-/// Complex oscillator with double-precision phase, so long captures do not drift.
-struct Rotator {
-    phasor: Complex64,
-    step: Complex64,
-}
-
-impl Rotator {
-    fn new(shift_hz: f64, sample_rate_hz: f64) -> Self {
-        Self {
-            phasor: Complex64::new(1.0, 0.0),
-            step: Complex64::from_polar(1.0, TAU * shift_hz / sample_rate_hz),
-        }
-    }
-
-    fn next(&mut self) -> Complex32 {
-        let now = self.phasor;
-        self.phasor *= self.step;
-        Complex32::new(now.re as f32, now.im as f32)
-    }
-
-    /// Removes accumulated magnitude error; called once per chunk.
-    fn renormalize(&mut self) {
-        self.phasor /= self.phasor.norm();
-    }
-}
-
-fn bessel_i0(x: f64) -> f64 {
-    let mut term = 1.0;
-    let mut sum = 1.0;
-    for k in 1..40 {
-        term *= (x / (2.0 * f64::from(k))).powi(2);
-        sum += term;
-    }
-    sum
-}
-
-/// Streaming low-pass filter and arbitrary-ratio resampler (Kaiser windowed sinc, polyphase).
-/// Output sample 0 is aligned with input sample 0.
-struct Resampler {
-    /// `(PHASES + 1)` rows of `taps` coefficients.
-    bank: Vec<f32>,
-    taps: usize,
-    step: f64,
-    /// Position of the next output, in input samples from the start of `buf`'s centre tap.
-    pos: f64,
-    buf: Vec<Complex32>,
-}
-
-impl Resampler {
-    fn new(in_rate: f64, out_rate: f64, pass_hz: f64, stop_hz: f64) -> Self {
-        let stop_hz = stop_hz.max(pass_hz + in_rate * 1.0e-3);
-        let half = (KAISER_LENGTH * in_rate / (stop_hz - pass_hz) / 2.0)
-            .ceil()
-            .max(4.0) as usize;
-        let taps = 2 * half;
-        let cutoff = ((pass_hz + stop_hz) * 0.5 / in_rate).min(0.5);
-        let i0_beta = bessel_i0(KAISER_BETA);
-        let mut bank = Vec::with_capacity((PHASES + 1) * taps);
-        for p in 0..=PHASES {
-            let frac = p as f64 / PHASES as f64;
-            let row: Vec<f64> = (0..taps)
-                .map(|k| {
-                    let t = k as f64 - (half as f64 - 1.0) - frac;
-                    let sinc = if t.abs() < 1.0e-9 {
-                        2.0 * cutoff
-                    } else {
-                        (TAU * cutoff * t).sin() / (PI * t)
-                    };
-                    let w = (1.0 - (t / half as f64).powi(2)).max(0.0).sqrt();
-                    sinc * bessel_i0(KAISER_BETA * w) / i0_beta
-                })
-                .collect();
-            let dc: f64 = row.iter().sum();
-            bank.extend(row.iter().map(|c| (c / dc) as f32));
-        }
-        Self {
-            bank,
-            taps,
-            step: in_rate / out_rate,
-            pos: 0.0,
-            buf: vec![ZERO; half - 1],
-        }
-    }
-
-    fn process(&mut self, input: &[Complex32], out: &mut Vec<Complex32>) {
-        self.buf.extend_from_slice(input);
-        loop {
-            let base = self.pos as usize;
-            if base + self.taps > self.buf.len() {
-                break;
-            }
-            let phase = (self.pos - base as f64) * PHASES as f64;
-            let row = (phase as usize).min(PHASES - 1);
-            let mix = (phase - row as f64) as f32;
-            let window = &self.buf[base..base + self.taps];
-            let a = &self.bank[row * self.taps..(row + 1) * self.taps];
-            let b = &self.bank[(row + 1) * self.taps..(row + 2) * self.taps];
-            let ya = dot(window, a);
-            let yb = dot(window, b);
-            out.push(ya + (yb - ya) * mix);
-            self.pos += self.step;
-        }
-        let consumed = (self.pos as usize).min(self.buf.len());
-        self.buf.drain(..consumed);
-        self.pos -= consumed as f64;
-    }
-}
-
-/// Dot product in independent lanes so the compiler can vectorize it.
-fn dot(x: &[Complex32], h: &[f32]) -> Complex32 {
-    let mut acc = [ZERO; 8];
-    let xs = x.chunks_exact(8);
-    let hs = h.chunks_exact(8);
-    let mut tail = ZERO;
-    for (s, &c) in xs.remainder().iter().zip(hs.remainder()) {
-        tail += s * c;
-    }
-    for (xc, hc) in xs.zip(hs) {
-        for i in 0..8 {
-            acc[i] += xc[i] * hc[i];
-        }
-    }
-    acc.iter().fold(tail, |sum, v| sum + v)
-}
 
 /// Real streaming FIR filter.
 struct Fir {
@@ -268,74 +134,6 @@ impl Fir {
         self.hist.pop_front();
         self.hist.push_back(x);
         self.hist.iter().zip(&self.taps).map(|(s, t)| s * t).sum()
-    }
-}
-
-/// Extracts one channel from wideband IQ as complex baseband at an exact output rate.
-pub struct Channelizer {
-    mixer: Option<Rotator>,
-    cascade: HalfBandCascade,
-    resampler: Resampler,
-    out_rate_hz: f64,
-    mixed: Vec<Complex32>,
-    decimated: Vec<Complex32>,
-}
-
-impl Channelizer {
-    /// `offset_hz` is the channel centre relative to the IQ centre.
-    fn new(sample_rate_hz: u32, offset_hz: f64, bandwidth_hz: f64, out_rate_hz: u32) -> Self {
-        let fs = f64::from(sample_rate_hz);
-        let out = f64::from(out_rate_hz);
-        let needed = 2.0 * out.max(bandwidth_hz);
-        let mut stages = 0;
-        let mut mid_rate = fs;
-        while mid_rate / 2.0 >= needed {
-            mid_rate /= 2.0;
-            stages += 1;
-        }
-        let lowest = out.min(mid_rate);
-        let pass = (bandwidth_hz / 2.0).min(lowest * 0.49);
-        // Short skirt against neighbours, and never so long that it aliases into the channel.
-        let stop = (pass * 1.35).min(lowest - pass);
-        Self {
-            mixer: (offset_hz != 0.0).then(|| Rotator::new(-offset_hz, fs)),
-            cascade: HalfBandCascade::new(stages, HalfBandOrder::Sharp31, MAX_CHUNK),
-            resampler: Resampler::new(mid_rate, out, pass, stop),
-            out_rate_hz: out,
-            mixed: Vec::new(),
-            decimated: Vec::new(),
-        }
-    }
-
-    pub fn output_rate_hz(&self) -> f64 {
-        self.out_rate_hz
-    }
-
-    /// Silence long enough to flush the filters.
-    fn tail(&self) -> Vec<Complex32> {
-        let mid = self.resampler.taps + 64;
-        vec![ZERO; mid * self.cascade.decimation_factor()]
-    }
-
-    /// Appends the channel's baseband samples to `out`.
-    pub fn process(&mut self, iq: &[Complex32], out: &mut Vec<Complex32>) {
-        for chunk in iq.chunks(MAX_CHUNK) {
-            self.mixed.clear();
-            let finite = chunk.iter().map(|&s| if s.is_finite() { s } else { ZERO });
-            if let Some(osc) = self.mixer.as_mut() {
-                self.mixed.extend(finite.map(|s| s * osc.next()));
-                osc.renormalize();
-            } else {
-                self.mixed.extend(finite);
-            }
-            self.decimated.clear();
-            self.decimated.resize(
-                chunk.len().div_ceil(self.cascade.decimation_factor()) + 1,
-                ZERO,
-            );
-            let n = self.cascade.process(&self.mixed, &mut self.decimated);
-            self.resampler.process(&self.decimated[..n], out);
-        }
     }
 }
 
@@ -1145,56 +943,41 @@ impl ReceiveMode {
             _ => 0.0,
         }
     }
-}
 
-/// Pitch of a CW carrier exactly on the dial frequency.
-const CW_PITCH_HZ: f64 = 700.0;
-
-enum AudioDemod {
-    Wfm(Box<WfmDemod>, Resampler),
-    Nfm(Box<NfmDemod>),
-    Am(Box<AmDemod>),
-    /// SSB and CW: shift the filtered sideband back to audio frequencies.
-    Product(Rotator),
-}
-
-/// Fast-attack, slow-decay level control for modes whose audio follows signal strength.
-struct AudioAgc {
-    peak: f32,
-    attack: f32,
-    decay: f32,
-}
-
-impl AudioAgc {
-    fn new() -> Self {
-        Self {
-            peak: 0.0,
-            attack: 1.0 - (-1.0 / (0.002 * AUDIO_RATE_HZ as f32)).exp(),
-            decay: (-1.0 / (0.5 * AUDIO_RATE_HZ as f32)).exp(),
+    /// The settings of the shared audio chain for this mode.
+    fn settings(self, offset_hz: f64) -> ChannelSettings {
+        let (mode, bandwidth_hz) = match self {
+            Self::WfmEu | Self::WfmUs => (LiveMode::Wfm, self.bandwidth_hz()),
+            Self::Nfm => (LiveMode::Nfm, self.bandwidth_hz()),
+            Self::Am => (LiveMode::Am, self.bandwidth_hz()),
+            Self::Sam => (LiveMode::Sam, self.bandwidth_hz()),
+            // The chain takes the upper audio edge of a sideband.
+            Self::Usb => (LiveMode::Usb, 3_000),
+            Self::Lsb => (LiveMode::Lsb, 3_000),
+            Self::Cw => (LiveMode::Cw, self.bandwidth_hz()),
+        };
+        let de_emphasis = match self {
+            Self::WfmEu => DeEmphasis::Eu50us,
+            Self::WfmUs => DeEmphasis::Us75us,
+            _ => NfmConfig::standard(AUDIO_RATE_HZ as f32).de_emphasis,
+        };
+        ChannelSettings {
+            offset_hz,
+            mode,
+            bandwidth_hz,
+            // Squelch belongs to the caller; never mute weak signals here.
+            squelch_dbfs: None,
+            de_emphasis,
         }
     }
-
-    fn step(&mut self, x: f32) -> f32 {
-        let level = x.abs();
-        if level > self.peak {
-            self.peak += self.attack * (level - self.peak);
-        } else {
-            self.peak *= self.decay;
-        }
-        (x * 0.5 / self.peak.max(1.0e-6)).clamp(-1.0, 1.0)
-    }
 }
 
-/// Demodulates one channel of a wideband IQ stream to 48 kHz audio.
+/// Demodulates one channel of a wideband IQ stream to 48 kHz audio, with the same
+/// [`AudioChain`] as live serve.
 pub struct AudioReceiver {
-    channelizer: Channelizer,
-    demod: AudioDemod,
-    agc: Option<AudioAgc>,
-    ctcss_hz: Option<f32>,
+    chain: AudioChain,
     power_sum: f64,
     power_count: u64,
-    baseband: Vec<Complex32>,
-    scratch: Vec<f32>,
 }
 
 impl AudioReceiver {
@@ -1204,107 +987,33 @@ impl AudioReceiver {
         center_freq_hz: u64,
         target_freq_hz: u64,
     ) -> Result<Self, FrontEndError> {
-        let bandwidth = f64::from(mode.bandwidth_hz());
-        let offset = channel_offset_hz(
+        // A recording is usable up to its edges, unlike a live tuner.
+        channel_offset_hz(
             target_freq_hz as f64 + mode.center_offset_hz(),
-            bandwidth,
+            f64::from(mode.bandwidth_hz()),
             center_freq_hz,
             sample_rate_hz,
         )?;
-        let if_rate = match mode {
-            ReceiveMode::WfmEu | ReceiveMode::WfmUs => 240_000,
-            _ => AUDIO_RATE_HZ,
-        };
-        let rate = if_rate as f32;
-        let wfm = |demod| {
-            // Keeps 15 kHz of programme audio and removes the 19 kHz stereo pilot.
-            let to_audio = Resampler::new(
-                f64::from(if_rate),
-                f64::from(AUDIO_RATE_HZ),
-                15_000.0,
-                18_500.0,
-            );
-            AudioDemod::Wfm(Box::new(demod), to_audio)
-        };
-        let am = |kind| AudioDemod::Am(Box::new(AmDemod::new(rate, 5_000.0, kind)));
-        let demod = match mode {
-            ReceiveMode::WfmEu => wfm(WfmDemod::broadcast_eu(rate)),
-            ReceiveMode::WfmUs => wfm(WfmDemod::broadcast_us(rate)),
-            ReceiveMode::Nfm => AudioDemod::Nfm(Box::new(NfmDemod::new(NfmConfig {
-                // Squelch belongs to the caller; never mute weak signals here.
-                squelch_threshold_dbfs: -115.0,
-                ..NfmConfig::standard(rate)
-            }))),
-            ReceiveMode::Am => am(AmMode::Envelope),
-            ReceiveMode::Sam => am(AmMode::Synchronous),
-            ReceiveMode::Usb | ReceiveMode::Lsb => {
-                AudioDemod::Product(Rotator::new(mode.center_offset_hz(), f64::from(rate)))
-            }
-            ReceiveMode::Cw => AudioDemod::Product(Rotator::new(CW_PITCH_HZ, f64::from(rate))),
-        };
-        let needs_agc = matches!(demod, AudioDemod::Am(_) | AudioDemod::Product(_));
+        let settings = mode.settings(target_freq_hz as f64 - center_freq_hz as f64);
         Ok(Self {
-            channelizer: Channelizer::new(sample_rate_hz, offset, bandwidth, if_rate),
-            demod,
-            agc: needs_agc.then(AudioAgc::new),
-            ctcss_hz: None,
+            chain: AudioChain::over_full_band(&settings, sample_rate_hz)
+                .map_err(|_| FrontEndError::InvalidSampleRate)?,
             power_sum: 0.0,
             power_count: 0,
-            baseband: Vec::new(),
-            scratch: Vec::new(),
         })
     }
 
     /// Demodulates an IQ block, appending 48 kHz mono samples to `audio`.
     pub fn process(&mut self, iq: &[Complex32], audio: &mut Vec<f32>) {
-        self.baseband.clear();
-        self.channelizer.process(iq, &mut self.baseband);
-        let n = self.baseband.len();
-        self.power_sum += self
-            .baseband
-            .iter()
-            .map(|s| f64::from(s.norm_sqr()))
-            .sum::<f64>();
-        self.power_count += n as u64;
-        self.scratch.clear();
-        self.scratch.resize(n, 0.0);
-        let first = audio.len();
-        match &mut self.demod {
-            AudioDemod::Wfm(demod, to_audio) => {
-                demod.process(&self.baseband, &mut self.scratch);
-                let real: Vec<Complex32> = self
-                    .scratch
-                    .iter()
-                    .map(|&x| Complex32::new(x, 0.0))
-                    .collect();
-                self.baseband.clear();
-                to_audio.process(&real, &mut self.baseband);
-                audio.extend(self.baseband.iter().map(|s| s.re));
-            }
-            AudioDemod::Nfm(demod) => {
-                let stats = demod.process(&self.baseband, &mut self.scratch);
-                self.ctcss_hz = stats.ctcss_hz.or(self.ctcss_hz);
-                audio.extend_from_slice(&self.scratch);
-            }
-            AudioDemod::Am(demod) => {
-                demod.process(&self.baseband, &mut self.scratch);
-                audio.extend_from_slice(&self.scratch);
-            }
-            AudioDemod::Product(osc) => {
-                audio.extend(self.baseband.iter().map(|&s| (s * osc.next()).re));
-                osc.renormalize();
-            }
-        }
-        if let Some(agc) = self.agc.as_mut() {
-            for x in &mut audio[first..] {
-                *x = agc.step(*x);
-            }
-        }
+        self.chain.process_samples(iq, audio);
+        let channel = self.chain.channel_iq();
+        self.power_sum += channel.iter().map(|s| f64::from(s.norm_sqr())).sum::<f64>();
+        self.power_count += channel.len() as u64;
     }
 
     /// Last CTCSS tone detected (NFM only).
     pub fn ctcss_hz(&self) -> Option<f32> {
-        self.ctcss_hz
+        self.chain.ctcss_hz()
     }
 
     /// Mean in-channel power since the receiver started.
