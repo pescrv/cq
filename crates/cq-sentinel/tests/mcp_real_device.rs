@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{cu8, fixture, fm, shift, stretch, Iq};
+use common::{cu8, fixture, fm, shift, stretch, write_aprs_sigmf, Iq};
 use cq_protocol::MCP_RESPONSE_BUDGET_BYTES;
 use serde_json::{json, Value};
 
@@ -134,42 +134,6 @@ fn goertzel_power(samples: &[f32], sample_rate: f64, target_hz: f64) -> f64 {
 
 /// Write a `SigMF` recording with the independent `aprs_gen_packets.wav` FM-modulated onto
 /// `APRS_HZ` (offset inside a 256 kSPS capture centered at `APRS_HZ + 40 kHz`).
-fn write_aprs_sigmf(dir: &Path) -> (PathBuf, u64) {
-    let center_hz = APRS_HZ + 40_000;
-    let (audio, audio_sr) = fixture("aprs_gen_packets.wav");
-    let fs = f64::from(RATE);
-    // Pad with brief silence before/after so the filter settles cleanly.
-    let mut padded = vec![0.0_f64; (audio_sr * 0.1) as usize];
-    padded.extend_from_slice(&audio);
-    padded.extend(std::iter::repeat_n(0.0, (audio_sr * 0.1) as usize));
-    let stretched = stretch(&padded, audio_sr, fs);
-    let baseband = fm(&stretched, fs, 3_000.0);
-    let shifted = shift(&baseband, fs, APRS_HZ as f64 - center_hz as f64);
-
-    let data_path = dir.join("aprs.sigmf-data");
-    let meta_path = dir.join("aprs.sigmf-meta");
-    let mut raw = Vec::with_capacity(shifted.len() * 8);
-    for (i, q) in shifted {
-        raw.extend_from_slice(&(i as f32 * 0.5).to_le_bytes());
-        raw.extend_from_slice(&(q as f32 * 0.5).to_le_bytes());
-    }
-    fs::write(&data_path, &raw).expect("write sigmf-data");
-    let meta = json!({
-        "global": {
-            "core:datatype": "cf32_le",
-            "core:sample_rate": RATE,
-            "core:version": "1.0.0"
-        },
-        "captures": [{
-            "core:sample_start": 0,
-            "core:frequency": center_hz
-        }],
-        "annotations": []
-    });
-    fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap()).expect("write sigmf-meta");
-    (meta_path, center_hz)
-}
-
 /// Mock `rtl_tcp` server that records tune commands and streams a signal loop matching the tuned LO:
 /// - When tuned near `APRS_HZ`, streams the independently generated `aprs_gen_packets.wav` FM signal.
 /// - When tuned near `TONE_HZ`, streams a 1 kHz FM tone (3 kHz deviation).
@@ -319,7 +283,8 @@ fn mcp_rejects_invalid_or_unreachable_device_and_never_defaults_to_sim() {
     assert!(!dead.status.success());
 
     // 4. Without --device, RF tools return explicit errors instead of simulating.
-    let mut client = McpClient::spawn(&["mcp"]);
+    // A session file that does not exist, so that a daemon on this machine cannot be found.
+    let mut client = McpClient::spawn(&["mcp", "--session", "/nonexistent/cq/session.json"]);
     let init = client.call_raw("initialize", &json!({ "protocolVersion": "2024-11-05" }));
     assert_eq!(init["result"]["serverInfo"]["deviceConfigured"], false);
     assert_eq!(init["result"]["serverInfo"]["simulated"], false);
@@ -355,7 +320,7 @@ fn mcp_rejects_invalid_or_unreachable_device_and_never_defaults_to_sim() {
 #[test]
 fn mcp_sigmf_decodes_real_aprs_listens_and_enforces_bounds() {
     let dir = temp_dir("sigmf");
-    let (meta_path, center_hz) = write_aprs_sigmf(&dir);
+    let (meta_path, center_hz) = write_aprs_sigmf(&dir, RATE, APRS_HZ);
     let device_arg = format!("sigmf://{}", meta_path.display());
 
     let mut client = McpClient::spawn(&["mcp", "--device", &device_arg]);

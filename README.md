@@ -38,7 +38,7 @@ State after Wave 35. Codes (A1–A14) refer to the [audit](docs/qa/WAVE_1_31_AUD
 | `serve` recording, replay, SigMF, source select | **Works on generated signals** | Real WAV and SigMF files in the data directory, finalized on SIGTERM / Ctrl-C; anything unsupported returns an error |
 | `rigctl` server | **Works on generated signals** | `f`/`F`/`m` exercised (HIL report); `STRENGTH` is the measured level |
 | `watch` | **Works on generated signals** | Runs decoders on the received IQ until SIGTERM / Ctrl-C; TOML or JSON `--config`. Scheduled satellite passes are not implemented |
-| `mcp` | **Partial** | With `--device`, RF tools read that receiver; without it they are disabled. `rf_record_replay`, `rf_sentinel`, VFO changes, satellite capture and loopback TX say "not implemented" |
+| `mcp` | **Partial** | A client of the running `serve`: status, tune and decode; no event history. `--device` runs it standalone instead. Survey, identify and listen are standalone only. `rf_record_replay`, `rf_sentinel`, VFO changes, satellite capture and loopback TX say "not implemented" ([details](docs/guides/mcp-safety.md)) |
 | `sat` | **Works** | Predicts from now with your `--tle`; matches the reference `sgp4` library. Old elements are flagged or refused |
 
 Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") come from our own encoders. They are **self-consistency tests**: they cannot catch a misunderstanding shared by encoder and decoder. Results against independent generators:
@@ -52,7 +52,7 @@ Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") c
 
 ## CLI
 
-**Without `--device`, every command uses a plugged-in RTL-SDR dongle.** With none, `spectrum`, `scan`, `tune`, `record` and `decode` (without `--input`) use the built-in simulator, and their output says so (`"simulated": true`, or a `SIMULATED` / "simulator" notice); `serve` and `watch` stop with an error (`sim` must be asked for), and `mcp` leaves the RF tools disabled.
+**Without `--device`, every command except `mcp` uses a plugged-in RTL-SDR dongle.** With none, `spectrum`, `scan`, `tune`, `record` and `decode` (without `--input`) use the built-in simulator, and their output says so (`"simulated": true`, or a `SIMULATED` / "simulator" notice); `serve` and `watch` stop with an error (`sim` must be asked for). `mcp` without `--device` never opens a receiver: it uses the running `serve`.
 
 Device URIs:
 
@@ -72,7 +72,7 @@ cq-sentinel decode --list
 cq-sentinel sat --tle current.txt --hours 24 --json
 cq-sentinel watch --config /etc/cq/sentinel.toml   # example: crates/cq-sentinel/sentinel.example.toml
 cq-sentinel watch --device sim --ticks 10 --json  # 10 s of simulated signal
-cq-sentinel mcp --device rtl_tcp://127.0.0.1:1234 # stdio only
+cq-sentinel mcp # stdio only; uses the running `serve`
 cq-sentinel serve --port 5259 --device rtl_tcp://127.0.0.1:1234 --freq 100000000
 ```
 

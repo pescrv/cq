@@ -27,7 +27,7 @@ Modeled on `mpv` / `dockerd`, **CQ Studio** never embeds the DSP engine inside t
 - **`cq-sentinel serve`** owns the SDR hardware, `DeviceArbiter`, SigMF recordings, satellite passes, `rigctl` TCP (`:4532`), and WebSocket bridge (`:5259`).
 - **CQ Studio** is a thin UI client talking to `cq-sentinel` over WebSocket (`cq-protocol`).
 - If the CQ Studio window closes or crashes, active SigMF recordings, scheduled Meteor/NOAA passes, and MCP sessions keep running uninterrupted.
-- CLI, `cq-sentinel mcp`, and CQ Studio all discover the same live daemon and share one `DeviceArbiter`.
+- `cq-sentinel mcp` and CQ Studio are clients of the same live daemon, which alone owns the receiver.
 
 ```mermaid
 flowchart LR
@@ -173,10 +173,10 @@ Requests use `{ "id": <u64>, "method": "<name>", "params"?: { ... } }` (camelCas
 ### How Clients Share One `DeviceArbiter`
 
 1. **CQ Studio** attaches to `wsUrl` and holds a **`Ui` (priority `2`)** lease when tuning interactively.
-2. **`cq-sentinel mcp`** auto-loads `session.json` (`load_session_info`) and reports `"attached": true` in `initialize.result.serverInfo`, submitting requests at **`Mcp` (priority `1`)**.
+2. **`cq-sentinel mcp`** finds the daemon through `session.json` or `--server`, connects to its WebSocket like any other client and reports `"attached": true` in `initialize.result.serverInfo` when it answers. It takes no `DeviceArbiter` lease of its own there: its requests act like the UI's.
 3. **One-shot CLI commands** (`tune`, `spectrum`, `decode`, `record`) are designed to detect `session.json` and route through the running daemon when present.
 4. **Zero-retune sharing:** Any number of `VfoSlice` consumers fit inside one dongle's LO passband simultaneously whenever `|freq - center_freq| + bw/2 <= 0.42 * sample_rate`.
-5. **Preemption order:** `Tx (4) > SatPass (3) > Ui (2) > Mcp (1) > IdleScan (0)`, with a 30 s UI warning hook emitted before a scheduled `SatPass` preempts an active `Ui` lease.
+5. **Preemption order (design; `serve` does not apply it between its clients yet):** `Tx (4) > SatPass (3) > Ui (2) > Mcp (1) > IdleScan (0)`, with a 30 s UI warning hook emitted before a scheduled `SatPass` preempts an active `Ui` lease.
 
 ---
 

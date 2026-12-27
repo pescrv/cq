@@ -12,7 +12,7 @@ Full table: [README](README.md#current-status). Evidence: [audit](docs/qa/WAVE_1
 | :--- | :--- | :--- |
 | Phase 0 foundations | **Works** | 353 Rust + 164 Studio tests pass (audit re-run); many assert stubs |
 | `v0.1` core RX | **Partial** | `spectrum`/`scan`/`record` read real samples. No native USB, no 60-min soak, `watch` reads nothing |
-| `v0.2` watch, decoders, MCP | **Partial** | ADS-B real; APRS 55/100 and FT8 -15 dB measured. MCP is simulator-only; `serve` runs no decoder or audio |
+| `v0.2` watch, decoders, MCP | **Partial** | ADS-B real; APRS 55/100 and FT8 -15 dB measured. MCP is a client of `serve`; no event history yet |
 | `v0.3` CQ Studio | **Partial** | Web UI and waterfall; no audio, decoders or images from `serve`; desktop bundle pending |
 | `v0.4` satellites, packaging | **Not yet** | No real passes, no signed releases |
 
@@ -31,7 +31,7 @@ Full table: [README](README.md#current-status). Evidence: [audit](docs/qa/WAVE_1
 
 ### `v0.2` — Autonomous Watch, Core Decoders & Native MCP (Phase 2)
 - **Goal (comes before the closed beta)**: a 24/7 sentinel on a Raspberry Pi that you can ask through Claude ("is any ham on the air right now?", "show me the last Meteor picture") and, optionally, open in CQ Studio from a Mac or iPhone browser with nothing else to install. MCP covers both the sentinel and Studio.
-  1. `serve` is the only owner of the receiver. Studio and MCP are its clients; `mcp` queries the running daemon instead of opening the device itself.
+  1. `serve` is the only owner of the receiver. Studio and MCP are its clients; `mcp` queries the running daemon instead of opening the device itself (done; [details](docs/guides/mcp-safety.md#where-mcp-gets-its-receiver)).
   2. Events and short history: decoded messages, detected signals (frequency, strength, duration) and pictures are emitted as events; CQ keeps a short history and the last picture with their time.
   3. Two levels of watching with one dongle: a continuous sweep that maps activity over a chosen range (short transmissions can be missed), and a fixed ~2.4 MHz window that reports every signal on any of its channels. Retuning between them, including for satellite passes, is a primitive that the caller drives.
   - **Scope**: CQ provides the primitives (tune, detect, decode, expose by CLI, API and MCP). Alert rules, summaries and notifications (Telegram, Home Assistant and the like) are built on top, outside CQ.

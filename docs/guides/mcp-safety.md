@@ -2,7 +2,38 @@
 
 `cq-sentinel mcp` is a **Model Context Protocol** server over stdio JSON-RPC 2.0, designed to be RX-only.
 
-> **Current state (`89fced2`): MCP never touches hardware.** Every RF tool uses the simulator, and there is no `--device` option. `rf_listen` returns a hardcoded `snrDb: 12.4`; `rf_decode` and `rf_satellite` capture only sleep and report completion; `rf_record_replay` just answers `ok`; `rf_satellite` ignores the requested satellite. Do not treat any MCP result as an observation. See the [audit](../qa/WAVE_1_31_AUDIT.md) (A4, A9).
+## Where MCP gets its receiver
+
+`cq-sentinel serve` is the only owner of the receiver. `cq-sentinel mcp` is one of its clients, like CQ Studio, so a retune made through MCP shows up in an open Studio and the other way round (Studio re-reads the state periodically).
+
+| How `mcp` was started | What the RF tools do |
+| :--- | :--- |
+| No options, a daemon is running | Use the daemon found in `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (or `--session <path>`). It is looked up on every call, so it may be started or restarted later. |
+| `--server ws://host:port` | Use that daemon. `wss://` is not supported. |
+| No options, no daemon | Return an error that says to start `serve`. No device is opened or searched for, and nothing is simulated. |
+| `--device <uri>` | Standalone on that backend, without the daemon (a warning on stderr if one is running). Do not point it at the receiver `serve` owns. |
+
+A daemon with a token: set `CQ_SERVE_TOKEN` in the environment of `mcp` (there is no command-line option, and a token in the URL is refused). On Linux a `session.json` owned by another user is ignored, so the token is not sent where that file says. The connection is plain `ws://`: across machines use a private network such as Tailscale.
+
+`mcp` finds the file through `XDG_RUNTIME_DIR` (else the temp directory). An assistant that starts it with a stripped environment needs `--session` or `--server`.
+
+```json
+{ "mcpServers": { "cq": { "command": "cq-sentinel", "args": ["mcp"] } } }
+```
+
+### Tools through the daemon
+
+| Tool | Through `serve` |
+| :--- | :--- |
+| `rf_status_and_hardware` | Frequency, VFO, mode, bandwidth, running, `simulated`, enabled decoders with message counts, live counters, recording state, other clients. |
+| `rf_tune` | Tunes the shared receiver and puts the selected VFO on `freqHz` (a VFO offset is reset and reported). `bandwidthHz` and the frequency range are checked by `serve`. |
+| `rf_decode` | Listens for `durationMs` to the daemon's decoder, inside the captured spectrum, without retuning. A decoder nobody had enabled is enabled for the window and disabled afterwards. |
+| `rf_vfo` (`list`) | The daemon's VFOs. |
+| `rf_survey_band`, `rf_identify_signal`, `rf_listen` | Not available yet: explicit error, nothing is tuned. |
+
+**There is no history.** `serve` stores no events, so MCP can only report what arrives while `rf_decode` is listening. An empty result says nothing about other times or frequencies. If `mcp` is killed during `rf_decode`, a decoder it enabled stays enabled until a client disables it.
+
+MCP sends the daemon only receive-side requests (read state, tune, mode, bandwidth, VFO offset, enable a decoder); never `tx.*`, recording or source changes.
 
 ---
 
@@ -47,14 +78,14 @@ If a client feeds decoded RF strings directly into an LLM context, a malicious t
    - Time-Out Timer (TOT).
    - **500 ms dead-man's switch** — loss of heartbeat immediately drops TX.
 3. **Bounded, deterministic tool outputs:** Decoded tables are deduplicated and capped at `~4 KB` so packet floods cannot exhaust client context windows or hang stdio.
-4. **Lease preemption via `DeviceArbiter` (design):** `Mcp` holds priority **`1`**, below `Tx (4)`, `SatPass (3)`, and `Ui (2)`. An MCP client cannot hijack a scheduled Meteor/NOAA pass or an active operator session.
+4. **No priority over an operator (yet):** through the daemon, MCP has the same say as CQ Studio. A request from an assistant retunes the receiver somebody else is listening to; `serve` applies no `DeviceArbiter` priority between its clients. Decoded RF text could try to steer an assistant into doing that, so approve `rf_tune` calls in your MCP client if it matters.
 5. **Local-first transport:** Zero cloud relay, zero accounts, zero telemetry. Run `cq-sentinel mcp` locally or over private Tailscale.
 
 ---
 
 ## Curated MCP Tool Surface (12 Capabilities / 14 Tool Names)
 
-The purposes below are the design. Today none of them reads real RF.
+The purposes below are the design; what works through the daemon is listed above. `rf_record_replay` and `rf_sentinel` answer "not implemented".
 
 Shipped in `curated_mcp_tools()` (`crates/cq-protocol/src/mcp.rs`) and handled by `cq-sentinel mcp` (`crates/cq-sentinel/src/mcp.rs`):
 

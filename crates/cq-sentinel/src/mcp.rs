@@ -1,12 +1,14 @@
 //! Native stdio JSON-RPC 2.0 MCP server exposing CQ's curated tool surface, ~4 KB response
-//! budgeting, `$XDG_RUNTIME_DIR/cq-sentinel/session.json` auto-attach discovery, real `--device`
-//! IQ pipeline integration, and strict RX-only safety enforcement.
+//! budgeting and strict RX-only safety enforcement. Without `--device` its RF tools are a
+//! client of the running `serve` daemon (see [`crate::daemon`]), found through
+//! `$XDG_RUNTIME_DIR/cq-sentinel/session.json` or `--server`.
 
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use cq_decoders::{DecoderRegistry, DecoderStatus};
 use cq_dsp::{bin_to_freq_hz, identify_with_spectrum, SpectrumConfig, SpectrumEngine, WindowType};
@@ -20,15 +22,17 @@ use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::access::{self, Token};
 use crate::cli_ops::{
     auto_id_to_json, bandplan_annotation_for_freq, check_tle_age, describe_event, now_unix_s,
     parse_itu_region_value, passes_to_json, select_tle,
 };
+use crate::daemon::{self, Client, Endpoint};
 use crate::frontend::{
     format_utc, parse_utc, plan_lo_hz, AudioReceiver, DecodeSession, ReceiveMode, TimeBase,
     AUDIO_RATE_HZ,
 };
-use crate::input::{autodetected_device, open_decode_input, open_device, DecodedInput, DeviceUri};
+use crate::input::{open_decode_input, open_device, DecodedInput, DeviceUri};
 use crate::satellites::SATELLITES;
 
 /// Discovery record written by `cq-sentinel serve` and auto-attached by `cq-sentinel mcp`.
@@ -81,13 +85,14 @@ const MAX_IDENTIFY_SAMPLES: usize = 131_072;
 const MAX_SIGMF_DECODE_MS: u64 = 60_000;
 
 /// Attached to every result computed from the built-in simulator.
-const SIMULATED_WARNING: &str =
+pub(crate) const SIMULATED_WARNING: &str =
     "SIMULATED: synthetic signals from the built-in simulator, not a real receiver";
 
-/// Returned when an RF tool is called without `--device`.
+/// Returned when an RF tool is called with no daemon and no `--device`.
 const NO_DEVICE_ERROR: &str =
-    "no device configured: start `cq-sentinel mcp` with --device <uri> \
-     (e.g. rtl_tcp://host:port, pluto://host:port, spyserver://host:port, sigmf://path, or explicit sim)";
+    "no receiver: no running `cq-sentinel serve` was found. Start one with \
+     `cq-sentinel serve --device <uri>` (or give --server ws://host:port). To use a receiver \
+     without the daemon, start `cq-sentinel mcp` with --device <uri>";
 
 static CLIP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -118,6 +123,46 @@ fn not_implemented(tool: &str, detail: &str, context: &Value) -> (Value, bool) {
         out.extend(extra.clone());
     }
     (payload, true)
+}
+
+/// The checked arguments of `rf_decode`.
+struct DecodeRequest {
+    spec: &'static cq_decoders::DecoderSpec,
+    freq_hz: Option<f64>,
+    duration_ms: Option<u64>,
+}
+
+/// Check `rf_decode` arguments, or return the tool result that refuses them.
+fn decode_request(args: &Value) -> Result<DecodeRequest, (Value, bool)> {
+    let refuse = |err: String| (json!({ "error": err }), true);
+    let protocol = args.get("protocol").and_then(Value::as_str).unwrap_or("");
+    let spec = DecoderRegistry
+        .get(protocol)
+        .ok_or_else(|| refuse(format!("unknown protocol: {protocol}")))?;
+    let freq_hz = optional_freq_arg(args, "freqHz").map_err(refuse)?;
+    if spec.status == DecoderStatus::Planned {
+        return Err(not_implemented(
+            "rf_decode",
+            &format!("decoder '{}' is planned and not yet implemented", spec.id),
+            &json!({ "protocol": spec.id }),
+        ));
+    }
+    let duration_ms = match args.get("durationMs") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_u64() {
+            Some(ms) if (200..=30_000).contains(&ms) => Some(ms),
+            _ => {
+                return Err(refuse(
+                    "invalid durationMs: expected integer in 200..=30000".to_string(),
+                ))
+            }
+        },
+    };
+    Ok(DecodeRequest {
+        spec,
+        freq_hz,
+        duration_ms,
+    })
 }
 
 /// Reads the optional `freqHz` argument.
@@ -383,6 +428,14 @@ pub fn load_session_info(path: &Path) -> Option<SessionInfo> {
     if !meta.is_file() || meta.len() > MAX_SESSION_FILE_BYTES as u64 {
         return None;
     }
+    // The token is sent to whatever this file names, so another user's file is not believed.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata("/proc/self").is_ok_and(|own| own.uid() != meta.uid()) {
+            return None;
+        }
+    }
     let file = fs::File::open(path).ok()?;
     let mut buf = Vec::with_capacity(meta.len().min(MAX_SESSION_FILE_BYTES as u64) as usize);
     file.take(MAX_SESSION_FILE_BYTES as u64 + 1)
@@ -463,6 +516,9 @@ pub struct McpServer {
     safety_mode: McpSafetyMode,
     session_path: PathBuf,
     attached_session: Option<SessionInfo>,
+    /// `--server`: the daemon to use instead of the one in the session file.
+    server_url: Option<Endpoint>,
+    token: Option<Token>,
     arbiter: DeviceArbiter,
     source: McpSource,
     center_freq_hz: u64,
@@ -483,6 +539,7 @@ impl McpServer {
 
     /// Construct an MCP server wired to an explicit `--device` URI (`sim`, `rtl_tcp://...`,
     /// `pluto://...`, `spyserver://...`, `sigmf://...`), or `None` to leave RF tools disabled.
+    #[allow(clippy::too_many_lines)]
     pub fn with_device(
         safety_mode: McpSafetyMode,
         session_path: Option<PathBuf>,
@@ -582,6 +639,8 @@ impl McpServer {
             safety_mode,
             session_path: path,
             attached_session,
+            server_url: None,
+            token: None,
             arbiter,
             source,
             center_freq_hz,
@@ -600,6 +659,94 @@ impl McpServer {
     #[allow(dead_code)]
     pub fn session_path(&self) -> &PathBuf {
         &self.session_path
+    }
+
+    /// The daemon the RF tools talk to, looked up on every call so that one started (or
+    /// restarted) after this server is found. `None` with `--device` or with no daemon.
+    fn daemon_endpoint(&self) -> Option<Result<Endpoint, String>> {
+        if self.source.is_configured() {
+            return None;
+        }
+        if let Some(endpoint) = &self.server_url {
+            return Some(Ok(endpoint.clone()));
+        }
+        load_session_info(&self.session_path).map(|s| Endpoint::parse(&s.ws_url))
+    }
+
+    fn connect(&self, endpoint: Result<Endpoint, String>) -> Result<(Endpoint, Client), String> {
+        let endpoint = endpoint?;
+        let client = Client::connect(&endpoint, self.token.as_ref())?;
+        Ok((endpoint, client))
+    }
+
+    /// Answer a receiver tool from the daemon. Nothing here opens a device.
+    fn daemon_tool(
+        &self,
+        endpoint: Result<Endpoint, String>,
+        name: &str,
+        args: &Value,
+    ) -> (Value, bool) {
+        // Arguments that need no daemon are checked first.
+        let mut decode = None;
+        match name {
+            "rf_survey_band" | "rf_identify_signal" | "rf_listen" => {
+                return not_implemented(
+                    name,
+                    "`cq-sentinel serve` does not offer this yet and owns the receiver; \
+                     nothing was tuned",
+                    &json!({ "backend": "serve" }),
+                );
+            }
+            "rf_vfo" => {
+                if let Some(action) = args.get("action").and_then(Value::as_str) {
+                    if action != "list" {
+                        return not_implemented(
+                            "rf_vfo",
+                            "only action 'list' exists; no slice was changed",
+                            &json!({ "action": action }),
+                        );
+                    }
+                }
+            }
+            "rf_decode" => match decode_request(args) {
+                Ok(request) => decode = Some(request),
+                Err(refusal) => return refusal,
+            },
+            _ => {}
+        }
+        let outcome = self.connect(endpoint).and_then(|(endpoint, mut client)| {
+            let mut out = match (name, decode) {
+                ("rf_status_and_hardware", _) => daemon::status(&mut client),
+                ("rf_tune", _) => daemon::tune(&mut client, args),
+                (_, Some(request)) => daemon::decode(
+                    &mut client,
+                    request.spec.id,
+                    request.freq_hz.map(|f| f.round() as u64),
+                    Duration::from_millis(request.duration_ms.unwrap_or(match request.spec.id {
+                        "ft8" | "ft4" => 15_000,
+                        _ => 2_000,
+                    })),
+                ),
+                _ => daemon::vfos(&mut client),
+            }?;
+            out.insert("daemon".to_string(), json!(endpoint.url()));
+            Ok(out)
+        });
+        match outcome {
+            Ok(mut out) => {
+                if name == "rf_status_and_hardware" {
+                    out.insert("deviceConfigured".to_string(), json!(true));
+                    out.insert("safetyMode".to_string(), json!(self.safety_mode));
+                    out.insert("realRfTxAllowed".to_string(), json!(false));
+                    out.insert("ituRegion".to_string(), json!(self.region));
+                    if args.get("includeHealth").and_then(Value::as_bool) == Some(true) {
+                        out.insert("health".to_string(), json!(run_host_diagnostics()));
+                    }
+                }
+                (Value::Object(out), false)
+            }
+            Err(err) => (json!({ "error": err, "backend": "serve" }), true),
+        }
     }
 
     fn require_device(&self) -> Result<(), String> {
@@ -640,6 +787,7 @@ impl McpServer {
     }
 
     /// Handle a single JSON-RPC 2.0 request line. Returns `None` for notifications.
+    #[allow(clippy::too_many_lines)]
     pub fn handle_line(&mut self, line: &str) -> Option<String> {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -680,7 +828,23 @@ impl McpServer {
         let resp_id = id.unwrap_or(Value::Null);
 
         let response = match method {
-            "initialize" => json!({
+            "initialize" => {
+                let mut info = self.server_info();
+                if let Some(endpoint) = self.daemon_endpoint() {
+                    let state = self
+                        .connect(endpoint)
+                        .and_then(|(e, mut c)| Ok((e, c.state()?)));
+                    info["attached"] = json!(state.is_ok());
+                    info["deviceConfigured"] = json!(state.is_ok());
+                    match state {
+                        Ok((endpoint, state)) => {
+                            info["device"] = json!(format!("serve {}", endpoint.url()));
+                            info["simulated"] = json!(state["live"]["simulated"] == true);
+                        }
+                        Err(err) => info["daemonError"] = json!(err),
+                    }
+                }
+                json!({
                 "jsonrpc": "2.0",
                 "id": resp_id,
                 "result": {
@@ -689,17 +853,10 @@ impl McpServer {
                         "tools": { "listChanged": false },
                         "resources": { "listChanged": false }
                     },
-                    "serverInfo": {
-                        "name": "cq-sentinel",
-                        "version": env!("CARGO_PKG_VERSION"),
-                        "safetyMode": self.safety_mode,
-                        "attached": self.attached_session.is_some(),
-                        "deviceConfigured": self.source.is_configured(),
-                        "device": self.source.uri_label(),
-                        "simulated": self.source.is_simulated(),
-                    }
+                    "serverInfo": info
                 }
-            }),
+                })
+            }
             "ping" => json!({ "jsonrpc": "2.0", "id": resp_id, "result": {} }),
             "tools/list" => json!({
                 "jsonrpc": "2.0",
@@ -742,6 +899,19 @@ impl McpServer {
         };
 
         Some(response.to_string())
+    }
+
+    /// `serverInfo` of a server that is not using a daemon.
+    fn server_info(&self) -> Value {
+        json!({
+            "name": "cq-sentinel",
+            "version": env!("CARGO_PKG_VERSION"),
+            "safetyMode": self.safety_mode,
+            "attached": false,
+            "deviceConfigured": self.source.is_configured(),
+            "device": self.source.uri_label(),
+            "simulated": self.source.is_simulated(),
+        })
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1088,43 +1258,15 @@ impl McpServer {
     }
 
     fn handle_decode(&mut self, args: &Value) -> (Value, bool) {
-        let protocol = args.get("protocol").and_then(Value::as_str).unwrap_or("");
-        let Some(spec) = DecoderRegistry.get(protocol) else {
-            return (
-                json!({ "error": format!("unknown protocol: {protocol}") }),
-                true,
-            );
+        let request = match decode_request(args) {
+            Ok(request) => request,
+            Err(refusal) => return refusal,
         };
-        let requested_freq = match optional_freq_arg(args, "freqHz") {
-            Ok(f) => f,
-            Err(err) => return (json!({ "error": err }), true),
-        };
-        if spec.status == DecoderStatus::Planned {
-            return not_implemented(
-                "rf_decode",
-                &format!("decoder '{}' is planned and not yet implemented", spec.id),
-                &json!({ "protocol": spec.id }),
-            );
-        }
+        let spec = request.spec;
         if let Err(err) = self.require_device() {
             return (json!({ "error": err, "protocol": spec.id }), true);
         }
-
-        let duration_ms = match args.get("durationMs") {
-            None | Some(Value::Null) => None,
-            Some(v) => match v.as_u64() {
-                Some(ms) if (200..=30_000).contains(&ms) => Some(ms),
-                _ => {
-                    return (
-                        json!({ "error": "invalid durationMs: expected integer in 200..=30000" }),
-                        true,
-                    );
-                }
-            },
-        };
-
-        let result = self.run_decode_on_source(spec, requested_freq, duration_ms);
-        match result {
+        match self.run_decode_on_source(spec, request.freq_hz, request.duration_ms) {
             Ok(payload) => (payload, false),
             Err(err) => (json!({ "error": err, "protocol": spec.id }), true),
         }
@@ -1793,6 +1935,22 @@ impl McpServer {
             .cloned()
             .unwrap_or_else(|| json!({}));
 
+        if matches!(
+            name,
+            "rf_status_and_hardware"
+                | "rf_survey_band"
+                | "rf_identify_signal"
+                | "rf_decode"
+                | "rf_listen"
+                | "rf_tune"
+                | "rf_vfo"
+        ) {
+            if let Some(endpoint) = self.daemon_endpoint() {
+                let (payload, is_error) = self.daemon_tool(endpoint, name, &args);
+                return Self::wrap_tool_result(id, &payload, is_error);
+            }
+        }
+
         let (payload, is_error) = match name {
             "rf_status_and_hardware" => {
                 let include_health = args
@@ -1814,6 +1972,15 @@ impl McpServer {
                     None
                 };
                 let mut obj = Map::new();
+                let backend = if self.source.is_configured() {
+                    "standalone"
+                } else {
+                    "none"
+                };
+                obj.insert("backend".to_string(), json!(backend));
+                if !self.source.is_configured() {
+                    obj.insert("note".to_string(), json!(NO_DEVICE_ERROR));
+                }
                 obj.insert("safetyMode".to_string(), json!(self.safety_mode));
                 obj.insert("realRfTxAllowed".to_string(), json!(false));
                 obj.insert("ituRegion".to_string(), json!(self.region));
@@ -1922,7 +2089,8 @@ impl McpServer {
                     .get("wsUrl")
                     .and_then(Value::as_str)
                     .map(str::to_string)
-                    .or_else(|| self.attached_session.as_ref().map(|s| s.ws_url.clone()))
+                    .or_else(|| self.server_url.as_ref().map(Endpoint::url))
+                    .or_else(|| load_session_info(&self.session_path).map(|s| s.ws_url))
                     .unwrap_or_else(|| "ws://127.0.0.1:5259".to_string());
                 (
                     json!({ "resourceUri": UI_PANEL_URI, "wsUrl": ws_url }),
@@ -2051,6 +2219,7 @@ pub fn serve_mcp_reader_writer(
 pub fn run_mcp_stdio(
     allow_loopback_tx: bool,
     session_path: Option<PathBuf>,
+    server_url: Option<&str>,
     device: Option<&str>,
     sample_rate_hz: u32,
 ) -> ExitCode {
@@ -2059,21 +2228,17 @@ pub fn run_mcp_stdio(
     } else {
         McpSafetyMode::RxOnly
     };
-    let detected = match device {
-        Some(_) => None,
-        None => autodetected_device(),
-    };
-    let mut opened = McpServer::with_device(
-        safety,
-        session_path.clone(),
-        device.or(detected.as_deref()),
-        sample_rate_hz,
-    );
-    // A dongle nobody asked for must not stop the server, e.g. while `serve` is using it.
-    if let (Some(_), Err(err)) = (&detected, &opened) {
-        eprintln!("cq-sentinel mcp: RF tools disabled: {err}");
-        opened = McpServer::with_device(safety, session_path, None, sample_rate_hz);
-    }
+    let linked = server_url
+        .map(Endpoint::parse)
+        .transpose()
+        .and_then(|url| Ok((url, access::token_from_env()?)));
+    // No dongle is looked for here: without --device the receiver belongs to `serve`.
+    let opened = linked.and_then(|(url, token)| {
+        let mut server = McpServer::with_device(safety, session_path, device, sample_rate_hz)?;
+        server.server_url = url;
+        server.token = token;
+        Ok(server)
+    });
     let mut server = match opened {
         Ok(s) => s,
         Err(err) => {
@@ -2081,6 +2246,12 @@ pub fn run_mcp_stdio(
             return ExitCode::FAILURE;
         }
     };
+    if let (Some(_), Some(session)) = (device, &server.attached_session) {
+        eprintln!(
+            "cq-sentinel mcp: standalone on --device; the running daemon at {} is not used",
+            session.ws_url
+        );
+    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut in_reader = stdin.lock();
@@ -2874,7 +3045,17 @@ mod tests {
             &mut attached_server,
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
         );
-        assert_eq!(init_ok["result"]["serverInfo"]["attached"], true);
+        // Nothing listens there, so nothing is attached, and the RF tools say why.
+        assert_eq!(init_ok["result"]["serverInfo"]["attached"], false);
+        assert!(init_ok["result"]["serverInfo"]["daemonError"].is_string());
+        let (_, down, is_err) = call_tool(
+            &mut attached_server,
+            3,
+            "rf_status_and_hardware",
+            &json!({}),
+        );
+        assert!(is_err, "{down}");
+        assert!(down["error"].as_str().is_some_and(|e| e.contains("6123")));
         let (_, panel_ok, is_err) = call_tool(&mut attached_server, 2, "rf_panel", &json!({}));
         assert!(!is_err);
         assert_eq!(panel_ok["wsUrl"], "ws://127.0.0.1:6123");
