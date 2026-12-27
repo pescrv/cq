@@ -2,15 +2,47 @@
 
 The goal: no unverified DSP. Decoder ports and DSP optimizations should be gated by reproducible benchmarks against reference tools. That gate is not running yet.
 
-## Current Verification Status (after Wave 35)
+## Current Verification Status (2026-12-27)
 
-Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") come from our own encoders. They are **self-consistency tests**: they cannot catch a misunderstanding shared by encoder and decoder.
+Three levels of evidence are kept apart. A result at one level says nothing about the next.
+
+1. **On air:** CQ processed a live signal from the dongle.
+2. **Off-air recording:** CQ processed a recording of a real transmission.
+3. **Generated:** synthetic I/Q, the simulator, or a fake `rtl_tcp` server.
+
+Hardware sessions used a Bazzite host with an RTL-SDR Blog V4 behind `rtl_tcp` (which reports an R820T tuner).
+
+### On air (2026-12-26 and 2026-12-27)
+
+| What | Result |
+| :--- | :--- |
+| ADS-B (1090 MHz) | **Received.** 406 messages in the 2026-12-27 night survey (`serve`); 120 frames in a 5 s capture on 2026-12-26 ([HIL report](qa/BAZZITE_HIL_QA_REPORT.md)) |
+| Soak (`serve` over `rtl_tcp`) | **4.5 h** (02:32 to 07:00 CET): 0 dropped blocks (DSP, decoder, audio), no audio gap over 200 ms (worst 85 ms), RSS 8.5 to 9.0 MB. The sample rate was not recorded, so the `2.048 MSPS` gate below is not shown to be met |
+| AIS, APRS, ACARS, POCSAG | **Not verified.** About 27 min each, no signal above the 15 dB threshold, no messages. This says nothing about the decoders, neither good nor bad |
+| Meteor-M N2-3 pass, max. elevation 74°, 137.9 MHz | **Nothing received.** 15 min recorded: no energy above the noise floor in the channel, 0 frames live and offline. An FM station came in after the same restart-and-tune sequence, so tuning and gain were applied. Cause not verified; the antenna or its placement is suspected (N2-3 may also not have been transmitting on that frequency) |
+| Satellite imagery from a live pass | **Not verified** |
+| Studio activity-tab decoders, DC-spike offset (W38-6) | **Not verified** on air |
+
+### Off-air recordings
+
+| What | Result |
+| :--- | :--- |
+| Meteor-M N2-4 LRPT, project capture of 2026-12-26 | 120 s: one picture per channel, over 99.9% of the pixels SatDump also received within 2 grey levels ([fixture notes](../crates/cq-decoders/tests/fixtures/meteor/README.md)). The orchestrator log records 3,860 RS-valid CADUs from the full 15 min file; no whole-pass comparison with SatDump is published, and the `≥95%` over 5 passes gate of [RFC 0001](rfcs/0001-meteor-m2-lrpt.md) is not met |
+| Meteor-M N2-4 LRPT, third-party recording (0.92 s, in CI fixtures) | Same frames as SatDump |
+| LoRa, third-party CC0 recording of an RN2483 (SF7, 125 kHz) | Decodes; symbols also match EPFL `gr-lora_sdr` for SF7 to SF12 and CR 4/5 to 4/8 ([fixture notes](../crates/cq-decoders/tests/fixtures/lora/README.md)) |
+
+### Generated signals
+
+Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") come from our own encoders. They are **self-consistency tests**: they cannot catch a misunderstanding shared by encoder and decoder. `cq-sentinel/tests/decode_iq.rs` puts payloads from independent generators and published frames on I/Q.
 
 ### Independent results
 
 | Decoder | Independent generator | Result |
 | :--- | :--- | :--- |
-| APRS (audio input) | Dire Wolf `gen_packets` | 4/4 clean; **65/100** on the `-n 100` rising-noise file (Dire Wolf: 72) |
+| APRS | Dire Wolf `gen_packets` | 4/4 as audio and as off-centre I/Q; **65/100** (audio) on the `-n 100` rising-noise file (Dire Wolf: 72) |
+| AIS | Published messages, separate encoder | 3/3 on both channels, positions correct |
+| ADS-B | Published frames as I/Q | 2/2 |
+| POCSAG | Separate encoder, checked with `multimon-ng` | Decodes from FM I/Q at all three speeds |
 | FT8 | WSJT-X `ft8sim` | Table below |
 
 ### FT8 sensitivity (WSJT-X `ft8sim`, `CQ K1ABC FN42`, 1500 Hz, AWGN, 50 files per level)
@@ -31,19 +63,23 @@ Reported SNR is within about 0.4 dB of the generated value (mean). Reproduce wit
 
 ### Status
 
-| Item | State | Evidence |
+| Item | State | Evidence level and limits |
 | :--- | :--- | :--- |
-| ADS-B | **Works** | Real 1090 MHz capture ([HIL report](qa/BAZZITE_HIL_QA_REPORT.md)) |
+| ADS-B | **Works on air** | See above; no frame-rate comparison with `readsb` |
 | FT8 | **Works on generated signals** | Tables above; fading and `jt9` parity not measured |
-| APRS | **Partial** | Below Dire Wolf on the noisy file; WA8LMF Test CD not run |
-| Other decoders | **Partial** | Self-consistency and edge-case tests, plus the noise checks above; DMR, LoRa, VOR, APT have no real captures |
-| Meteor-M2 LRPT | **Not yet** | Demodulator broken: no frame recovered even from a clean synthetic signal |
-| `decode` on I/Q | **Works on generated signals** | Off-centre I/Q through one front end |
-| Physical RTL-SDR with native `rtlsdr://` | **Not yet** | No physical test |
+| APRS | **Partial** | Generated only; below Dire Wolf on the noisy file; WA8LMF Test CD not run |
+| AIS, POCSAG | **Generated only** | Nothing received on air |
+| ACARS, CW, VOR, NOAA APT | **Partial** | Our own generated I/Q; no real signal decoded |
+| DMR | **Partial** | Our own encoder only |
+| LoRa | **Works on an off-air recording (SF7/125 kHz)** | Not tried on air; implicit headers, SF5/6, inverted IQ, 250/500 kHz untested. The CLI accepts only sync word `0x12` |
+| Meteor LRPT | **Works on off-air recordings (72k)** | No picture from a live pass; 80k mode and weak signals synthetic only; no geometric correction or calibration |
+| `decode` on I/Q, `tune` | **Works on generated signals** | One channelizer and audio chain for every receiver (`cq-dsp::Channelizer`, `cq_engine::AudioChain`) |
+| NFM audio near threshold | **Known issue** | The impulse blanker costs 5 to 9 dB SINAD around 9 to 10 dB CNR (measured on generated signals) |
+| USB hang in `rtl_tcp` | **Known issue** | On 2026-12-27 a USB hub reset left `rtl_tcp` with a dead device handle; `serve` did not detect it. `rtl_tcp` had to be restarted |
+| Physical RTL-SDR with native `rtlsdr://` | **Not verified** | Wired behind `hw-rtlsdr-c`; never run on a dongle |
 | Hot-path zero allocation | **Works** | `cq-dsp` `zero_alloc` test, run locally |
-| Comparisons vs `jt9`, `direwolf`, `readsb`, `satdump` | **Not yet** | Scripts in `benchmarks/`; no published measurements beyond those above |
-| 60-minute soak | **Not yet** | Never run |
-| CI | **Not yet** | GitHub Actions disabled (billing); checks run locally |
+| Comparisons vs `jt9`, `direwolf`, `readsb`, `satdump` | **Partial** | Only the results above (Dire Wolf on audio, SatDump on Meteor recordings); the `benchmarks/` scripts have no published measurements |
+| CI | **Not running** | GitHub Actions disabled (billing); checks run locally |
 
 ## Legacy Reference Suite (C++ Baseline)
 
