@@ -84,6 +84,7 @@ describe("what each switch sends", () => {
       const state = makeState({ rate });
       assert.deepEqual(switchSteps(state, { module: "aprs" }, readRadio(state)), [
         { type: "tune", hz: 144_800_000 + rate / 4 },
+        { type: "offset", hz: -rate / 4 },
         { type: "decoder", instance: "aprs", enabled: true, freqHz: 144_800_000 },
       ]);
     }
@@ -98,6 +99,7 @@ describe("what each switch sends", () => {
   it("decoding this signal keeps the station as the channel and moves the centre aside", () => {
     assert.deepEqual(switchSteps(makeState(), { module: "dmr", onVfo: true }, station), [
       { type: "tune", hz: 98_212_000 },
+      { type: "offset", hz: -512_000 },
       { type: "decoder", instance: "dmr", enabled: true, freqHz: 97_700_000 },
     ]);
   });
@@ -120,6 +122,13 @@ describe("restore", () => {
       { type: "mode", mode: "NFM" },
       { type: "gain", key: "gain", value: 19.9 },
     ]);
+  });
+
+  it("brings the VFO back with the station", () => {
+    const away = makeState({ on: ["aprs"], center: 145_312_000 });
+    away.vfos[0].offset = -512_000;
+    const steps = switchSteps(away, null, station);
+    assert.deepEqual(steps.find((s) => s.type === "offset"), { type: "offset", hz: 0 });
   });
 
   it("only stops the decoder when this browser never saw the radio", () => {
@@ -152,6 +161,7 @@ describe("switchActivity", () => {
       setSourceParam: record("param"),
       tune: record("tune"),
       setRadioMode: record("mode"),
+      setVfoOffset: record("offset"),
     };
   }
 
@@ -162,6 +172,7 @@ describe("switchActivity", () => {
     assert.deepEqual(saved, station);
     assert.deepEqual(p.calls, [
       ["tune", 145_312_000, "Radio"],
+      ["offset", -512_000, "Radio"],
       ["decoder", "aprs", true, 144_800_000],
     ]);
   });

@@ -96,6 +96,7 @@ export type Step =
   | { type: "decoder"; instance: string; enabled: boolean; freqHz?: number }
   | { type: "sampleRate"; hz: number }
   | { type: "tune"; hz: number }
+  | { type: "offset"; hz: number }
   | { type: "mode"; mode: DemodMode | string }
   | { type: "gain"; key: string; value: number | boolean };
 
@@ -110,6 +111,15 @@ function gainStep(state: BridgeRemoteState, gain: GainSetting | null): Step[] {
   return [{ type: "gain", key: gain.key, value: gain.value }];
 }
 
+function vfoOffset(state: BridgeRemoteState): number {
+  return state.vfos.find((v) => v.name === state.selectedVfo)?.offset ?? 0;
+}
+
+/** Audio follows the VFO, so it has to move when the centre does. */
+function offsetStep(state: BridgeRemoteState, hz: number): Step[] {
+  return hz === vfoOffset(state) ? [] : [{ type: "offset", hz }];
+}
+
 /** Put the receiver back to `saved`, sending only what differs. */
 export function restoreSteps(state: BridgeRemoteState, saved: RadioSettings | null): Step[] {
   if (!saved || isRecording(state)) return [];
@@ -118,6 +128,7 @@ export function restoreSteps(state: BridgeRemoteState, saved: RadioSettings | nu
     steps.push({ type: "sampleRate", hz: saved.sampleRateHz });
   }
   if (saved.freqHz !== state.centerFreq) steps.push({ type: "tune", hz: saved.freqHz });
+  steps.push(...offsetStep(state, saved.stationHz - saved.freqHz));
   if (saved.mode && saved.mode !== state.radio.mode) steps.push({ type: "mode", mode: saved.mode });
   return [...steps, ...gainStep(state, saved.gain)];
 }
@@ -168,6 +179,7 @@ export function switchSteps(
   if (rate !== state.sampleRate) steps.push({ type: "sampleRate", hz: rate });
   const centre = centreFor(dec.module, channel, rate);
   if (centre !== state.centerFreq) steps.push({ type: "tune", hz: centre });
+  steps.push(...offsetStep(state, channel - centre));
   // AIS uses two channels: the server picks both when none is named.
   if (dec.module !== "ais") enable.freqHz = channel;
   if (target.onVfo) return [...steps, enable];
@@ -189,6 +201,7 @@ export interface RadioPort {
   setSourceParam(key: string, value: unknown): Promise<unknown>;
   tune(freq: number, vfo?: string): Promise<unknown>;
   setRadioMode(mode: string, radioName?: string): Promise<unknown>;
+  setVfoOffset(offset: number, vfo?: string): Promise<unknown>;
 }
 
 async function send(port: RadioPort, state: BridgeRemoteState, steps: readonly Step[]) {
@@ -202,6 +215,10 @@ async function send(port: RadioPort, state: BridgeRemoteState, steps: readonly S
         break;
       case "tune":
         await port.tune(step.hz, state.selectedVfo);
+        break;
+      case "offset":
+        // Only what is heard depends on it: a refusal must not stop the decoder.
+        await port.setVfoOffset(step.hz, state.selectedVfo).catch(() => undefined);
         break;
       case "mode":
         await port.setRadioMode(step.mode, state.radio.instance);
