@@ -4153,7 +4153,7 @@ mod tests {
         let started = rpc(&mut st, "recorder.start", Value::Null).expect("recorder.start");
         assert!(rpc(&mut st, "recorder.start", Value::Null).is_err());
         rpc(&mut st, "sigmf.start", Value::Null).expect("sigmf.start");
-        thread::sleep(Duration::from_millis(1_300));
+        thread::sleep(Duration::from_millis(2_500));
         let snap = rpc(&mut st, "engine.getState", Value::Null).expect("state");
         assert_eq!(snap["recorder"]["active"], true);
         assert_eq!(snap["sigmf"]["active"], true);

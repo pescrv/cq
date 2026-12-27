@@ -363,6 +363,12 @@ fn predict_for(args: &Value, min_el_deg: f64) -> Result<Value, String> {
 
 /// Resolve `$XDG_RUNTIME_DIR/cq-sentinel/session.json` with a safe fallback.
 pub fn default_session_path() -> PathBuf {
+    // Tests must never attach to a daemon that happens to run on this machine.
+    if cfg!(test) {
+        return std::env::temp_dir()
+            .join(format!("cq-sentinel-test-{}", std::process::id()))
+            .join("session.json");
+    }
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
         PathBuf::from(runtime)
             .join("cq-sentinel")
