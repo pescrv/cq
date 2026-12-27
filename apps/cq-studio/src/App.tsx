@@ -24,6 +24,7 @@ import ThemeControl from "./components/ThemeControl";
 import VfoControls from "./components/VfoControls";
 import { useAudioPlayer } from "./hooks/useAudioPlayer";
 import {
+  SATELLITE_MODULE,
   VFO_MODULES,
   activeModule,
   loadRadio,
@@ -32,6 +33,8 @@ import {
   restoreRadio,
   saveRadio,
   switchActivity,
+  tabOf,
+  viewOf,
   type RadioSettings,
   type Target,
 } from "./lib/activity";
@@ -164,6 +167,8 @@ export default function App() {
   const interruptedRef = useRef(false);
   const resumeAudioRef = useRef(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** The passes are on screen without the radio having been asked to receive them. */
+  const [browsing, setBrowsing] = useState(false);
   const [frameCount, setFrameCount] = useState(0);
   const [thinStream, setThinStream] = useState(false);
   const [waterfallFrozen, setWaterfallFrozen] = useState(false);
@@ -257,6 +262,7 @@ export default function App() {
 
   const connect = (url: string, typedToken: string) => {
     setSettingsOpen(false);
+    setBrowsing(false);
     clientRef.current?.disconnect();
     setLastError(null);
     resumeAudioRef.current = false;
@@ -537,6 +543,20 @@ export default function App() {
   const decoders = engineState?.decoders ?? [];
   const module = !isConnected ? null : pending !== undefined ? pending : activeModule(decoders);
   const inRadio = module === null;
+  const view = isConnected ? viewOf(module, browsing) : null;
+
+  // Once the server is receiving satellites, the view is the activity's own.
+  const receivingSatellite = pending === undefined && tabOf(module) === "satellite";
+  useEffect(() => {
+    if (receivingSatellite) setBrowsing(false);
+  }, [receivingSatellite]);
+
+  /** A tab was picked. Looking is free: only an activity that is not running reaches the radio. */
+  const openTab = (target: string | null) => {
+    if (target === SATELLITE_MODULE && tabOf(module) !== "satellite") return setBrowsing(true);
+    setBrowsing(false);
+    if (target !== module) void selectActivity(target === null ? null : { module: target });
+  };
 
   // What the radio is doing while it is a radio is what "back to" returns to.
   const settled =
@@ -550,11 +570,11 @@ export default function App() {
   }, [settled, remember]);
 
   useEffect(() => {
-    if (inRadio) return;
+    if (view === null) return;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     setNowMs(Date.now());
     return () => window.clearInterval(timer);
-  }, [inRadio]);
+  }, [view === null]);
 
   // Audio belongs to Radio: silent elsewhere, back on return.
   useEffect(() => {
@@ -751,7 +771,7 @@ export default function App() {
       }
 
       // Tuning belongs to Radio. A focused control may already have handled the arrow.
-      if (!inRadio || ev.defaultPrevented) return;
+      if (view !== null || !inRadio || ev.defaultPrevented) return;
 
       if (action.type === "seek") {
         if (!isConnected || centerFreq === undefined) return;
@@ -786,6 +806,7 @@ export default function App() {
     isConnected,
     lastError,
     stepHz,
+    view,
   ]);
 
   const offline = connState === "disconnected" || connState === "error";
@@ -845,10 +866,11 @@ export default function App() {
 
         {!offline && (
           <ActivityTabs
-            module={module}
+            module={view}
+            running={module}
             decoders={decoders}
             ready={isConnected && isSourceRunning && pending === undefined}
-            onSelect={(m) => void selectActivity(m === null ? null : { module: m })}
+            onSelect={openTab}
             onRefused={setLastError}
           />
         )}
@@ -907,7 +929,7 @@ export default function App() {
       )}
 
       {/* Stays mounted while hidden so the waterfall keeps its history. */}
-      <main className="grid" hidden={!inRadio || offline}>
+      <main className="grid" hidden={view !== null || offline}>
         <SpectrumWaterfall
           sfft={inRadio && isSourceRunning ? lastSfft : null}
           stopped={isConnected && !isSourceRunning}
@@ -977,31 +999,35 @@ export default function App() {
 
       {offline && <div className="offline muted">Not connected</div>}
 
-      {module !== null && (
+      {view !== null && (
         <ActivityView
-          key={module}
-          module={module}
-          decoder={decoders.find((d) => d.module === module)}
-          heard={history[module]}
+          key={view}
+          module={view}
+          decoder={decoders.find((d) => d.module === view)}
+          heard={history[view]}
           sfft={isSourceRunning ? lastSfft : null}
           running={isSourceRunning}
           qth={qth}
           nowMs={nowMs}
-          backLabel={backLabel}
+          backLabel={view === module || module === null ? backLabel : `← ${moduleLabel(module)}`}
           busy={pending !== undefined}
-          onStop={() => void selectActivity(null)}
-          onClear={() => setHistory(({ [module]: _, ...rest }) => rest)}
+          onStop={() => (view === module ? void selectActivity(null) : setBrowsing(false))}
+          onClear={() => setHistory(({ [view]: _, ...rest }) => rest)}
           fetchPasses={(at) => {
             const client = clientRef.current;
             return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
           }}
-          onTunePass={() => void selectActivity({ module })}
+          onReceive={() => {
+            const reason = decoders.find((d) => d.module === view)?.unavailable;
+            if (reason) setLastError(`${moduleLabel(view)}: ${reason}`);
+            else void selectActivity({ module: view });
+          }}
           onSetQth={() => setSettingsOpen(true)}
         />
       )}
 
       {/* Stays mounted while hidden so received tiles and capture history survive. */}
-      <div className="imagery-slot" hidden={module !== "meteor-lrpt" && module !== "noaa-apt"}>
+      <div className="imagery-slot" hidden={view !== "meteor-lrpt" && view !== "noaa-apt"}>
         <ProgressiveImagePanel
           tileSink={simgSinkRef}
           connected={isConnected}

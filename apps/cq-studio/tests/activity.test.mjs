@@ -10,6 +10,7 @@ import {
   switchActivity,
   switchSteps,
   tabOf,
+  viewOf,
 } from "../src/lib/activity.ts";
 
 const DEFAULTS = {
@@ -190,5 +191,18 @@ describe("switchActivity", () => {
     p.getState = async () => (states++ ? makeState({ center: 144_800_000 }) : before);
     await assert.rejects(switchActivity(p, { module: "aprs" }, null, () => {}), /refused/);
     assert.deepEqual(p.calls.at(-1), ["tune", 97_700_000, "Radio"]);
+  });
+});
+
+describe("looking at passes", () => {
+  it("shows the satellite view whatever the radio is doing, without becoming the activity", () => {
+    assert.equal(viewOf(null, false), null);
+    assert.equal(viewOf(null, true), "meteor-lrpt");
+    assert.equal(viewOf("adsb", true), "meteor-lrpt");
+    assert.equal(viewOf("adsb", false), "adsb");
+  });
+  it("leaves a running satellite decoder on screen as running", () => {
+    assert.equal(viewOf("meteor-lrpt", true), "meteor-lrpt");
+    assert.equal(viewOf("noaa-apt", true), "noaa-apt");
   });
 });

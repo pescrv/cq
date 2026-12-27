@@ -26,7 +26,8 @@ interface ActivityViewProps {
   onStop: () => void;
   onClear: () => void;
   fetchPasses: (qth: Qth) => Promise<SatelliteReport>;
-  onTunePass: () => void;
+  /** Start receiving: the radio goes to this activity. */
+  onReceive: () => void;
   onSetQth: () => void;
 }
 
@@ -152,8 +153,31 @@ export default function ActivityView(props: ActivityViewProps) {
     </div>
   );
 
+  const back = (
+    <button type="button" className="btn status-stop" disabled={props.busy} onClick={props.onStop}>
+      {props.backLabel}
+    </button>
+  );
+  // The satellite view without reception: passes, map and the last image.
+  const looking = module === "meteor-lrpt" && !enabled;
+
   return (
     <div className="activity" aria-label={moduleLabel(module)}>
+      {looking ? (
+        <section className="panel">
+          <div className="status-line">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={props.busy || !running || !decoder}
+              onClick={props.onReceive}
+            >
+              Receive
+            </button>
+            {back}
+          </div>
+        </section>
+      ) : (
       <section className="panel">
         <div className="status-line">
           <span className="status-freq mono">
@@ -167,12 +191,11 @@ export default function ActivityView(props: ActivityViewProps) {
           <span className={receiving && signal ? "signal-yes" : "muted"}>
             {receiving ? (signal ? "Signal" : "No signal") : "No spectrum"}
           </span>
-          <button type="button" className="btn status-stop" disabled={props.busy} onClick={props.onStop}>
-            {props.backLabel}
-          </button>
+          {back}
         </div>
         <MiniSpectrum sfft={sfft} freqsHz={freqs} widthHz={width} />
       </section>
+      )}
 
       {module === "meteor-lrpt" && (
         <SatellitePanel
@@ -180,7 +203,9 @@ export default function ActivityView(props: ActivityViewProps) {
           nowMs={nowMs}
           busy={props.busy}
           fetchReport={props.fetchPasses}
-          onTune={props.onTunePass}
+          onTune={() => {
+            if (!enabled && running) props.onReceive();
+          }}
           onSetQth={props.onSetQth}
         />
       )}
