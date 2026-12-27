@@ -24,6 +24,10 @@ interface ActivityViewProps {
   nowMs: number;
   backLabel: string;
   busy: boolean;
+  /** On screen without the radio doing it. */
+  looking: boolean;
+  /** The server is losing data right now. */
+  losing: boolean;
   onStop: () => void;
   onClear: () => void;
   fetchPasses: (qth: Qth) => Promise<SatelliteReport>;
@@ -105,7 +109,8 @@ export default function ActivityView(props: ActivityViewProps) {
   const count = decoder?.messageCount ?? 0;
 
   const columns = COLUMNS[module];
-  const dropMs = TRACK_AGE[module]?.dropMs ?? Infinity;
+  // With the source stopped nothing newer can come: the last stations stay.
+  const dropMs = running ? (TRACK_AGE[module]?.dropMs ?? Infinity) : Infinity;
   const tracks = useMemo(
     () =>
       [...(heard?.tracks.values() ?? [])]
@@ -165,8 +170,13 @@ export default function ActivityView(props: ActivityViewProps) {
       {props.backLabel}
     </button>
   );
-  // The satellite view without reception: passes, map and the last image.
-  const looking = module === "meteor-lrpt" && !enabled;
+  // Without reception: what was received, and for satellites the passes and map too.
+  const looking = props.looking || (module === "meteor-lrpt" && !enabled);
+  const lossBadge = props.losing && (
+    <span className="badge badge-loss" role="status">
+      {tr("view.dropping")}
+    </span>
+  );
 
   return (
     <div className="activity" aria-label={moduleLabel(module)}>
@@ -181,6 +191,7 @@ export default function ActivityView(props: ActivityViewProps) {
             >
               {tr("view.receive")}
             </button>
+            {lossBadge}
             {back}
           </div>
         </section>
@@ -198,6 +209,7 @@ export default function ActivityView(props: ActivityViewProps) {
           <span className={receiving && signal ? "signal-yes" : "muted"}>
             {tr(receiving ? (signal ? "view.signal" : "view.noSignal") : "spectrum.none")}
           </span>
+          {lossBadge}
           {back}
         </div>
         <MiniSpectrum sfft={sfft} freqsHz={freqs} widthHz={width} />

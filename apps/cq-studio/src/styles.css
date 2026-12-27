@@ -152,6 +152,12 @@ body,
   color: var(--muted);
 }
 
+.badge-loss {
+  border-color: var(--warn);
+  color: var(--warn);
+  white-space: nowrap;
+}
+
 .badge-simulated {
   background: var(--warn);
   color: var(--text-on-warn);
@@ -1025,6 +1031,14 @@ th {
 
 .track-map .leaflet-tile-pane {
   filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9);
+}
+
+/* A fractional zoom scales the tiles, and their antialiased edges let the background through
+   as thin lines: each tile laps one pixel over the next. */
+.track-map img.leaflet-tile {
+  width: 257px !important;
+  height: 257px !important;
+  mix-blend-mode: normal !important;
 }
 
 .track-map .leaflet-control-attribution,

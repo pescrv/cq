@@ -9,6 +9,8 @@ interface ActivityTabsProps {
   /** Module that owns the radio, or `null` when it is a radio. */
   running: string | null;
   decoders: readonly DecoderStatus[];
+  /** Modules that have something to read without the radio. */
+  viewable: ReadonlySet<string>;
   /** Connected, source running and no switch in progress. */
   ready: boolean;
   onSelect: (module: string | null) => void;
@@ -17,7 +19,7 @@ interface ActivityTabsProps {
 }
 
 /** The selected tab is what the radio is doing. */
-export default function ActivityTabs({ module, running, decoders, ready, onSelect, onRefused }: ActivityTabsProps) {
+export default function ActivityTabs({ module, running, decoders, viewable, ready, onSelect, onRefused }: ActivityTabsProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const tab = tabOf(module);
@@ -38,10 +40,11 @@ export default function ActivityTabs({ module, running, decoders, ready, onSelec
   }, [menuOpen]);
 
   const find = (m: string) => decoders.find((d) => d.module === m);
-  // Going back to what is already running, and looking at passes, send nothing to the radio.
-  const blocked = (m: string) => m !== running && m !== SATELLITE_MODULE && (!ready || !find(m));
+  // Going back to what is already running, and looking, send nothing to the radio.
+  const free = (m: string) => m === SATELLITE_MODULE || viewable.has(m);
+  const blocked = (m: string) => m !== running && !free(m) && (!ready || !find(m));
   /** Why the receiver cannot do it. Still clickable: a tooltip is no use on a phone. */
-  const refusal = (m: string) => (m === SATELLITE_MODULE || find(m)?.enabled ? undefined : find(m)?.unavailable);
+  const refusal = (m: string) => (free(m) || find(m)?.enabled ? undefined : find(m)?.unavailable);
   /** Running, but not the tab on screen. */
   const elsewhere = (id: string) => running !== null && id !== tab && id === tabOf(running);
 
@@ -76,7 +79,7 @@ export default function ActivityTabs({ module, running, decoders, ready, onSelec
           aria-current={tab === "more" ? "page" : undefined}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          disabled={!ready && !elsewhere("more")}
+          disabled={!ready && !elsewhere("more") && !MORE.some((m) => viewable.has(m.module))}
           onClick={() => setMenuOpen((v) => !v)}
         >
           {tab === "more" && module ? moduleLabel(module) : tr("tab.more")} ▾

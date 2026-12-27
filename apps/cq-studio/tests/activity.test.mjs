@@ -196,13 +196,16 @@ describe("switchActivity", () => {
 
 describe("looking at passes", () => {
   it("shows the satellite view whatever the radio is doing, without becoming the activity", () => {
-    assert.equal(viewOf(null, false), null);
-    assert.equal(viewOf(null, true), "meteor-lrpt");
-    assert.equal(viewOf("adsb", true), "meteor-lrpt");
-    assert.equal(viewOf("adsb", false), "adsb");
+    assert.equal(viewOf(null, null), null);
+    assert.equal(viewOf(null, "meteor-lrpt"), "meteor-lrpt");
+    assert.equal(viewOf("adsb", "meteor-lrpt"), "meteor-lrpt");
+    assert.equal(viewOf("adsb", null), "adsb");
   });
   it("leaves a running satellite decoder on screen as running", () => {
-    assert.equal(viewOf("meteor-lrpt", true), "meteor-lrpt");
-    assert.equal(viewOf("noaa-apt", true), "noaa-apt");
+    assert.equal(viewOf("meteor-lrpt", "meteor-lrpt"), "meteor-lrpt");
+    assert.equal(viewOf("noaa-apt", "meteor-lrpt"), "noaa-apt");
+  });
+  it("shows what was heard once the source has stopped", () => {
+    assert.equal(viewOf(null, "adsb"), "adsb");
   });
 });
