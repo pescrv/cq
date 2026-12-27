@@ -96,7 +96,7 @@ rigctl -m 2 -r 127.0.0.1:4532 f
 
 ### Run the MCP server (stdio auto-attach)
 
-`cq-sentinel mcp` runs in RX-only safety mode over stdio JSON-RPC 2.0 and is a client of the running daemon (set `CQ_SERVE_TOKEN` if it has a token; on another machine add `--server ws://<pi>:5259`). Without a daemon or `--device`, its RF tools return an error. See [`mcp-safety.md`](mcp-safety.md).
+`cq-sentinel mcp` runs in RX-only safety mode over stdio JSON-RPC 2.0 and is a client of the running daemon (set `CQ_SERVE_TOKEN` if it has a token; on another machine add `--server ws://<pi>:5259`). Without a daemon or `--device`, its RF tools return an error. See [`mcp-safety.md`](mcp-safety.md). For a client that speaks MCP over HTTP instead, see [MCP over HTTP](mcp-safety.md#mcp-over-http).
 
 ```bash
 cq-sentinel mcp
