@@ -14,6 +14,7 @@ use cq_protocol::{CheckStatus, DoctorCheck};
 pub enum UsbSdrKind {
     RtlSdrGeneric,
     RtlSdrBlogV4,
+    RtlSdrBlogV4Lite,
     HackRf,
     AirspyR2OrMini,
     AirspyHfPlus,
@@ -26,6 +27,7 @@ impl UsbSdrKind {
         match self {
             Self::RtlSdrGeneric => "RTL-SDR (RTL2832U)",
             Self::RtlSdrBlogV4 => "RTL-SDR Blog V4 (R828D + HF upconverter)",
+            Self::RtlSdrBlogV4Lite => "RTL-SDR Blog V4 Lite (R820T + HF upconverter)",
             Self::HackRf => "HackRF",
             Self::AirspyR2OrMini => "Airspy R2 / Mini",
             Self::AirspyHfPlus => "Airspy HF+",
@@ -56,7 +58,11 @@ pub fn classify_usb_sdr(
         (0x0bda, 0x2832 | 0x2838) => {
             let prod = product_name.unwrap_or("").to_ascii_lowercase();
             let mfg = manufacturer.unwrap_or("").to_ascii_lowercase();
-            if prod.contains("blog v4") || (mfg.contains("rtlsdrblog") && prod.contains("v4")) {
+            if prod.contains("blog v4l") {
+                Some(UsbSdrKind::RtlSdrBlogV4Lite)
+            } else if prod.contains("blog v4")
+                || (mfg.contains("rtlsdrblog") && prod.contains("v4"))
+            {
                 Some(UsbSdrKind::RtlSdrBlogV4)
             } else {
                 Some(UsbSdrKind::RtlSdrGeneric)
@@ -341,8 +347,22 @@ pub fn check_usb_sdr_devices(devices: &[UsbSdrDevice]) -> Vec<DoctorCheck> {
         remediation: None,
     }];
 
-    let has_blog_v4 = devices.iter().any(|d| d.kind == UsbSdrKind::RtlSdrBlogV4);
-    if has_blog_v4 {
+    let models = [
+        (
+            UsbSdrKind::RtlSdrBlogV4,
+            "rtlsdr_blog_v4",
+            "RTL-SDR Blog V4 detected (R828D with HF upconverter)",
+        ),
+        (
+            UsbSdrKind::RtlSdrBlogV4Lite,
+            "rtlsdr_blog_v4_lite",
+            "RTL-SDR Blog V4 Lite detected (R820T with HF upconverter)",
+        ),
+    ];
+    for (kind, id, summary) in models {
+        if !devices.iter().any(|d| d.kind == kind) {
+            continue;
+        }
         let (status, remediation) = if cfg!(any(feature = "hw-rtlsdr", feature = "hw-rtlsdr-c")) {
             (CheckStatus::Pass, None)
         } else {
@@ -355,9 +375,9 @@ pub fn check_usb_sdr_devices(devices: &[UsbSdrDevice]) -> Vec<DoctorCheck> {
             )
         };
         checks.push(DoctorCheck {
-            id: "rtlsdr_blog_v4".to_string(),
+            id: id.to_string(),
             status,
-            summary: "RTL-SDR Blog V4 detected (R828D with HF upconverter)".to_string(),
+            summary: summary.to_string(),
             remediation,
         });
     }
@@ -514,6 +534,17 @@ mod tests {
                 .kind,
             UsbSdrKind::RtlSdrGeneric
         );
+    }
+
+    #[test]
+    fn blog_v4_lite_is_not_reported_as_a_v4() {
+        let dev = parse_sysfs_usb_entry("0bda", "2838", Some("Blog V4L"), Some("RTLSDRBlog"), None)
+            .expect("v4 lite");
+        assert_eq!(dev.kind, UsbSdrKind::RtlSdrBlogV4Lite);
+        let checks = check_usb_sdr_devices(&[dev]);
+        assert!(checks.iter().any(|c| c.id == "rtlsdr_blog_v4_lite"));
+        assert!(!checks.iter().any(|c| c.id == "rtlsdr_blog_v4"));
+        assert!(checks[0].summary.contains("Blog V4 Lite (R820T"));
     }
 
     #[test]
