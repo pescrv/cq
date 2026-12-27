@@ -2,14 +2,20 @@
  * One readable line for what a decoder heard. `null` when the payload is not understood:
  * the caller then shows the server's own text.
  */
+import { tr } from "./i18n";
+
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ") || null;
 
 /** Server errors nest each layer's prefix; keep what the operator can act on. */
 export function tidyError(message: string): string {
+  const socket = /^WebSocket error on (.+)$/.exec(message);
+  if (socket) return tr("error.socket", { url: socket[1] });
+  const timeout = /^RPC timeout after \d+ms: (.+)$/.exec(message);
+  if (timeout) return tr("error.timeout", { method: timeout[1] });
   const unreachable = /^failed to open source: .*failed to connect to (.+?)(?: \(os error \d+\))?$/.exec(message);
-  if (unreachable) return `Radio unreachable: ${unreachable[1].replace(/^\S+ at /, "")}`;
+  if (unreachable) return tr("error.unreachable", { detail: unreachable[1].replace(/^\S+ at /, "") });
   return message.replace(/(?:protocol error: |I\/O error: |source error: )/g, "").replace(/ \(os error \d+\)/g, "");
 }
 
@@ -27,7 +33,7 @@ export function describePayload(module: string, payload: unknown): string | null
       const bearing = num(p.bearing_deg);
       return join(
         str(p.station_id),
-        bearing === undefined ? "No bearing" : `${Math.round(bearing) % 360}°`,
+        bearing === undefined ? tr("decode.noBearing") : `${Math.round(bearing) % 360}°`,
       );
     }
     case "dmr": {
@@ -46,7 +52,7 @@ export function describePayload(module: string, payload: unknown): string | null
       return join(
         str(p.payload_ascii) ?? str(p.payload_hex),
         sf === undefined ? undefined : `SF${sf}`,
-        p.crc_valid === false ? "CRC error" : undefined,
+        p.crc_valid === false ? tr("decode.crc") : undefined,
       );
     }
     case "pocsag": {

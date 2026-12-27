@@ -7,6 +7,7 @@ import {
   TUNING_STEP_OPTIONS,
   formatStepLabel,
 } from "../lib/tuningSteps";
+import { tr } from "../lib/i18n";
 
 export interface VfoControlsProps {
   engineState: BridgeRemoteState | null;
@@ -114,7 +115,7 @@ export default function VfoControls({
 
   const tunable = connected && centerFreq !== undefined;
   const running = connected && Boolean(engineState?.running);
-  const audioLabel = !audioEnabled ? "Audio off" : audioMuted ? "Muted" : "Audio on";
+  const audioLabel = tr(!audioEnabled ? "vfo.audioOff" : audioMuted ? "vfo.muted" : "vfo.audioOn");
 
   return (
     <div className="vfo-controls">
@@ -129,7 +130,7 @@ export default function VfoControls({
           onBlur={() => setFreqInput(formatFreqMhz(centerFreq))}
           onKeyDown={handleFreqKeyDown}
           placeholder="—"
-          aria-label="Frequency in MHz"
+          aria-label={tr("vfo.frequency")}
           spellCheck={false}
           disabled={!tunable}
         />
@@ -142,8 +143,8 @@ export default function VfoControls({
           className={`btn${seekDirection === -1 ? " btn-primary" : ""}`}
           disabled={!running}
           onClick={() => onSeek(-1)}
-          title="Seek previous station (Shift+←)"
-          aria-label="Seek previous station"
+          title={tr("vfo.seekPrevTitle")}
+          aria-label={tr("vfo.seekPrev")}
         >
           ⏮
         </button>
@@ -152,7 +153,7 @@ export default function VfoControls({
           className="btn"
           disabled={!tunable}
           onClick={() => handleStep(-1)}
-          aria-label={`Decrease frequency by ${formatStepLabel(stepHz)}`}
+          aria-label={tr("vfo.decrease", { step: formatStepLabel(stepHz) })}
         >
           −
         </button>
@@ -160,7 +161,7 @@ export default function VfoControls({
           className="select-mono"
           value={stepHz}
           onChange={(e) => setStepHz(Number(e.target.value))}
-          aria-label="Frequency step size"
+          aria-label={tr("vfo.step")}
         >
           {TUNING_STEP_OPTIONS.map((opt) => (
             <option key={opt.hz} value={opt.hz}>
@@ -173,7 +174,7 @@ export default function VfoControls({
           className="btn"
           disabled={!tunable}
           onClick={() => handleStep(1)}
-          aria-label={`Increase frequency by ${formatStepLabel(stepHz)}`}
+          aria-label={tr("vfo.increase", { step: formatStepLabel(stepHz) })}
         >
           +
         </button>
@@ -182,14 +183,14 @@ export default function VfoControls({
           className={`btn${seekDirection === 1 ? " btn-primary" : ""}`}
           disabled={!running}
           onClick={() => onSeek(1)}
-          title="Seek next station (Shift+→)"
-          aria-label="Seek next station"
+          title={tr("vfo.seekNextTitle")}
+          aria-label={tr("vfo.seekNext")}
         >
           ⏭
         </button>
       </div>
 
-      <div className="mode-row" role="group" aria-label="Demodulation mode">
+      <div className="mode-row" role="group" aria-label={tr("vfo.mode")}>
         {MODES.map((mode) => (
           <button
             key={mode}
@@ -222,7 +223,7 @@ export default function VfoControls({
           value={audioVolume}
           disabled={!audioEnabled}
           onChange={(e) => onSetVolume(Number(e.target.value))}
-          aria-label="Audio volume"
+          aria-label={tr("vfo.volume")}
         />
         <span className="mono muted control-value">{Math.round(audioVolume * 100)}%</span>
       </div>
@@ -235,7 +236,7 @@ export default function VfoControls({
           disabled={!connected}
           onClick={() => onSetSquelch(!squelchEnabled, squelchLevel)}
         >
-          Squelch
+          {tr("vfo.squelch")}
         </button>
         <input
           type="range"
@@ -245,13 +246,13 @@ export default function VfoControls({
           value={squelchLevel}
           disabled={!connected}
           onChange={(e) => onSetSquelch(squelchEnabled, Number(e.target.value))}
-          aria-label="Squelch threshold in dBFS"
+          aria-label={tr("vfo.squelchLevel")}
         />
         <span className="mono muted control-value">{squelchLevel.toFixed(0)} dB</span>
       </div>
 
       <div className="control-row">
-        <span className="control-toggle control-label">{gainControl?.label ?? "RF Gain"}</span>
+        <span className="control-toggle control-label">{gainControl?.label ?? tr("vfo.rfGain")}</span>
         <input
           type="range"
           min={gainMin}
@@ -264,7 +265,7 @@ export default function VfoControls({
             setLocalGain(val);
             onSetGain(gainKey, val);
           }}
-          aria-label="RF gain control"
+          aria-label={tr("vfo.rfGainControl")}
         />
         <span className="mono muted control-value">
           {currentGain.toFixed(0)} {gainControl?.unit ?? "dB"}

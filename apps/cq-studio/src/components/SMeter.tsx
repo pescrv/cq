@@ -6,6 +6,7 @@ import {
   getSMeterDecayProfile,
   stepPeakHoldWithProfile,
 } from "../lib/smeter";
+import { tr } from "../lib/i18n";
 
 export interface SMeterProps {
   smtr: SMTR | null;
@@ -55,7 +56,7 @@ export default function SMeter({ smtr, squelchEnabled = false, squelchLevelDb = 
       <div
         className="smeter-track"
         role="meter"
-        aria-label="Signal strength"
+        aria-label={tr("smeter.label")}
         aria-valuemin={-120}
         aria-valuemax={0}
         aria-valuenow={level ?? -120}

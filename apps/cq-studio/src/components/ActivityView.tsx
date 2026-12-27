@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DecoderStatus, SFFT } from "../bridge/types";
 import { moduleLabel } from "../lib/activity";
-import { aprsComment } from "../lib/describe";
+import { aprsComment, describePayload } from "../lib/describe";
 import { CHANNEL_WIDTH_HZ, channelHasSignal } from "../lib/bandSignal";
 import { buildExportFilename, formatDecoderEventsCsv, formatDecoderEventsJsonl } from "../lib/exportFormat";
 import { distanceBearing, type Qth } from "../lib/qth";
@@ -10,6 +10,7 @@ import type { SatelliteReport } from "../lib/satellite";
 import MiniSpectrum from "./MiniSpectrum";
 import SatellitePanel from "./SatellitePanel";
 import TrackMap from "./TrackMap";
+import { tr, type Key } from "../lib/i18n";
 
 const SIGNAL_HOLD_MS = 10_000;
 
@@ -32,32 +33,38 @@ interface ActivityViewProps {
 }
 
 interface Column {
-  head: string;
+  /** A translated heading, or a unit or acronym that is the same in every language. */
+  head: Key | "kt" | "kn" | "COG";
   cell: (t: Track) => string;
 }
 
 const round = (v: number | undefined) => (v === undefined ? "—" : Math.round(v).toString());
 
-const TRACK_NOUN: Record<string, string> = { adsb: "aircraft", ais: "ship", aprs: "station" };
+/** Count of what is on the map: one, and any other number. */
+const TRACK_COUNT: Record<string, [Key, Key]> = {
+  adsb: ["view.aircraft", "view.aircraft"],
+  ais: ["view.oneShip", "view.ships"],
+  aprs: ["view.oneStation", "view.stations"],
+};
 
-const COLUMNS: Record<string, { first: string; rest: Column[] }> = {
+const COLUMNS: Record<string, { first: Key; rest: Column[] }> = {
   adsb: {
-    first: "Flight",
+    first: "view.flight",
     rest: [
-      { head: "Alt ft", cell: (t) => round(t.altitudeFt) },
+      { head: "view.altFt", cell: (t) => round(t.altitudeFt) },
       { head: "kt", cell: (t) => round(t.speedKt) },
-      { head: "Hdg", cell: (t) => round(t.headingDeg) },
+      { head: "view.heading", cell: (t) => round(t.headingDeg) },
     ],
   },
   ais: {
-    first: "Ship",
+    first: "view.ship",
     rest: [
-      { head: "Type", cell: (t) => t.info ?? "—" },
+      { head: "view.type", cell: (t) => t.info ?? "—" },
       { head: "kn", cell: (t) => (t.speedKt === undefined ? "—" : t.speedKt.toFixed(1)) },
       { head: "COG", cell: (t) => round(t.headingDeg) },
     ],
   },
-  aprs: { first: "Station", rest: [{ head: "Text", cell: (t) => (t.info ? aprsComment(t.info) : "—") }] },
+  aprs: { first: "view.station", rest: [{ head: "view.text", cell: (t) => (t.info ? aprsComment(t.info) : "—") }] },
 };
 
 function download(content: string, type: string, ext: string) {
@@ -148,7 +155,7 @@ export default function ActivityView(props: ActivityViewProps) {
         JSONL
       </button>
       <button type="button" className="btn btn-xs" disabled={events.length === 0} onClick={props.onClear}>
-        Clear
+        {tr("view.clear")}
       </button>
     </div>
   );
@@ -172,7 +179,7 @@ export default function ActivityView(props: ActivityViewProps) {
               disabled={props.busy || !running || !decoder}
               onClick={props.onReceive}
             >
-              Receive
+              {tr("view.receive")}
             </button>
             {back}
           </div>
@@ -184,12 +191,12 @@ export default function ActivityView(props: ActivityViewProps) {
             {freqs.length ? `${freqs.map((f) => (f / 1e6).toFixed(3)).join(" / ")} MHz` : "—"}
           </span>
           <span className={`listen${enabled && receiving ? " listen-on" : ""}`}>
-            {enabled && receiving ? "Listening" : "Not listening"}
+            {tr(enabled && receiving ? "view.listening" : "view.notListening")}
           </span>
           <span className="mono">{count} msg</span>
-          {lastMs !== undefined && <span className="mono muted">{formatAge(nowMs - lastMs)} ago</span>}
+          {lastMs !== undefined && <span className="mono muted">{tr("view.ago", { age: formatAge(nowMs - lastMs) })}</span>}
           <span className={receiving && signal ? "signal-yes" : "muted"}>
-            {receiving ? (signal ? "Signal" : "No signal") : "No spectrum"}
+            {tr(receiving ? (signal ? "view.signal" : "view.noSignal") : "spectrum.none")}
           </span>
           {back}
         </div>
@@ -226,25 +233,22 @@ export default function ActivityView(props: ActivityViewProps) {
           </section>
           <section className="panel panel-log">
             <div className="panel-header">
-              <span>
-                {tracks.length} {TRACK_NOUN[module]}
-                {tracks.length === 1 || module === "adsb" ? "" : "s"}
-              </span>
+              <span>{tr(TRACK_COUNT[module][tracks.length === 1 ? 0 : 1], { n: tracks.length })}</span>
               {exports}
             </div>
             <div className="table-wrap" ref={tableRef}>
               <table>
                 <thead>
                   <tr>
-                    <th scope="col">{columns.first}</th>
+                    <th scope="col">{tr(columns.first)}</th>
                     {columns.rest.map((c) => (
                       <th scope="col" key={c.head}>
-                        {c.head}
+                        {c.head === "kt" || c.head === "kn" || c.head === "COG" ? c.head : tr(c.head)}
                       </th>
                     ))}
                     {qth && <th scope="col">km</th>}
-                    {qth && <th scope="col">Brg</th>}
-                    <th scope="col">Age</th>
+                    {qth && <th scope="col">{tr("view.bearing")}</th>}
+                    <th scope="col">{tr("view.age")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -286,9 +290,7 @@ export default function ActivityView(props: ActivityViewProps) {
       {!columns && module !== "meteor-lrpt" && module !== "noaa-apt" && (
         <section className="panel panel-log">
           <div className="panel-header">
-            <span>
-              {events.length} message{events.length === 1 ? "" : "s"}
-            </span>
+            <span>{tr(events.length === 1 ? "view.oneMessage" : "view.messages", { n: events.length })}</span>
             {exports}
           </div>
           <div className="table-wrap">
@@ -296,7 +298,7 @@ export default function ActivityView(props: ActivityViewProps) {
               <thead>
                 <tr>
                   <th scope="col">UTC</th>
-                  <th scope="col">Message</th>
+                  <th scope="col">{tr("view.message")}</th>
                   {showSnr && <th scope="col">SNR</th>}
                 </tr>
               </thead>
@@ -305,7 +307,7 @@ export default function ActivityView(props: ActivityViewProps) {
                   <tr key={ev.id}>
                     <td className="mono muted">{time(ev.timestampMs)}</td>
                     <td className="mono message">
-                      {ev.message}
+                      {describePayload(module, ev.payload) ?? ev.message}
                       {times > 1 && <span className="muted"> ×{times}</span>}
                     </td>
                     {showSnr && (

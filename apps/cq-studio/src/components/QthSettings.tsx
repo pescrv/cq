@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { gridToLatLon, isValidQth, latLonToGrid, type Qth } from "../lib/qth";
+import { tr, type Key } from "../lib/i18n";
 
 interface QthSettingsProps {
   qth: Qth | null;
@@ -17,7 +18,7 @@ export default function QthSettings({ qth, onChange }: QthSettingsProps) {
   const [lat, setLat] = useState("");
   const [lon, setLon] = useState("");
   const [grid, setGrid] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Key | "">("");
 
   useEffect(() => {
     setLat(qth ? String(qth.lat) : "");
@@ -51,12 +52,12 @@ export default function QthSettings({ qth, onChange }: QthSettingsProps) {
 
   const locate = () => {
     setError("");
-    if (!window.isSecureContext) return setError("Needs HTTPS or localhost");
-    if (!navigator.geolocation) return setError("Location not available");
+    if (!window.isSecureContext) return setError("qth.needsHttps");
+    if (!navigator.geolocation) return setError("qth.notAvailable");
     navigator.geolocation.getCurrentPosition(
       ({ coords }) =>
         onChange({ lat: Number(coords.latitude.toFixed(5)), lon: Number(coords.longitude.toFixed(5)) }),
-      (err) => setError(err.code === err.PERMISSION_DENIED ? "Location denied" : "Location unavailable"),
+      (err) => setError(err.code === err.PERMISSION_DENIED ? "qth.denied" : "qth.unavailable"),
       { timeout: 10_000 },
     );
   };
@@ -66,22 +67,22 @@ export default function QthSettings({ qth, onChange }: QthSettingsProps) {
       <h3>QTH</h3>
       <form className="settings-row qth-form" onSubmit={commit} onBlur={() => commit()}>
         <label>
-          Locator
+          {tr("qth.locator")}
           <input className="url-input" value={grid} maxLength={6} spellCheck={false} onChange={(e) => editGrid(e.target.value)} />
         </label>
         <label>
-          Lat
+          {tr("qth.lat")}
           <input className="url-input" inputMode="decimal" value={lat} onChange={(e) => editCoords(e.target.value, lon)} />
         </label>
         <label>
-          Lon
+          {tr("qth.lon")}
           <input className="url-input" inputMode="decimal" value={lon} onChange={(e) => editCoords(lat, e.target.value)} />
         </label>
         <button type="submit" hidden />
       </form>
       <div className="settings-row">
         <button type="button" className="btn btn-xs" onClick={locate}>
-          Use browser location
+          {tr("qth.useBrowser")}
         </button>
         <button
           type="button"
@@ -92,11 +93,11 @@ export default function QthSettings({ qth, onChange }: QthSettingsProps) {
             onChange(null);
           }}
         >
-          Clear
+          {tr("qth.clear")}
         </button>
         {error && (
           <span className="text-danger" role="alert">
-            {error}
+            {tr(error)}
           </span>
         )}
       </div>

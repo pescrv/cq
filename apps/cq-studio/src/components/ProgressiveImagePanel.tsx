@@ -11,6 +11,7 @@ import {
   totalSimgHistoryBytes,
   type SimgCaptureEntry,
 } from "../lib/simgHistory";
+import { tr } from "../lib/i18n";
 
 export interface ProgressiveImagePanelProps {
   /** Receives the function to call with every tile: state would skip tiles arriving together. */
@@ -198,7 +199,7 @@ export default function ProgressiveImagePanel({
   return (
     <section className="panel panel-simg">
       <div className="panel-header">
-        <span>Image</span>
+        <span>{tr("image.title")}</span>
         <div className="panel-header-actions">
           <span className="mono muted">
             {selectedCapture
@@ -212,9 +213,9 @@ export default function ProgressiveImagePanel({
               type="button"
               className="btn btn-xs"
               onClick={() => setSelectedId(null)}
-              aria-label="Return to live satellite imagery canvas"
+              aria-label={tr("image.liveLabel")}
             >
-              Live
+              {tr("image.live")}
             </button>
           )}
           <button
@@ -222,29 +223,29 @@ export default function ProgressiveImagePanel({
             className="btn btn-xs"
             onClick={handleSaveSnapshot}
             disabled={!stats}
-            aria-label="Save current satellite imagery frame to history"
-            title="Snapshot current live canvas into bounded capture history"
+            aria-label={tr("image.saveLabel")}
+            title={tr("image.saveLabel")}
           >
-            Save
+            {tr("image.save")}
           </button>
           <button
             type="button"
             className="btn btn-xs"
             onClick={handleExportPng}
             disabled={!canExport}
-            aria-label="Export satellite imagery as PNG"
-            title="Download active SIMG image as PNG"
+            aria-label={tr("image.exportLabel")}
+            title={tr("image.exportLabel")}
           >
-            Export PNG
+            {tr("image.export")}
           </button>
           <button
             type="button"
             className="btn btn-xs"
             onClick={clearCanvas}
             disabled={!stats}
-            aria-label="Clear satellite imagery canvas"
+            aria-label={tr("image.clearLabel")}
           >
-            Clear
+            {tr("image.clear")}
           </button>
         </div>
       </div>
@@ -259,35 +260,35 @@ export default function ProgressiveImagePanel({
           role="img"
           aria-label={
             stats
-              ? `Progressive satellite image ${stats.width} by ${stats.height} pixels, ${stats.channels} channels, sequence ${stats.seq}`
-              : "Progressive satellite image canvas awaiting SIMG tiles"
+              ? tr("image.canvas", { width: stats.width, height: stats.height })
+              : tr("image.waiting")
           }
         />
         {selectedCapture?.dataUrl && (
           <img
             src={selectedCapture.dataUrl}
             className="simg-canvas"
-            alt={`Saved SIMG capture #${selectedCapture.seq}, ${selectedCapture.width} by ${selectedCapture.height} pixels`}
+            alt={tr("image.capture", { seq: selectedCapture.seq, width: selectedCapture.width, height: selectedCapture.height })}
           />
         )}
         {!stats && !selectedCapture && (
-          <div className="simg-empty muted">No image</div>
+          <div className="simg-empty muted">{tr("image.none")}</div>
         )}
       </div>
 
       {history.length > 0 && (
-        <div className="simg-history" aria-label="SIMG capture history">
+        <div className="simg-history" aria-label={tr("image.history")}>
           <div className="simg-history-head">
             <span className="mono muted">
-              History {history.length}/{DEFAULT_SIMG_HISTORY_MAX_ITEMS} · {formatSimgBytes(historyBytes)}
+              {tr("image.historyCount", { n: history.length, max: DEFAULT_SIMG_HISTORY_MAX_ITEMS, size: formatSimgBytes(historyBytes) })}
             </span>
             <button
               type="button"
               className="btn btn-xs"
               onClick={handleClearHistory}
-              aria-label="Clear all saved SIMG captures"
+              aria-label={tr("image.clearHistoryLabel")}
             >
-              Clear History
+              {tr("image.clearHistory")}
             </button>
           </div>
           <div className="simg-history-list">
@@ -303,7 +304,7 @@ export default function ProgressiveImagePanel({
                     className="simg-history-select"
                     onClick={() => setSelectedId(active ? null : item.id)}
                     aria-pressed={active}
-                    title={`Preview ${item.decoder} #${item.seq} (${item.width}×${item.height})`}
+                    title={tr("image.preview", { name: `${item.decoder} #${item.seq} (${item.width}×${item.height})` })}
                   >
                     {item.dataUrl && (
                       <img
@@ -323,8 +324,8 @@ export default function ProgressiveImagePanel({
                     type="button"
                     className="simg-history-remove"
                     onClick={() => handleRemoveCapture(item.id)}
-                    aria-label={`Remove capture #${item.seq}`}
-                    title="Remove capture from history"
+                    aria-label={tr("image.remove", { seq: item.seq })}
+                    title={tr("image.remove", { seq: item.seq })}
                   >
                     ×
                   </button>

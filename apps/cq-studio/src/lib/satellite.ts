@@ -1,3 +1,5 @@
+import { getLang, tr } from "./i18n";
+
 /** The `satellite.passes` report of `serve`, and how it is shown. */
 
 export interface SatelliteStatus {
@@ -41,7 +43,7 @@ export function formatAos(aosMs: number, nowMs: number): string {
   const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
   return at.toDateString() === new Date(nowMs).toDateString()
     ? time
-    : `${at.toLocaleDateString("en-GB", { weekday: "short" })} ${time}`;
+    : `${at.toLocaleDateString(getLang() === "es" ? "es-ES" : "en-GB", { weekday: "short" })} ${time}`;
 }
 
 function span(ms: number): string {
@@ -52,15 +54,17 @@ function span(ms: number): string {
 
 /** Time to the start of a pass, or what is left of one in progress. */
 export function countdown(pass: SatellitePass, nowMs: number): string {
-  return nowMs < pass.aosMs ? `in ${span(pass.aosMs - nowMs)}` : `${span(pass.losMs - nowMs)} left`;
+  return nowMs < pass.aosMs
+    ? tr("sat.in", { span: span(pass.aosMs - nowMs) })
+    : tr("sat.left", { span: span(pass.losMs - nowMs) });
 }
 
 /** What is wrong with a satellite's elements, if anything. */
 export function tleNote(sat: SatelliteStatus, nowMs: number): string | null {
-  if (!sat.tle) return sat.fetching ? "fetching TLE…" : "no TLE · check the server's internet";
+  if (!sat.tle) return tr(sat.fetching ? "sat.fetching" : "sat.noTle");
   const days = Math.floor((nowMs - sat.tle.epochMs) / 86_400_000);
-  if (!sat.position) return `TLE ${days} d old, unusable`;
-  return days >= STALE_TLE_DAYS ? `TLE ${days} d old` : null;
+  if (!sat.position) return tr("sat.unusable", { days });
+  return days >= STALE_TLE_DAYS ? tr("sat.stale", { days }) : null;
 }
 
 /** Cut a ground track where it crosses the antimeridian, so no line spans the map. */

@@ -4,6 +4,7 @@ import {
   type DiagnosticsSnapshot,
 } from "../lib/sessionDiagnostics";
 import { formatSimgBytes } from "../lib/simgHistory";
+import { tr, type Key } from "../lib/i18n";
 
 export interface DiagnosticsBarProps {
   snapshot: DiagnosticsSnapshot;
@@ -74,7 +75,7 @@ export default function DiagnosticsBar({ snapshot }: DiagnosticsBarProps) {
   };
 
   return (
-    <section className="diagnostics-bar" aria-label="Session diagnostics">
+    <section className="diagnostics-bar" aria-label={tr("diag.section")}>
       <div className="diagnostics-head">
         <button
           type="button"
@@ -83,42 +84,42 @@ export default function DiagnosticsBar({ snapshot }: DiagnosticsBarProps) {
           onClick={() => setExpanded((open) => !open)}
         >
           <span>{expanded ? "▾" : "▸"}</span>
-          <span>Diagnostics</span>
+          <span>{tr("diag.title")}</span>
           <span className="muted">
-            {snapshot.endpointUrl || "—"} · {snapshot.connection.state} ·{" "}
-            {snapshot.connection.rttMs !== null ? `${snapshot.connection.rttMs} ms` : "no RTT"} ·{" "}
+            {snapshot.endpointUrl || "—"} · {tr(`conn.${snapshot.connection.state}` as Key)} ·{" "}
+            {snapshot.connection.rttMs !== null ? `${snapshot.connection.rttMs} ms` : tr("diag.noRtt")} ·{" "}
             {snapshot.decoders.activeCount}/{snapshot.decoders.totalCount} dec · SIMG{" "}
             {snapshot.simgHistory.count} ({formatSimgBytes(snapshot.simgHistory.bytes)})
           </span>
         </button>
 
         <div className="diagnostics-actions">
-          {copyState === "text" && <span className="mono diagnostics-feedback-ok">Copied text</span>}
-          {copyState === "json" && <span className="mono diagnostics-feedback-ok">Copied JSON</span>}
+          {copyState === "text" && <span className="mono diagnostics-feedback-ok">{tr("diag.copiedText")}</span>}
+          {copyState === "json" && <span className="mono diagnostics-feedback-ok">{tr("diag.copiedJson")}</span>}
           {copyState === "error" && (
-            <span className="mono text-danger">Copy unavailable</span>
+            <span className="mono text-danger">{tr("diag.copyUnavailable")}</span>
           )}
           <button
             type="button"
             className="btn btn-xs"
             onClick={handleCopyText}
-            title="Copy secret-free diagnostics report as text"
+            title={tr("diag.textTitle")}
           >
-            Copy Snapshot
+            {tr("diag.copySnapshot")}
           </button>
           <button
             type="button"
             className="btn btn-xs"
             onClick={handleCopyJson}
-            title="Copy secret-free diagnostics snapshot as JSON"
+            title={tr("diag.jsonTitle")}
           >
-            Copy JSON
+            {tr("diag.copyJson")}
           </button>
         </div>
       </div>
 
       {expanded && (
-        <pre className="diagnostics-preview mono" aria-label="Sanitized diagnostics report preview">
+        <pre className="diagnostics-preview mono" aria-label={tr("diag.preview")}>
           {reportText}
         </pre>
       )}

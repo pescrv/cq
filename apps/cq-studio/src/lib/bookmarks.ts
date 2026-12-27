@@ -1,4 +1,5 @@
 import type { DemodMode } from "../bridge/types";
+import { tr } from "./i18n";
 
 export const BOOKMARKS_STORAGE_KEY = "cq-studio.bookmarks.v1";
 export const MAX_FREQ_HZ = 6_000_000_000;
@@ -188,7 +189,7 @@ export function addBookmark(
     return {
       bookmarks: [...list],
       added: null,
-      error: "Invalid bookmark: provide a label, frequency (0–6 GHz), and mode.",
+      error: tr("bookmarks.invalid"),
     };
   }
   const key = bookmarkKey(validated);
@@ -196,7 +197,7 @@ export function addBookmark(
     return {
       bookmarks: [...list],
       added: null,
-      error: `Bookmark already exists for ${formatFreqShortMhz(validated.freqHz)} MHz ${validated.mode}.`,
+      error: tr("bookmarks.exists", { freq: formatFreqShortMhz(validated.freqHz), mode: validated.mode }),
     };
   }
   return {

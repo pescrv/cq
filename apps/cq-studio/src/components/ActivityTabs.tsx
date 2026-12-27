@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DecoderStatus } from "../bridge/types";
 import { MORE, SATELLITE_MODULE, TABS, moduleLabel, tabOf } from "../lib/activity";
+import { tr } from "../lib/i18n";
 
 interface ActivityTabsProps {
   /** Module on screen, or `null` for the radio. */
@@ -65,9 +66,9 @@ export default function ActivityTabs({ module, running, decoders, ready, onSelec
   );
 
   return (
-    <nav className="tabs" aria-label="Activity">
-      {button("radio", "Radio", null, running !== null && !ready)}
-      {TABS.map((t) => button(t.tab, t.label, t.module, blocked(t.module)))}
+    <nav className="tabs" aria-label={tr("tab.nav")}>
+      {button("radio", tr("tab.radio"), null, running !== null && !ready)}
+      {TABS.map((t) => button(t.tab, moduleLabel(t.module), t.module, blocked(t.module)))}
       <div className="tab-more" ref={menuRef}>
         <button
           type="button"
@@ -78,7 +79,7 @@ export default function ActivityTabs({ module, running, decoders, ready, onSelec
           disabled={!ready && !elsewhere("more")}
           onClick={() => setMenuOpen((v) => !v)}
         >
-          {tab === "more" && module ? moduleLabel(module) : "More"} ▾
+          {tab === "more" && module ? moduleLabel(module) : tr("tab.more")} ▾
         </button>
         {menuOpen && (
           <div className="tab-menu" role="menu">

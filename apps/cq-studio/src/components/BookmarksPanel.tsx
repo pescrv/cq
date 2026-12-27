@@ -12,6 +12,7 @@ import {
   saveBookmarks,
   type BookmarkEntry,
 } from "../lib/bookmarks";
+import { tr, type Key } from "../lib/i18n";
 
 export interface BookmarksPanelProps {
   connected: boolean;
@@ -21,6 +22,8 @@ export interface BookmarksPanelProps {
   onFormOpenChange: (open: boolean) => void;
   onSelectBookmark: (entry: BookmarkEntry) => void;
 }
+
+const presetLabel = (entry: BookmarkEntry) => tr(`bookmark.${entry.id}` as Key);
 
 /**
  * Offline-first ITU Region 1 (ES) bandplan quick-jump presets and
@@ -58,7 +61,7 @@ export default function BookmarksPanel({
     e.preventDefault();
     const freqHz = parseFreqInputHz(freqInput);
     if (freqHz === null) {
-      setFormError("Invalid frequency");
+      setFormError(tr("bookmarks.invalidFreq"));
       return;
     }
     const result = addBookmark(userBookmarks, {
@@ -88,33 +91,33 @@ export default function BookmarksPanel({
     activeMode.toUpperCase() === entry.mode;
 
   return (
-    <section className="panel panel-bookmarks" aria-label="Frequency bookmarks">
+    <section className="panel panel-bookmarks" aria-label={tr("bookmarks.section")}>
       {formOpen && (
-        <form className="bookmark-form" onSubmit={handleSubmit} aria-label="Add frequency bookmark">
+        <form className="bookmark-form" onSubmit={handleSubmit} aria-label={tr("bookmarks.add")}>
           <input
             className="url-input bookmark-input-label"
             type="text"
-            placeholder="Name"
+            placeholder={tr("bookmarks.name")}
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             maxLength={64}
-            aria-label="Bookmark label"
+            aria-label={tr("bookmarks.nameLabel")}
             autoFocus
           />
           <input
             className="url-input bookmark-input-freq"
             type="text"
-            placeholder="MHz or Hz"
+            placeholder={tr("bookmarks.freq")}
             value={freqInput}
             onChange={(e) => setFreqInput(e.target.value)}
-            aria-label="Bookmark frequency"
+            aria-label={tr("bookmarks.freqLabel")}
             spellCheck={false}
           />
           <select
             className="select-mono"
             value={mode}
             onChange={(e) => setMode(e.target.value as DemodMode)}
-            aria-label="Bookmark demodulation mode"
+            aria-label={tr("bookmarks.mode")}
           >
             {SUPPORTED_DEMOD_MODES.map((m) => (
               <option key={m} value={m}>
@@ -123,7 +126,7 @@ export default function BookmarksPanel({
             ))}
           </select>
           <button type="submit" className="btn btn-primary btn-xs">
-            Add
+            {tr("bookmarks.submit")}
           </button>
           {formError && (
             <span className="bookmark-form-error" role="alert">
@@ -133,7 +136,7 @@ export default function BookmarksPanel({
         </form>
       )}
 
-      <div className="bookmark-strip" role="group" aria-label="ITU Region 1 quick-jump presets">
+      <div className="bookmark-strip" role="group" aria-label={tr("bookmarks.presets")}>
         {DEFAULT_BOOKMARKS.map((entry) => (
           <button
             key={entry.id}
@@ -141,14 +144,10 @@ export default function BookmarksPanel({
             className={`bookmark-chip${isActivePreset(entry) ? " bookmark-chip-active" : ""}`}
             disabled={!connected}
             onClick={() => onSelectBookmark(entry)}
-            title={
-              entry.notes
-                ? `${entry.label} · ${formatFreqShortMhz(entry.freqHz)} MHz ${entry.mode} (${entry.notes})`
-                : `${entry.label} · ${formatFreqShortMhz(entry.freqHz)} MHz ${entry.mode}`
-            }
-            aria-label={`Tune ${entry.label}, ${formatFreqShortMhz(entry.freqHz)} MHz ${entry.mode}`}
+            title={`${presetLabel(entry)} · ${formatFreqShortMhz(entry.freqHz)} MHz ${entry.mode}`}
+            aria-label={`${tr("bookmarks.tune", { name: presetLabel(entry) })}, ${formatFreqShortMhz(entry.freqHz)} MHz ${entry.mode}`}
           >
-            <span className="bookmark-chip-label">{entry.label}</span>
+            <span className="bookmark-chip-label">{presetLabel(entry)}</span>
             <span className="bookmark-chip-meta mono">
               {formatFreqShortMhz(entry.freqHz)} {entry.mode}
             </span>
@@ -166,7 +165,7 @@ export default function BookmarksPanel({
               disabled={!connected}
               onClick={() => onSelectBookmark(entry)}
               title={`${entry.label} · ${formatFreqShortMhz(entry.freqHz)} MHz ${entry.mode}`}
-              aria-label={`Tune saved bookmark ${entry.label}, ${formatFreqShortMhz(entry.freqHz)} MHz ${entry.mode}`}
+              aria-label={`${tr("bookmarks.tuneSaved", { name: entry.label })}, ${formatFreqShortMhz(entry.freqHz)} MHz ${entry.mode}`}
             >
               <span className="bookmark-chip-label">{entry.label}</span>
               <span className="bookmark-chip-meta mono">
@@ -177,8 +176,8 @@ export default function BookmarksPanel({
               type="button"
               className="bookmark-chip-remove"
               onClick={() => handleRemove(entry.id)}
-              aria-label={`Remove bookmark ${entry.label}`}
-              title="Remove bookmark"
+              aria-label={tr("bookmarks.removeNamed", { name: entry.label })}
+              title={tr("bookmarks.remove")}
             >
               ×
             </button>
@@ -189,10 +188,10 @@ export default function BookmarksPanel({
           type="button"
           className="bookmark-chip"
           aria-expanded={formOpen}
-          aria-label={formOpen ? "Close bookmark form" : "Save this frequency"}
+          aria-label={tr(formOpen ? "bookmarks.close" : "bookmarks.saveThis")}
           onClick={() => onFormOpenChange(!formOpen)}
         >
-          {formOpen ? "Cancel" : "+ Save"}
+          {tr(formOpen ? "app.cancel" : "bookmarks.save")}
         </button>
       </div>
     </section>
