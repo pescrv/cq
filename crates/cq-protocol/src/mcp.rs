@@ -270,7 +270,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["status", "list", "sigmf_start", "sigmf_stop", "audio_start", "audio_stop", "replay_start", "replay_stop", "replay_dump"] },
-                    "seconds": { "type": "integer", "minimum": 1, "maximum": 60, "description": "Replay buffer length, or how much of it to dump." }
+                    "seconds": { "type": "integer", "minimum": 1, "maximum": 60, "description": "Replay buffer length (15-60 for replay_start), or how much of it to dump." }
                 },
                 "required": ["action"]
             }),
