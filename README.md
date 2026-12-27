@@ -63,7 +63,7 @@ Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") c
 Device URIs:
 
 - `rtl_tcp://127.0.0.1:1234`: RTL-SDR through a running `rtl_tcp`.
-- `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]`: native USB in Rust ([`rtlsdr-nusb`](https://github.com/bastibl/rtlsdr-nusb)), in the default build, no `librtlsdr` or `libusb`. **A plugged-in dongle is used automatically when `--device` is omitted** (`CQ_AUTODETECT=0` turns that off). Linux needs the udev rules in `packaging/linux/`, Windows a WinUSB driver (Zadig). Build with `--features hw-rtlsdr-c` to use `librtlsdr` instead. **Tested on one dongle, an RTL-SDR Blog V4 Lite: it opens and records but receives no signal natively; use `rtl_tcp` with the rtl-sdr-blog driver for that model.**
+- `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]`: native USB in Rust ([`rtlsdr-nusb`](https://github.com/bastibl/rtlsdr-nusb)), in the default build, no `librtlsdr` or `libusb`. **A plugged-in dongle is used automatically when `--device` is omitted** (`CQ_AUTODETECT=0` turns that off). Linux needs the udev rules in `packaging/linux/`, Windows a WinUSB driver (Zadig). Build with `--features hw-rtlsdr-c` to use `librtlsdr` instead. **Tried on one dongle, an RTL-SDR Blog V4 Lite: with the upstream driver it opened and recorded but received no signal. A patched copy ([`vendor/rtlsdr-nusb`](vendor/rtlsdr-nusb/CQ_CHANGES.md)) now does that model's input switching; it has unit tests only and has not been tried on the dongle. `rtl_tcp` with the rtl-sdr-blog driver is the path known to receive.**
 - `sim`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`.
 
 ```bash
@@ -112,7 +112,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design, [`docs/O
 | :--- | :--- | :--- |
 | Simulator | **Works** | `sim`; the default for one-shot commands only |
 | RTL-SDR Blog V4 via `rtl_tcp` | **Works** for spectrum, scan, record, `serve`, ADS-B | [HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md) |
-| RTL-SDR native USB (`rtlsdr://`) | **Does not receive on Blog V4 Lite** | Default build, detected automatically; tried only on a Blog V4 Lite, which opens but hears nothing |
+| RTL-SDR native USB (`rtlsdr://`) | **Untested** | Default build, detected automatically. A Blog V4 Lite received nothing before the V4 Lite patch; the patch has not been tried on hardware |
 | `sigmf://` replay | **Partial** | Local tests only |
 | PlutoSDR, SpyServer | **Partial** | Mock-server tests only, no physical hardware |
 | HackRF, Airspy, SoapySDR devices | **Not yet** | Scaffolding in `cq-hw`; not reachable from `cq-sentinel` |
