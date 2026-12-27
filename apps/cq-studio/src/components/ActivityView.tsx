@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DecoderStatus, SFFT } from "../bridge/types";
 import { moduleLabel } from "../lib/activity";
+import { aprsComment } from "../lib/describe";
 import { CHANNEL_WIDTH_HZ, channelHasSignal } from "../lib/bandSignal";
 import { buildExportFilename, formatDecoderEventsCsv, formatDecoderEventsJsonl } from "../lib/exportFormat";
 import { distanceBearing, type Qth } from "../lib/qth";
@@ -31,6 +32,8 @@ interface Column {
 
 const round = (v: number | undefined) => (v === undefined ? "—" : Math.round(v).toString());
 
+const TRACK_NOUN: Record<string, string> = { adsb: "aircraft", ais: "ship", aprs: "station" };
+
 const COLUMNS: Record<string, { first: string; rest: Column[] }> = {
   adsb: {
     first: "Flight",
@@ -48,7 +51,7 @@ const COLUMNS: Record<string, { first: string; rest: Column[] }> = {
       { head: "COG", cell: (t) => round(t.headingDeg) },
     ],
   },
-  aprs: { first: "Station", rest: [{ head: "Text", cell: (t) => t.info ?? "—" }] },
+  aprs: { first: "Station", rest: [{ head: "Text", cell: (t) => (t.info ? aprsComment(t.info) : "—") }] },
 };
 
 function download(content: string, type: string, ext: string) {
@@ -111,6 +114,13 @@ export default function ActivityView(props: ActivityViewProps) {
   }, [selectedId]);
 
   const events = heard?.events ?? [];
+  // A beacon repeating itself is one row with a count, not a wall of rows.
+  const rows: { ev: (typeof events)[number]; times: number }[] = [];
+  for (const ev of events) {
+    const last = rows[rows.length - 1];
+    if (last && last.ev.message === ev.message) last.times += 1;
+    else rows.push({ ev, times: 1 });
+  }
   const showSnr = events.some((e) => e.snrDb !== undefined);
 
   const exports = (
@@ -148,7 +158,7 @@ export default function ActivityView(props: ActivityViewProps) {
             {enabled && receiving ? "Listening" : "Not listening"}
           </span>
           <span className="mono">{count} msg</span>
-          <span className="mono muted">{lastMs === undefined ? "—" : `${formatAge(nowMs - lastMs)} ago`}</span>
+          {lastMs !== undefined && <span className="mono muted">{formatAge(nowMs - lastMs)} ago</span>}
           <span className={receiving && signal ? "signal-yes" : "muted"}>
             {receiving ? (signal ? "Signal" : "No signal") : "No spectrum"}
           </span>
@@ -175,7 +185,10 @@ export default function ActivityView(props: ActivityViewProps) {
           </section>
           <section className="panel panel-log">
             <div className="panel-header">
-              <span>{tracks.length}</span>
+              <span>
+                {tracks.length} {TRACK_NOUN[module]}
+                {tracks.length === 1 || module === "adsb" ? "" : "s"}
+              </span>
               {exports}
             </div>
             <div className="table-wrap" ref={tableRef}>
@@ -232,7 +245,9 @@ export default function ActivityView(props: ActivityViewProps) {
       {!columns && module !== "meteor-lrpt" && module !== "noaa-apt" && (
         <section className="panel panel-log">
           <div className="panel-header">
-            <span>{events.length}</span>
+            <span>
+              {events.length} message{events.length === 1 ? "" : "s"}
+            </span>
             {exports}
           </div>
           <div className="table-wrap">
@@ -245,10 +260,13 @@ export default function ActivityView(props: ActivityViewProps) {
                 </tr>
               </thead>
               <tbody>
-                {events.map((ev) => (
+                {rows.map(({ ev, times }) => (
                   <tr key={ev.id}>
                     <td className="mono muted">{time(ev.timestampMs)}</td>
-                    <td className="mono message">{ev.message}</td>
+                    <td className="mono message">
+                      {ev.message}
+                      {times > 1 && <span className="muted"> ×{times}</span>}
+                    </td>
                     {showSnr && (
                       <td className="mono">{ev.snrDb === undefined ? "—" : `${ev.snrDb.toFixed(1)} dB`}</td>
                     )}

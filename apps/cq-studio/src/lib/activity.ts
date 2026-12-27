@@ -233,6 +233,12 @@ export async function switchActivity(
   }
 }
 
+/** Put the radio back after a source failure took an activity with it. */
+export async function restoreRadio(port: RadioPort, saved: RadioSettings): Promise<void> {
+  const state = await port.getState();
+  await send(port, state, restoreSteps(state, saved));
+}
+
 const STORAGE_PREFIX = "cq-studio.radio.v1:";
 
 /** Survives a reload, so "back to <station>" still works. Kept per server. */

@@ -58,7 +58,7 @@ export default function BookmarksPanel({
     e.preventDefault();
     const freqHz = parseFreqInputHz(freqInput);
     if (freqHz === null) {
-      setFormError("Enter a valid frequency in MHz (e.g. 145.500) or Hz.");
+      setFormError("Invalid frequency");
       return;
     }
     const result = addBookmark(userBookmarks, {
@@ -88,28 +88,13 @@ export default function BookmarksPanel({
     activeMode.toUpperCase() === entry.mode;
 
   return (
-    <section className="panel panel-bookmarks" aria-label="Frequency bookmarks and ITU Region 1 bandplan">
-      <div className="panel-header">
-        <span>Bookmarks &amp; Bandplan (ITU R1 · ES)</span>
-        <div className="panel-header-actions">
-          <span className="mono muted">{userBookmarks.length} saved</span>
-          <button
-            type="button"
-            className="btn btn-xs"
-            aria-expanded={formOpen}
-            onClick={() => onFormOpenChange(!formOpen)}
-          >
-            {formOpen ? "Close" : "+ Save"}
-          </button>
-        </div>
-      </div>
-
+    <section className="panel panel-bookmarks" aria-label="Frequency bookmarks">
       {formOpen && (
         <form className="bookmark-form" onSubmit={handleSubmit} aria-label="Add frequency bookmark">
           <input
             className="url-input bookmark-input-label"
             type="text"
-            placeholder="Label (e.g. Local Repeater)"
+            placeholder="Name"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             maxLength={64}
@@ -199,6 +184,16 @@ export default function BookmarksPanel({
             </button>
           </div>
         ))}
+
+        <button
+          type="button"
+          className="bookmark-chip"
+          aria-expanded={formOpen}
+          aria-label={formOpen ? "Close bookmark form" : "Save this frequency"}
+          onClick={() => onFormOpenChange(!formOpen)}
+        >
+          {formOpen ? "Cancel" : "+ Save"}
+        </button>
       </div>
     </section>
   );

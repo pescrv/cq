@@ -136,7 +136,7 @@ export default function TrackMap(props: TrackMapProps) {
     if (signature === framedRef.current && !outside) return;
     framedRef.current = signature;
     if (points.length > 0) {
-      map.fitBounds(L.latLngBounds(points), { padding: [30, 30], maxZoom, animate: false });
+      map.fitBounds(L.latLngBounds(points), { paddingTopLeft: [20, 20], paddingBottomRight: [90, 20], maxZoom, animate: false });
     } else if (qth) {
       map.setView([qth.lat, qth.lon], maxZoom - 1, { animate: false });
     }
