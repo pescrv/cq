@@ -55,12 +55,17 @@ export function activeModule(decoders: readonly DecoderStatus[]): string | null 
   return order.find((m) => on.includes(m)) ?? on[0] ?? null;
 }
 
-/** The satellite view can be looked at without receiving: the radio is left alone. */
+/**
+ * The satellite view can be looked at without receiving, and so can any other that has
+ * something to show while the source is stopped: the radio is left alone.
+ */
 export const SATELLITE_MODULE = "meteor-lrpt";
 
-/** What is on screen: the activity the radio is doing, unless the passes are being looked at. */
-export function viewOf(running: string | null, browsingPasses: boolean): string | null {
-  return browsingPasses && tabOf(running) !== "satellite" ? SATELLITE_MODULE : running;
+/** What is on screen: the activity the radio is doing, unless another view is being looked at. */
+export function viewOf(running: string | null, browsing: string | null): string | null {
+  // A running satellite decoder is the satellite view already.
+  if (browsing === null || (tabOf(browsing) === "satellite" && tabOf(running) === "satellite")) return running;
+  return browsing;
 }
 
 export interface GainSetting {

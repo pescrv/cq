@@ -222,6 +222,12 @@ export interface BridgeLiveState {
   simulated?: boolean;
   driver?: string;
   deviceLabel?: string;
+  /** Counts of what was lost since the server started. Older servers send none. */
+  dspDroppedBlocks?: number;
+  decoderDroppedBlocks?: number;
+  sourceDiscontinuities?: number;
+  clientDroppedEvents?: number;
+  clientDroppedStrips?: number;
 }
 
 /** Full snapshot returned by `engine.getState`. */

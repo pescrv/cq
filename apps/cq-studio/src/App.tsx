@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CqBridgeClient } from "./bridge/client";
 import type {
   BridgeBinaryFrame,
@@ -43,6 +43,7 @@ import {
 import { formatFreqShortMhz, type BookmarkEntry } from "./lib/bookmarks";
 import { parseRetryDelayMs } from "./lib/connectionHealth";
 import { describePayload, tidyError } from "./lib/describe";
+import { NO_LOSS, isLosing, trackLoss } from "./lib/drops";
 import { loadQth, saveQth, type Qth } from "./lib/qth";
 import { loadSession, saveSession } from "./lib/session";
 import { loadToken, saveToken } from "./lib/token";
@@ -175,8 +176,10 @@ export default function App() {
   const interruptedRef = useRef(false);
   const resumeAudioRef = useRef(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  /** The passes are on screen without the radio having been asked to receive them. */
-  const [browsing, setBrowsing] = useState(false);
+  /** A view on screen without the radio having been asked to receive it. */
+  const [browsing, setBrowsing] = useState<string | null>(null);
+  /** The activity the server was last seen doing. */
+  const lastModuleRef = useRef<string | null>(null);
   const [frameCount, setFrameCount] = useState(0);
   const [thinStream, setThinStream] = useState(false);
   const [waterfallFrozen, setWaterfallFrozen] = useState(false);
@@ -270,7 +273,8 @@ export default function App() {
 
   const connect = (url: string, typedToken: string) => {
     setSettingsOpen(false);
-    setBrowsing(false);
+    setBrowsing(null);
+    lastModuleRef.current = null;
     clientRef.current?.disconnect();
     setLastError(null);
     resumeAudioRef.current = false;
@@ -449,6 +453,8 @@ export default function App() {
       interruptedRef.current = false;
     });
   const handleStopSource = async () => {
+    // What was received stays on screen.
+    setBrowsing(view);
     // Stopping ends the activity: leave the radio as it was, not on the decoder's channel.
     if (module !== null) await selectActivity(null);
     runRpc((c) => c.stopSource());
@@ -553,16 +559,35 @@ export default function App() {
   const inRadio = module === null;
   const view = isConnected ? viewOf(module, browsing) : null;
 
-  // Once the server is receiving satellites, the view is the activity's own.
-  const receivingSatellite = pending === undefined && tabOf(module) === "satellite";
+  // Once the server is doing what is being looked at, the view is the activity's own.
+  const runningModule = pending === undefined ? module : null;
   useEffect(() => {
-    if (receivingSatellite) setBrowsing(false);
-  }, [receivingSatellite]);
+    if (runningModule === null) return;
+    setBrowsing((b) =>
+      b === runningModule || (b === SATELLITE_MODULE && tabOf(runningModule) === "satellite") ? null : b,
+    );
+  }, [runningModule]);
+
+  // A source that stops takes the activity with it, not what it received.
+  const sourceStopped = engineState !== null && !engineState.running;
+  useLayoutEffect(() => {
+    if (!isConnected || pending !== undefined) return;
+    const last = lastModuleRef.current;
+    if (module === null && last !== null && sourceStopped) setBrowsing(last);
+    lastModuleRef.current = module;
+  }, [isConnected, pending, module, sourceStopped]);
+
+  /** With the source stopped, what was heard can be read but not received. */
+  const heardModules = useMemo(
+    () => new Set(isSourceRunning ? [] : Object.keys(history)),
+    [isSourceRunning, history],
+  );
 
   /** A tab was picked. Looking is free: only an activity that is not running reaches the radio. */
   const openTab = (target: string | null) => {
-    if (target === SATELLITE_MODULE && tabOf(module) !== "satellite") return setBrowsing(true);
-    setBrowsing(false);
+    if (target !== null && tabOf(target) === "satellite" && tabOf(module) === "satellite") return setBrowsing(null);
+    if (target !== null && (target === SATELLITE_MODULE || heardModules.has(target))) return setBrowsing(target);
+    setBrowsing(null);
     if (target !== module) void selectActivity(target === null ? null : { module: target });
   };
 
@@ -597,6 +622,17 @@ export default function App() {
     // Only a change of activity may toggle it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inRadio, isConnected]);
+
+  // Lost data: each snapshot is compared with the one before.
+  const lossRef = useRef(NO_LOSS);
+  const [losing, setLosing] = useState({ any: false, dsp: false });
+  useEffect(() => {
+    const now = Date.now();
+    lossRef.current = engineState ? trackLoss(lossRef.current, engineState.live, now) : NO_LOSS;
+    const any = isLosing(lossRef.current.lossAt, now);
+    const dsp = isLosing(lossRef.current.dspAt, now);
+    setLosing((prev) => (prev.any === any && prev.dsp === dsp ? prev : { any, dsp }));
+  }, [engineState]);
 
   const backLabel = radio ? `← ${formatFreqShortMhz(radio.stationHz)} MHz` : `← ${tr("tab.radio")}`;
   const decodable = VFO_MODULES.filter((m) => decoders.some((d) => d.module === m));
@@ -871,6 +907,11 @@ export default function App() {
               {tr("app.simulated")}
             </span>
           )}
+          {view === null && !offline && losing.dsp && (
+            <span className="badge badge-loss" role="status">
+              {tr("view.dropping")}
+            </span>
+          )}
         </div>
 
         {!offline && (
@@ -878,6 +919,7 @@ export default function App() {
             module={view}
             running={module}
             decoders={decoders}
+            viewable={heardModules}
             ready={isConnected && isSourceRunning && pending === undefined}
             onSelect={openTab}
             onRefused={setLastError}
@@ -1020,7 +1062,9 @@ export default function App() {
           nowMs={nowMs}
           backLabel={view === module || module === null ? backLabel : `← ${moduleLabel(module)}`}
           busy={pending !== undefined}
-          onStop={() => (view === module ? void selectActivity(null) : setBrowsing(false))}
+          looking={view !== module && !decoders.find((d) => d.module === view)?.enabled}
+          losing={losing.any}
+          onStop={() => (view === module ? void selectActivity(null) : setBrowsing(null))}
           onClear={() => setHistory(({ [view]: _, ...rest }) => rest)}
           fetchPasses={(at) => {
             const client = clientRef.current;
