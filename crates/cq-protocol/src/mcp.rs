@@ -123,6 +123,8 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
                 "type": "object",
                 "properties": {
                     "sinceMinutes": { "type": "number", "exclusiveMinimum": 0, "maximum": 1440, "description": "How far back to look (default 60)." },
+                    "startHz": { "type": "number", "description": "With endHz: also say when each part of this range was looked at, and list only its signals." },
+                    "endHz": { "type": "number" },
                     "kind": { "type": "string", "enum": ["messages", "signals", "pictures", "coverage"], "description": "Only this list (default: messages, signals and picture)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Entries per list (default 8)." }
                 }
@@ -298,12 +300,17 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_sentinel".to_string(),
-            description: "Not yet implemented over MCP; always returns an explicit error. Use `cq-sentinel watch`.".to_string(),
+            description: "Watch with the serve daemon's one receiver. 'sweep' hops across startHz..endHz (each part is only listened to part of the time, so short transmissions can be missed); 'window' stays on about 2 MHz and catches every signal in it; 'stop' ends a sweep and restores the previous tuning; 'status' says what was looked at and when, what was not, and the signals. Nothing is scheduled: you decide when to move. Refused while decoding or recording. A part not looked at is unknown, not quiet. Needs serve; receive only.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "start", "stop", "events"] },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                    "action": { "type": "string", "enum": ["status", "sweep", "window", "stop"] },
+                    "startHz": { "type": "number", "description": "Range for sweep, window (at most 2 MHz) or status." },
+                    "endHz": { "type": "number" },
+                    "centerHz": { "type": "number", "description": "window: centre, instead of a range." },
+                    "dwellMs": { "type": "integer", "minimum": 500, "maximum": 60000, "description": "sweep: time on each window (default 1000)." },
+                    "sinceMinutes": { "type": "number", "exclusiveMinimum": 0, "maximum": 1440, "description": "status: how far back (default: since the sweep started, else 60)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "status: signals listed (default 8)." }
                 },
                 "required": ["action"]
             }),

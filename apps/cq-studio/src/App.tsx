@@ -328,6 +328,8 @@ export default function App() {
             }
             void refreshState(client);
           }
+          // Somebody started or ended a sweep: the tuning on screen is out of date.
+          if (ev.event === "sweep.changed") void refreshState(client);
           // The server reconnected its receiver and put tuning and decoders back itself:
           // restoring from here too would move them again.
           if (ev.event === "source.recovered") {
@@ -882,6 +884,11 @@ export default function App() {
           {isConnected && recovering && (
             <span className="badge badge-loss" role="status">
               {tr("conn.reconnecting")}
+            </span>
+          )}
+          {isConnected && engineState?.live?.sweep?.active && (
+            <span className="badge badge-loss" role="status" title={tr("app.sweepingTitle")}>
+              {tr("app.sweeping")}
             </span>
           )}
           {isConnected && (engineState?.recorder?.active || engineState?.sigmf?.active) && (

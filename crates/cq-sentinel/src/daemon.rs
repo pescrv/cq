@@ -17,7 +17,11 @@ use crate::frontend::format_utc;
 use crate::ws::{compute_accept_key, MAX_FRAME_PAYLOAD_BYTES};
 
 /// Every Bridge method this client may send. None transmits or selects another source.
-const RX_METHODS: [&str; 18] = [
+const RX_METHODS: [&str; 22] = [
+    "sweep.start",
+    "sweep.stop",
+    "sweep.status",
+    "window.watch",
     "bridge.ping",
     "engine.getState",
     "tuner.setFrequency",
@@ -431,6 +435,7 @@ pub fn status(client: &mut Client) -> Result<Map<String, Value>, String> {
     );
 
     let live = &state["live"];
+    out.insert("sweep".to_string(), live["sweep"].clone());
     let counters: Map<String, Value> = [
         "measuredSampleRate",
         "capturedBlocks",
@@ -495,8 +500,158 @@ pub fn history(client: &mut Client, args: &Value) -> Result<Map<String, Value>, 
     if let Some(kind) = args.get("kind").filter(|k| !k.is_null()) {
         params["kind"] = kind.clone();
     }
+    for key in ["startHz", "endHz"] {
+        if let Some(hz) = optional_hz(args, key)? {
+            params[key] = json!(hz);
+        }
+    }
     let answer = client.call("history.query", &params)?;
     Ok(compact_history(&answer, limit as usize))
+}
+
+fn optional_hz(args: &Value, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|f| (0.0..=100e9).contains(f))
+            .map(|f| Some(f.round() as u64))
+            .ok_or_else(|| format!("invalid {key}: expected a frequency in Hz")),
+    }
+}
+
+/// `rf_sentinel`: sweep a range, hold one window, stop, and say what has been looked at.
+/// The receiver moves only when asked to here.
+pub fn sentinel(client: &mut Client, args: &Value) -> Result<Map<String, Value>, String> {
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    let mut params = Map::new();
+    for (key, wanted) in [
+        ("startHz", matches!(action, "sweep" | "window")),
+        ("endHz", matches!(action, "sweep" | "window")),
+        ("centerHz", action == "window"),
+    ] {
+        if let Some(hz) = optional_hz(args, key)?.filter(|_| wanted) {
+            params.insert(key.to_string(), json!(hz));
+        }
+    }
+    let mut out = Map::new();
+    match action {
+        "sweep" => {
+            if let Some(ms) = args.get("dwellMs").filter(|v| !v.is_null()) {
+                params.insert("dwellMs".to_string(), ms.clone());
+            }
+            let started = client.call("sweep.start", &Value::Object(params))?;
+            out.insert("sweep".to_string(), sweep_summary(&started));
+        }
+        "window" => {
+            let window = client.call("window.watch", &Value::Object(params))?;
+            out.insert("window".to_string(), window);
+            out.insert(
+                "note".to_string(),
+                json!(
+                    "every signal in loHz..hiHz outside the blind spot goes to the history; \
+                     read it with rf_history (startHz, endHz)"
+                ),
+            );
+        }
+        "stop" => {
+            let stopped = client.call("sweep.stop", &Value::Null)?;
+            out.insert("sweep".to_string(), sweep_summary(&stopped));
+        }
+        "status" => {
+            let status = client.call("sweep.status", &Value::Null)?;
+            let mut query = args.clone();
+            // By default the range being swept, over the time it has been.
+            let now = (unix_now() * 1_000.0) as u64;
+            for key in ["startHz", "endHz"] {
+                if query.get(key).is_none_or(Value::is_null) && status["active"] == true {
+                    query[key] = status[key].clone();
+                }
+            }
+            if query.get("sinceMinutes").is_none_or(Value::is_null) {
+                if let Some(started) = status["startedMs"].as_u64() {
+                    let minutes = now.saturating_sub(started) as f64 / 60_000.0;
+                    query["sinceMinutes"] = json!(minutes.clamp(0.02, 1_440.0));
+                }
+            }
+            query["kind"] = json!("signals");
+            out = history(client, &query)?;
+            out.insert("sweep".to_string(), sweep_summary(&status));
+        }
+        _ => {
+            return Err(
+                "action must be 'status', 'sweep', 'window' or 'stop'; nothing was changed"
+                    .to_string(),
+            )
+        }
+    }
+    out.insert("backend".to_string(), json!("serve"));
+    let state = client.state()?;
+    out.insert("centerFreqHz".to_string(), state["centerFreq"].clone());
+    out.insert("sampleRateHz".to_string(), state["sampleRate"].clone());
+    if state["live"]["simulated"] == true {
+        out.insert("simulated".to_string(), json!(true));
+        out.insert("warning".to_string(), json!(crate::mcp::SIMULATED_WARNING));
+    }
+    Ok(out)
+}
+
+/// The daemon's sweep status without what only its own clients use.
+fn sweep_summary(status: &Value) -> Value {
+    let mut status = status.clone();
+    if let Some(fields) = status.as_object_mut() {
+        fields.remove("startedMs");
+        fields.remove("simulated");
+        fields.retain(|_, v| !v.is_null());
+    }
+    status
+}
+
+/// The looked-at parts joined where they touch, each with its least recent look; then the
+/// parts never looked at. What does not fit is counted, never silently left out.
+fn compact_range(range: &Value) -> Value {
+    const LISTED: usize = 6;
+    let parts = |key: &str| range[key].as_array().cloned().unwrap_or_default();
+    let mut looked: Vec<(u64, u64, f64, u64)> = Vec::new();
+    for part in parts("looked") {
+        let (lo, hi) = (
+            part["loHz"].as_u64().unwrap_or(0),
+            part["hiHz"].as_u64().unwrap_or(0),
+        );
+        let seconds = part["seconds"].as_f64().unwrap_or(0.0);
+        let last = part["lastMs"].as_u64().unwrap_or(0);
+        match looked.last_mut() {
+            Some(run) if run.1 == lo => {
+                *run = (run.0, hi, run.2.min(seconds), run.3.min(last));
+            }
+            _ => looked.push((lo, hi, seconds, last)),
+        }
+    }
+    let gaps = parts("notLooked");
+    let mut out = json!({
+        "startHz": range["startHz"],
+        "endHz": range["endHz"],
+        "looked": looked
+            .iter()
+            .take(LISTED)
+            .map(|&(lo, hi, seconds, last)| json!({
+                "loHz": lo,
+                "hiHz": hi,
+                "leastSeconds": seconds,
+                "everyPartSeenSinceUtc": format_utc(last as f64 / 1_000.0),
+            }))
+            .collect::<Vec<_>>(),
+        "notLooked": gaps.iter().take(LISTED).collect::<Vec<_>>(),
+    });
+    for (key, total) in [
+        ("lookedNotListed", looked.len()),
+        ("notLookedNotListed", gaps.len()),
+    ] {
+        if total > LISTED {
+            out[key] = json!(total - LISTED);
+        }
+    }
+    out
 }
 
 /// Times become UTC text, and lists are shortened until the whole answer fits.
@@ -509,6 +664,7 @@ fn compact_history(answer: &Value, limit: usize) -> Map<String, Value> {
             "loHz": w["loHz"],
             "hiHz": w["hiHz"],
             "seconds": w["seconds"],
+            "lastUtc": utc(&w["lastMs"]),
         })
     };
     let mut windows = list("monitored");
@@ -550,6 +706,13 @@ fn compact_history(answer: &Value, limit: usize) -> Map<String, Value> {
                 "snrDb": s["snrDb"],
                 "powerDbfs": s["powerDbfs"],
             });
+            // Seen by a sweep: time on the air is what was observed, not start to end.
+            if let Some(looks) = s["looks"].as_u64() {
+                out["seconds"] =
+                    json!((s["onAirMs"].as_u64().unwrap_or(0) as f64 / 100.0).round() / 10.0);
+                out["seenOnLooks"] = json!(looks);
+                out["lastSeenUtc"] = json!(utc(&s["endMs"]));
+            }
             for (flag, name) in [
                 ("ongoing", "ongoing"),
                 ("steady", "steadyCarrierMaybeSpur"),
@@ -609,6 +772,9 @@ fn compact_history(answer: &Value, limit: usize) -> Map<String, Value> {
             "monitoredDecoders",
             json!(channels.iter().take(8).collect::<Vec<_>>()),
         );
+        if answer["range"].is_object() {
+            put("range", compact_range(&answer["range"]));
+        }
         if answer["monitoredSeconds"].as_f64().unwrap_or(0.0) == 0.0 {
             put(
                 "note",
@@ -750,6 +916,9 @@ pub fn tune(client: &mut Client, args: &Value) -> Result<Map<String, Value>, Str
     let mut out = tuning(&after);
     settings.report(&after, &mut out);
     crate::daemon_studio::report_stopped_decoders(&before, &after, &mut out);
+    if before["live"]["sweep"]["active"] == true && after["live"]["sweep"]["active"] != true {
+        out.insert("sweepEnded".to_string(), json!(true));
+    }
     let previous = tuning(&before);
     out.insert(
         "previous".to_string(),
