@@ -4,9 +4,9 @@ CQ publishes an **honest hardware matrix**. A device is never listed as *support
 
 ---
 
-## Current Matrix (`89fced2`)
+## Current Matrix (2026-12-27)
 
-**Without `--device`, `cq-sentinel` (including `serve`) uses the simulator.** Example:
+Without `--device`, commands use a plugged-in RTL-SDR (`CQ_AUTODETECT=0` turns that off). With none, `spectrum`, `scan`, `tune`, `record` and `decode` use the **simulator** and say so in their output, while `serve` and `watch` stop with an error. Example:
 
 ```bash
 cq-sentinel serve --device rtl_tcp://127.0.0.1:1234 --freq 100000000
@@ -14,14 +14,16 @@ cq-sentinel serve --device rtl_tcp://127.0.0.1:1234 --freq 100000000
 
 | Device / Source | State | `--device` | Evidence |
 | :--- | :--- | :--- | :--- |
-| Simulator | **Works** | `sim` (default) | Local tests |
-| RTL-SDR Blog V4 via `rtl_tcp` | **Works** for spectrum, scan, record, ADS-B | `rtl_tcp://host:port` | [HIL report](../qa/BAZZITE_HIL_QA_REPORT.md) |
-| SigMF v1.0.0 files | **Partial** | `sigmf://path` | Local round-trip tests |
+| RTL-SDR Blog V4 via `rtl_tcp` | **Tested on hardware**: spectrum, scan, record, `serve`, ADS-B | `rtl_tcp://host:port` | Bazzite host; `rtl_tcp` reports an R820T tuner. ADS-B received on air, 4.5 h `serve` soak at 2.048 MSPS with 0 dropped blocks. Scope per signal in [RF verification](../RF_VERIFICATION.md) |
+| Simulator | **Works** | `sim` | Local tests; output labelled as simulated |
+| SigMF v1.0.0 files | **Works** with files | `sigmf://path` | Local tests and off-air replays |
 | ADALM-Pluto | **Partial** | `pluto://host:port` | Mock `iiod` server only |
 | SpyServer | **Partial** | `spyserver://host:port` | Mock server only |
 | RTL-SDR native USB (`hw-rtlsdr`, default) | **Untested** | none | Rust driver `rtlsdr-nusb`, detected automatically; `hw-rtlsdr-c` selects `librtlsdr` |
-| HackRF One, Airspy R2/Mini/HF+ | **Not yet** | none | Feature-gated scaffolding in `cq-hw` (compile only) |
+| HackRF One, Airspy R2/Mini/HF+ | **Not yet** | none | Feature-gated code in `cq-hw`, not reachable from `cq-sentinel`, never run on hardware |
 | LimeSDR, BladeRF, USRP, SDRplay | **Not yet** | none | Planned via runtime `libSoapySDR`; untested |
+
+Antennas matter as much as the receiver: the 2026-12-27 setup received ADS-B and broadcast FM but nothing from a high Meteor-M pass on 137.9 MHz (cause not verified, antenna suspected).
 
 ---
 
@@ -43,14 +45,15 @@ A single RTL-SDR has **one local oscillator (LO)** with roughly **2 MHz** usable
 
 ---
 
-## What Does NOT Work Yet
+## What Is Not Verified or Does Not Work Yet
 
-- Native USB capture and the C drivers (HackRF, Airspy, SoapySDR) from `cq-sentinel`.
-- 60-minute `2.048 MSPS` soak; physical PlutoSDR or SpyServer tests; HIL CI runner.
-- Keeping up with `rtl_tcp` in `serve` (the waterfall lags).
-- Published comparisons against reference tools.
+- Native `rtlsdr://` on a physical dongle; HackRF, Airspy and SoapySDR from `cq-sentinel`.
+- Physical PlutoSDR or SpyServer tests; HIL CI runner.
+- Recovery from a hung USB device behind `rtl_tcp`: after a USB hub reset `serve` did not detect the dead handle; restart `rtl_tcp`.
+- Satellite pictures from a live pass (Meteor LRPT decodes off-air recordings, see [RFC 0001](../rfcs/0001-meteor-m2-lrpt.md)).
+- AIS, APRS, ACARS and POCSAG on air (no signal above threshold was received).
+- Published comparisons against reference tools beyond those in [RF verification](../RF_VERIFICATION.md).
 - `doctor --fix` changing system files (it prints a dry-run plan).
-- Meteor-M2 LRPT on real passes ([RFC 0001](../rfcs/0001-meteor-m2-lrpt.md)).
 
 ---
 
