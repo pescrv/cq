@@ -1,12 +1,14 @@
 # RFC 0001: Native Rust Meteor-M2 LRPT Pipeline
 
-- **Status:** Proposed (Phase 4 / `v0.4`)
+- **Status:** Partly implemented (2026-12-27). Decoder and pictures work on off-air recordings; the parity gate in §5 is **not met** and no picture has come from a live pass. See §7
 - **Author:** `@pescrv` (`EA4JGC`)
-- **Crates Affected:** `cq-dsp`, `cq-decoders`, `cq-engine` (wiring only)
+- **Crates Affected:** `cq-decoders`, `cq-sentinel`
 - **Protocol Impact:** None (reuses existing `SCON` and `SIMG` frames in `cq-protocol`)
 - **Tracking Blocker:** [`B-03`](../USER_BLOCKERS.md) — Physical RTL-SDR Blog V4 HIL Soak Runner & real M2-3/M2-4 captures
 
 > Per [`GOVERNANCE.md`](../../GOVERNANCE.md), an RFC is required before implementing any new digital decoder in `cq-decoders`.
+
+Sections 1 to 6 are the original design. Where the implementation differs, §7 is correct.
 
 ---
 
@@ -116,3 +118,28 @@ This RFC will **not** be marked complete or promoted out of experimental status 
 - **Non-goals for RFC 0001:**
   - L-band HRPT (1.7 GHz), GOES, Inmarsat, and Orbcomm remain out of scope (CQ Studio may optionally coordinate an external SatDump install cleanly via `DeviceArbiter`).
   - Automatic orbital map overlays (coastlines/borders) are deferred to a follow-up UI/RFC.
+
+---
+
+## 7. Implementation Status (2026-12-27)
+
+### Differences from the design above
+
+| Design (§2 to §4) | Implemented |
+| :--- | :--- |
+| RRC α = 0.6 | α = **0.5**, the satellite's value |
+| Gardner timing + Costas loop | Acquisition from the two spectral lines of the squared OQPSK signal, then narrow tracking loops |
+| Half-band cascade and Farrow resampler; modules in `cq-dsp` | Demodulator, framing and imager all in `cq-decoders::meteor_lrpt` |
+| (not mentioned) | **NRZ-M** between CADU and convolutional code; 2-byte VCDU insert zone; convolutional interleaver in 80k mode |
+| RS in dual basis | **Conventional** basis (dual-basis streams are recognized too) |
+| Doppler correction from `cq-engine` SGP4 | Not wired; the demodulator tracks the carrier itself |
+| Bow-tie correction in the pipeline | `rectify_swath_row` exists but is **not applied** to pictures; no calibration |
+| Composite 1-2-5 / 1-2-3 by solar illumination; corrected RGB PNG | Live `SIMG` strips are RGB from the channels on air, in order (grey for a single channel); `decode --image-dir` writes one greyscale PNG per channel |
+| PNG via the `png` crate | Own PNG writer, pixels stored uncompressed |
+
+### Verification against §5
+
+- **Tier 1:** unit and synthetic tests exist (carrier offset and drift, clock error, weak signal, noise, 80k interleaving), plus a 0.92 s off-air N2-4 recording that gives the same frames as SatDump. Instead of the planned synthetic SigMF file, synthetic signals are generated in the tests. CI is not running; tests run locally.
+- **Parity gate:** **not met.** It needs at least 5 passes from both satellites. So far: one N2-4 capture (2026-12-26). 120 s of it, from I/Q to picture, matches SatDump within 2 grey levels on over 99.9% of common pixels ([fixture notes](../../crates/cq-decoders/tests/fixtures/meteor/README.md)); no whole-pass CADU parity is published.
+- **Live reception:** **not verified.** An N2-3 pass at 74° maximum elevation on 2026-12-27 gave no signal on 137.9 MHz (cause not verified, antenna suspected), so this says nothing about the decoder.
+- **Synthetic only:** 80k mode, weak signals, carrier and clock errors.
