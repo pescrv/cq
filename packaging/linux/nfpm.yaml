@@ -9,6 +9,8 @@ description: "CQ Sentinel — single-binary Rust SDR CLI, MCP server, autonomous
 vendor: "CQ Project"
 homepage: "https://cqradio.dev"
 license: "AGPL-3.0-or-later"
+depends:
+  - curl # `serve` fetches satellite elements with it
 contents:
   - src: ${CQ_BIN_PATH}
     dst: /usr/bin/cq-sentinel

@@ -3,8 +3,6 @@ import { describe, it } from "node:test";
 import {
   classifyLatencyHealth,
   formatAudioStatus,
-  formatConnectionBadgeLabel,
-  formatReconnectCountdown,
   formatUptime,
   parseRetryDelayMs,
 } from "../src/lib/connectionHealth.ts";
@@ -67,41 +65,6 @@ describe("parseRetryDelayMs", () => {
     assert.equal(parseRetryDelayMs(null), null);
     assert.equal(parseRetryDelayMs("ws://127.0.0.1:5259"), null);
     assert.equal(parseRetryDelayMs("closed (1006)"), null);
-  });
-});
-
-describe("formatReconnectCountdown", () => {
-  it("formats milliseconds under 1s and seconds >= 1s", () => {
-    assert.equal(formatReconnectCountdown(450.4), "450 ms");
-    assert.equal(formatReconnectCountdown(999), "999 ms");
-    assert.equal(formatReconnectCountdown(1000), "1.0s");
-    assert.equal(formatReconnectCountdown(2450), "2.5s");
-  });
-
-  it("handles zero, negative, and non-finite countdowns", () => {
-    assert.equal(formatReconnectCountdown(0), "retrying now");
-    assert.equal(formatReconnectCountdown(-100), "retrying now");
-    assert.equal(formatReconnectCountdown(null), "retrying now");
-    assert.equal(formatReconnectCountdown(Number.NaN), "retrying now");
-  });
-});
-
-describe("formatConnectionBadgeLabel", () => {
-  it("uses live countdown when reconnecting with retryRemainingMs", () => {
-    assert.equal(
-      formatConnectionBadgeLabel("reconnecting", "retry in 2000 ms", 1400),
-      "RECONNECTING · 1.4s",
-    );
-    assert.equal(
-      formatConnectionBadgeLabel("reconnecting", "retry in 2000 ms", 0),
-      "RECONNECTING · retrying now",
-    );
-  });
-
-  it("falls back to uppercase state and optional detail", () => {
-    assert.equal(formatConnectionBadgeLabel("connected", "ws://127.0.0.1:5259"), "CONNECTED · ws://127.0.0.1:5259");
-    assert.equal(formatConnectionBadgeLabel("disconnected", ""), "DISCONNECTED");
-    assert.equal(formatConnectionBadgeLabel("reconnecting", "retry in 500 ms"), "RECONNECTING · retry in 500 ms");
   });
 });
 

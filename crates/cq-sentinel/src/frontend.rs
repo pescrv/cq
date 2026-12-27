@@ -62,13 +62,24 @@ impl fmt::Display for FrontEndError {
             Self::OutsidePassband {
                 freq_hz,
                 bandwidth_hz,
-                center_freq_hz,
                 sample_rate_hz,
-            } => write!(
-                f,
-                "{freq_hz} Hz (channel {bandwidth_hz:.0} Hz wide) is outside the captured spectrum: \
-                 centre {center_freq_hz} Hz, sample rate {sample_rate_hz} Hz"
-            ),
+                ..
+            } => {
+                let mhz = *freq_hz as f64 / 1e6;
+                let reach_hz = (f64::from(*sample_rate_hz) - bandwidth_hz) / 2.0;
+                if reach_hz > 0.0 {
+                    write!(
+                        f,
+                        "{mhz} MHz is outside the captured spectrum: tune within {:.0} kHz of it",
+                        (reach_hz / 1e3).floor()
+                    )
+                } else {
+                    write!(
+                        f,
+                        "{mhz} MHz is outside the captured spectrum: raise the sample rate"
+                    )
+                }
+            }
             Self::NeedsIq(id) => write!(
                 f,
                 "decoder '{id}' requires complex IQ input (SigMF, cu8, cf32, or ci16), not audio"

@@ -429,9 +429,7 @@ export default function SpectrumWaterfall({
           onChange={(e) => handleRangePresetChange(e.target.value as WaterfallRangePresetId)}
         >
           {autoRange && (
-            <option value="auto">
-              Auto ({autoRange.minDb}..{autoRange.maxDb})
-            </option>
+            <option value="auto">Auto</option>
           )}
           {WATERFALL_RANGE_PRESETS.map((preset) => (
             <option key={preset.id} value={preset.id}>

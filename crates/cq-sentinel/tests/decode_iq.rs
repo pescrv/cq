@@ -440,7 +440,7 @@ fn a_signal_outside_the_recording_is_an_error() {
         "--json",
     ]);
     assert!(!ok);
-    assert!(stdout.contains("144800000"), "{stdout}");
+    assert!(stdout.contains("144.8 MHz is outside"), "{stdout}");
 }
 
 /// A local `rtl_tcp` server that puts `signal` on `freq_hz` wherever the client tunes, in real

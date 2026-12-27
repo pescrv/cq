@@ -215,10 +215,10 @@ fn open_session(
             .iter()
             .all(|f| [161_975_000, 162_025_000].contains(f))
     {
-        return Err(format!(
-            "neither AIS channel (161975000 and 162025000 Hz) is inside the captured spectrum: \
-             centre {center_hz} Hz, sample rate {rate_hz} Hz"
-        ));
+        return Err(
+            "AIS (161.975/162.025 MHz) is outside the captured spectrum: tune to 162 MHz"
+                .to_string(),
+        );
     }
     Ok(session)
 }

@@ -70,6 +70,17 @@ export class SpectrumAverager {
   }
 }
 
+const FM_LO_HZ = 87.5e6;
+const FM_HI_HZ = 108e6;
+
+/**
+ * The mode to seek with. Whatever the receiver demodulates, what sits in the broadcast FM band
+ * are wide stations: measured as narrow signals, each shows up as its two edges.
+ */
+function seekMode(mode: string, freqHz: number): string {
+  return freqHz >= FM_LO_HZ && freqHz <= FM_HI_HZ ? "WFM" : mode.toUpperCase();
+}
+
 /** Channel spacing on which stations of this mode sit, or `null` to keep the measured centre. */
 export function seekRasterHz(mode: string, freqHz: number): number | null {
   switch (mode.toUpperCase()) {
@@ -114,7 +125,7 @@ export function findStations(spectrum: SeekSpectrum, mode: string): number[] {
   const loHz = centerFreqHz - (sampleRateHz * USABLE_SPAN) / 2;
   const hiHz = centerFreqHz + (sampleRateHz * USABLE_SPAN) / 2;
 
-  if (mode.toUpperCase() === "WFM") {
+  if (seekMode(mode, centerFreqHz) === "WFM") {
     const channels: { hz: number; db: number }[] = [];
     const half = WFM_CHANNEL_HZ / 2;
     for (
@@ -181,12 +192,10 @@ export function nextStation(
  * Distance from the current station within which nothing counts as another one. A broadcast
  * station may measure strongest on either of two neighbouring channels.
  */
-export function seekGuardHz(mode: string, bandwidthHz: number): number {
-  return mode.toUpperCase() === "WFM" ? WFM_RASTER_HZ * 1.5 : Math.max(bandwidthHz / 2, 1_000);
+export function seekGuardHz(mode: string, bandwidthHz: number, freqHz: number): number {
+  return seekMode(mode, freqHz) === "WFM" ? WFM_RASTER_HZ * 1.5 : Math.max(bandwidthHz / 2, 1_000);
 }
 
-const FM_LO_HZ = 87.5e6;
-const FM_HI_HZ = 108e6;
 const OTHER_BAND_HOPS = 10;
 
 /**
@@ -194,13 +203,12 @@ const OTHER_BAND_HOPS = 10;
  * around its band once; other modes stop after a fixed distance.
  */
 export function seekHops(
-  mode: string,
   centerHz: number,
   sampleRateHz: number,
   direction: -1 | 1,
 ): number[] {
   const step = Math.floor((sampleRateHz * 0.8) / 100_000) * 100_000 || sampleRateHz * 0.8;
-  if (mode.toUpperCase() === "WFM" && centerHz >= FM_LO_HZ && centerHz <= FM_HI_HZ) {
+  if (centerHz >= FM_LO_HZ && centerHz <= FM_HI_HZ) {
     const width = FM_HI_HZ - FM_LO_HZ;
     const hops = Math.ceil(width / step);
     return Array.from({ length: hops }, (_, i) => {

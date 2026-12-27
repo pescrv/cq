@@ -454,11 +454,6 @@ export class CqBridgeClient {
     }
   }
 
-  /** Request an immediate `SFFT` + `SMTR` snapshot pair from `cq-sentinel serve`. */
-  requestSync(): void {
-    this.sendSync();
-  }
-
   /** Send a typed JSON-RPC request over the active WebSocket. */
   call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
