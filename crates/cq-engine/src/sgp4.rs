@@ -185,7 +185,11 @@ pub struct Propagator {
 }
 
 impl Propagator {
-    /// Earth-fixed position (km) and velocity (km/s).
+    /// Earth-fixed position (km) and velocity (km/s), the latter relative to the turning Earth.
+    pub fn state_ecef(&self, unix_s: f64) -> Result<([f64; 3], [f64; 3]), OrbitError> {
+        self.ecef(unix_s)
+    }
+
     fn ecef(&self, unix_s: f64) -> Result<([f64; 3], [f64; 3]), OrbitError> {
         let minutes = (unix_s - self.epoch_unix_s) / 60.0;
         let teme = self

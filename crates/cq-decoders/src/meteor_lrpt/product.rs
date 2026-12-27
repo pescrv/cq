@@ -2,9 +2,9 @@
 
 use super::MSU_MR_WIDTH;
 
-/// Angle from nadir of the first and last pixel of a line: 54.5°, for the published swath of
-/// about 2800 km.
-pub const MSU_MR_HALF_SCAN_RAD: f64 = 0.952;
+/// Angle from nadir of the first and last pixel of a line (55.1°), fitted to the coastlines of
+/// one pass of Meteor-M N2-4.
+pub const MSU_MR_HALF_SCAN_RAD: f64 = 0.962;
 /// Height of Meteor-M, for when no orbital elements say better.
 pub const METEOR_ALTITUDE_KM: f64 = 822.0;
 /// Mean radius of the Earth.
@@ -156,9 +156,9 @@ mod tests {
     #[test]
     fn corrected_columns_are_equally_spaced_on_the_ground() {
         let swath = Swath::new(822.0);
-        // 2 x 822 km x 0.952 / 1567 is a kilometre; the swath of MSU-MR is about 2800 km.
+        // 2 x 822 km x 0.962 / 1567 is a kilometre; the swath of MSU-MR is about 2800 km.
         let width = swath.corrected_width();
-        assert!((2700..2900).contains(&width), "{width}");
+        assert!((2700..2950).contains(&width), "{width}");
         // A mark every 100 received columns is found where the geometry says.
         let mut row = vec![10u8; WIDTH];
         for column in [0, 300, 783, 1200, 1567] {

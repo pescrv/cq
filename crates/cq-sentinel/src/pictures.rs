@@ -1,5 +1,6 @@
 //! Saves satellite pictures: one greyscale PNG per channel, and the 221 composite when channels 1
-//! and 2 were received, also corrected for the curvature of the Earth.
+//! and 2 were received, also corrected for the curvature of the Earth and, with a TLE, with
+//! coastlines and borders.
 
 use std::fs;
 use std::io::{self, Write};
@@ -8,13 +9,29 @@ use std::path::{Path, PathBuf};
 use cq_decoders::meteor_lrpt::{
     composite_221, MsuMrLine, MsuMrOutput, Swath, METEOR_ALTITUDE_KM, MSU_MR_WIDTH, STRIP_PIXELS,
 };
+use cq_engine::Tle;
 use serde_json::{json, Value};
+
+use crate::georef::{draw_map, utc_of_line, Track};
+
+/// What the map needs besides the picture.
+pub struct MapSource {
+    pub tle: Tle,
+    /// UTC of the recording, to the day: the satellite's clock has no date.
+    pub recorded_unix_s: Option<f64>,
+}
+
+/// Seconds from one line (8 rows) to the next.
+const LINE_S: f64 = 1.231_141;
 
 /// Collects the lines of a picture and writes it when it is over.
 pub struct PictureWriter {
     dir: PathBuf,
     lines: Vec<MsuMrLine>,
     pictures: u32,
+    pub map: Option<MapSource>,
+    /// What could not be made, and why.
+    pub warnings: Vec<String>,
     /// Files written, described for the user.
     pub saved: Vec<Value>,
 }
@@ -26,6 +43,8 @@ impl PictureWriter {
             dir: dir.to_path_buf(),
             lines: Vec::new(),
             pictures: 0,
+            map: None,
+            warnings: Vec::new(),
             saved: Vec::new(),
         })
     }
@@ -37,6 +56,31 @@ impl PictureWriter {
                 Ok(())
             }
             MsuMrOutput::End => self.save(),
+        }
+    }
+
+    /// Where the satellite was for each row, if a map was asked for and can be made.
+    fn track(&mut self, lines: &[MsuMrLine], rows: usize) -> Option<Track> {
+        let map = self.map.as_ref()?;
+        let Some(recorded) = map.recorded_unix_s else {
+            self.warnings.push(
+                "no map was drawn: the time of the recording is unknown (set --start-utc)"
+                    .to_string(),
+            );
+            return None;
+        };
+        // Every line says when the top row was scanned; the middle answer resists a bad stamp.
+        let mut starts: Vec<f64> = lines
+            .iter()
+            .map(|l| utc_of_line(l.time_us, recorded) - f64::from(l.index) * LINE_S)
+            .collect();
+        starts.sort_by(f64::total_cmp);
+        match Track::new(&map.tle, starts[starts.len() / 2], rows) {
+            Ok(track) => Some(track),
+            Err(why) => {
+                self.warnings.push(format!("no map was drawn: {why}"));
+                None
+            }
         }
     }
 
@@ -86,31 +130,51 @@ impl PictureWriter {
             let both = lines
                 .iter()
                 .filter(|l| l.channels[0].is_some() && l.channels[1].is_some());
+            let both_count = both.count();
             self.saved.push(json!({
                 "path": path.display().to_string(),
                 "composite": "221",
                 "width": MSU_MR_WIDTH,
                 "height": height,
-                "linesReceived": both.clone().count(),
+                "linesReceived": both_count,
                 "lines": last.index + 1,
             }));
 
-            let swath = Swath::new(METEOR_ALTITUDE_KM);
+            let track = self.track(&lines, height as usize);
+            let altitude = track
+                .as_ref()
+                .map_or(METEOR_ALTITUDE_KM, Track::altitude_km);
+            let swath = Swath::new(altitude);
             let width = swath.corrected_width() as u32;
-            let path = self
-                .dir
-                .join(format!("msu-mr-{}-221-corrected.png", self.pictures));
-            let corrected = swath.correct(&rgb, 3);
-            fs::write(&path, encode_png(width, height, 3, &corrected)?)?;
-            self.saved.push(json!({
-                "path": path.display().to_string(),
-                "composite": "221",
-                "geometry": "earth-curvature corrected",
-                "width": width,
-                "height": height,
-                "linesReceived": both.count(),
-                "lines": last.index + 1,
-            }));
+            let mut corrected = swath.correct(&rgb, 3);
+            let mut save = |suffix: &str, geometry: &str, picture: &[u8]| {
+                let path = self
+                    .dir
+                    .join(format!("msu-mr-{}-221-{suffix}.png", self.pictures));
+                fs::write(&path, encode_png(width, height, 3, picture)?)?;
+                self.saved.push(json!({
+                    "path": path.display().to_string(),
+                    "composite": "221",
+                    "geometry": geometry,
+                    "width": width,
+                    "height": height,
+                    "linesReceived": both_count,
+                    "lines": last.index + 1,
+                }));
+                io::Result::Ok(())
+            };
+            save("corrected", "earth-curvature corrected", &corrected)?;
+            if let Some(track) = track {
+                if draw_map(&mut corrected, swath, &track) > 0 {
+                    save("map", "corrected, with coastlines and borders", &corrected)?;
+                } else {
+                    self.warnings.push(
+                        "no map was drawn: no coastline or border falls on the picture \
+                         (check that the TLE and the time are those of this pass)"
+                            .to_string(),
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -201,6 +265,7 @@ mod tests {
         writer
             .push(MsuMrOutput::Line(MsuMrLine {
                 index: 0,
+                time_us: 0,
                 packets: 28,
                 channels,
             }))
@@ -216,6 +281,50 @@ mod tests {
     }
 
     #[test]
+    fn a_map_needs_the_time_of_the_recording_and_a_tle_of_those_days() {
+        const TLE: &str = "METEOR-M2 4
+1 59051U 24039A   26357.19117347 -.00000032  00000+0  53053-5 0  9990
+2 59051  98.7301 314.3654 0006936 352.2989   7.8081 14.22446726146135";
+        let dir = std::env::temp_dir().join(format!("cq-map-{}", std::process::id()));
+        let tle = Tle::parse(TLE).expect("tle");
+        // 2026-12-26T13:48:24Z, a pass over western Europe.
+        let pass = 1_798_292_904.0;
+        let run = |recorded: Option<f64>| {
+            let mut writer = PictureWriter::new(&dir).expect("dir");
+            writer.map = Some(MapSource {
+                tle: tle.clone(),
+                recorded_unix_s: recorded,
+            });
+            for index in 0..60 {
+                let mut channels: [Option<Vec<u8>>; 6] = Default::default();
+                channels[0] = Some(vec![100; STRIP_PIXELS]);
+                channels[1] = Some(vec![100; STRIP_PIXELS]);
+                let stamp = (49_704.856 + f64::from(index) * LINE_S) * 1e6;
+                writer
+                    .push(MsuMrOutput::Line(MsuMrLine {
+                        index,
+                        time_us: stamp as i64,
+                        packets: 28,
+                        channels,
+                    }))
+                    .expect("line");
+            }
+            writer.push(MsuMrOutput::End).expect("end");
+            let mapped = writer
+                .saved
+                .iter()
+                .any(|s| s["path"].as_str().is_some_and(|p| p.ends_with("-map.png")));
+            (mapped, writer.warnings.join("; "))
+        };
+        assert_eq!(run(Some(pass)), (true, String::new()));
+        let (mapped, why) = run(None);
+        assert!(!mapped && why.contains("--start-utc"), "{why}");
+        let (mapped, why) = run(Some(pass + 40.0 * 86_400.0));
+        assert!(!mapped && why.contains("days away"), "{why}");
+        fs::remove_dir_all(dir).expect("clean up");
+    }
+
+    #[test]
     fn a_picture_becomes_one_file_per_channel_with_gaps_in_black() {
         let dir = std::env::temp_dir().join(format!("cq-pictures-{}", std::process::id()));
         let mut writer = PictureWriter::new(&dir).expect("dir");
@@ -224,6 +333,7 @@ mod tests {
             channels[channel] = Some(vec![200; STRIP_PIXELS]);
             let line = MsuMrLine {
                 index,
+                time_us: 0,
                 packets: 14,
                 channels,
             };
