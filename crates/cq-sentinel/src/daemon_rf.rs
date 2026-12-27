@@ -128,11 +128,16 @@ fn running_state(client: &mut Client) -> Result<Value, String> {
     }
 }
 
+const SWEEPING: &str = "a sweep is running; stop it first (rf_sentinel stop). Nothing was changed";
+
 /// Retuning takes the receiver away from whoever is using it.
 fn free_to_retune(state: &Value) -> Result<(), String> {
     let decoding = state["decoders"]
         .as_array()
         .is_some_and(|all| all.iter().any(|d| d["enabled"] == true));
+    if state["live"]["sweep"]["active"] == true {
+        return Err(SWEEPING.to_string());
+    }
     if decoding || state["recorder"]["active"] == true || state["sigmf"]["active"] == true {
         return Err(
             "this needs a retune, but the receiver is decoding or recording; stop that first \
@@ -346,6 +351,9 @@ pub fn listen(client: &mut Client, args: &Value) -> Result<Map<String, Value>, S
             Some(name.trim().to_ascii_uppercase())
         }
     };
+    if state["live"]["sweep"]["active"] == true {
+        return Err(SWEEPING.to_string());
+    }
     if state["recorder"]["active"] == true {
         return Err("an audio recording is already in progress; nothing was changed".to_string());
     }

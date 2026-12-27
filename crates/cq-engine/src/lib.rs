@@ -9,6 +9,7 @@ pub mod live;
 pub mod recorder;
 pub mod replay;
 pub mod sgp4;
+pub mod sweep;
 pub mod tx;
 pub mod watch;
 
@@ -43,6 +44,7 @@ pub use sgp4::{
     ObserverLocation, OrbitError, PassWindow, Propagator, SatLookAngles, SubPoint, Tle,
     TleDiskCache,
 };
+pub use sweep::{sweep_centers, usable_half_hz, window_center, DC_BLIND_HZ, MAX_WINDOWS};
 pub use tx::{TxPipeline, TxPipelineError, TxPipelineState};
 pub use watch::{
     EventLogSink, JsonlEventLog, MemoryEventLog, UiWarnHook, WatchConfig, WatchError, WatchEvent,

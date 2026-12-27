@@ -32,6 +32,7 @@ A daemon with a token: set `CQ_SERVE_TOKEN` in the environment of `mcp` (there i
 | `rf_picture` | The last picture `serve` received, as a PNG image block shrunk to fit. |
 | `rf_decode` | Listens for `durationMs` to the daemon's decoder, inside the captured spectrum, without retuning. A decoder nobody had enabled is enabled for the window and disabled afterwards. |
 | `rf_vfo` (`list`) | The daemon's VFOs. |
+| `rf_sentinel` | Sweeps a range or holds one window, stops, and says what was looked at and heard ([two levels of watching](#two-levels-of-watching)). |
 | `rf_history` | What the daemon heard in the last `sinceMinutes` (default 60, up to 24 h): messages, signals, the last picture's details (not the image), and the ranges and channels that were monitored. |
 | `rf_survey_band`, `rf_identify_signal` | `serve` records a short IQ file, `mcp` analyses and deletes it, so both must run on the same machine. A survey covers one window (80% of the sample rate) per call and retunes only if the range is outside the current one; identify centres the receiver on `freqHz`. The tuning is put back. A retune is refused while something is decoding or recording. |
 | `rf_listen` | Moves the selected VFO (and the receiver if needed) to `freqHz`, records the demodulated audio to a WAV in the daemon's data directory, and puts the receiver back. The WAV is silent if the squelch stayed closed. No CTCSS. |
@@ -42,11 +43,32 @@ If `mcp` is killed during `rf_decode`, a decoder it enabled stays enabled until 
 
 `serve` keeps what it received, for `rf_history`, the `history.query` and `history.picture` RPCs, and Studio clients that connect later.
 
-- **Kept:** up to 2000 decoded messages, 2000 signals and 1000 coverage spans from the last 24 h, and the last picture (at most 32 MiB). It is written every 5 minutes and on shutdown to `history.json` and `history-picture.bin` in the data directory (`$CQ_SENTINEL_DATA_DIR`, else `~/.local/share/cq-sentinel`), readable by the owner only. Simulated entries are not written, and nothing is kept while the source is a replayed recording. No token, source address or observer location is stored; decoded messages are kept as received. Delete the two files, with `serve` stopped, to forget it.
+- **Kept:** up to 2000 decoded messages, 2000 signals and 4000 coverage spans from the last 24 h, and the last picture (at most 32 MiB). It is written every 5 minutes and on shutdown to `history.json` and `history-picture.bin` in the data directory (`$CQ_SENTINEL_DATA_DIR`, else `~/.local/share/cq-sentinel`), readable by the owner only. Simulated entries are not written, and nothing is kept while the source is a replayed recording. No token, source address or observer location is stored; decoded messages are kept as received. Delete the two files, with `serve` stopped, to forget it.
 - **Absence:** every answer lists the frequency ranges (`monitored`) and decoder channels (`monitoredDecoders`) received in the period asked about. Silence anywhere else is unknown, not quiet. Messages exist only for decoders that were enabled.
-- **Signals:** detected in the captured window whatever the decoders. One 1 ms (at 2.048 MSPS) FFT every 10 ms, averaged over 160 ms; a signal needs 10 dB over the noise floor in a ~1 kHz bin and lasts while it stays 6 dB over it, with gaps under 2 s joined. Not seen: anything within 6 kHz of the centre (DC spike), outside the usable 80 % of the sample rate, weaker than that, or bursts shorter than about 10 ms. Signals closer than 8 kHz are one record. A narrow carrier of constant level is one record marked `steady`: it may be a receiver spur.
+- **Signals:** detected in the captured window whatever the decoders. One 1 ms (at 2.048 MSPS) FFT every 10 ms, averaged over 160 ms; a signal needs 10 dB over the noise floor in a ~1 kHz bin and lasts while it stays 6 dB over it, with gaps under 2 s joined. Not seen: anything within 6 kHz of the centre (DC spike), further than 42 % of the sample rate from the centre, weaker than that, or bursts shorter than about 10 ms. Signals closer than 8 kHz are one record. A narrow carrier of constant level is one record marked `steady`: it may be a receiver spur.
 
-MCP sends the daemon only receive-side requests (read state and history, tune, mode, bandwidth, VFO offset, squelch, gain and sample rate, enable a decoder, record); never `tx.*`, never selecting or loading another source. An open Studio re-reads the state every 2 s, so it shows a change made through MCP within that time.
+### Two levels of watching
+
+One receiver, watched in one of two ways. The caller says when to move, including to a satellite pass; CQ schedules nothing and sends no alerts.
+
+| | Sweep | Fixed window |
+| :--- | :--- | :--- |
+| CLI | `cq-sentinel sentinel sweep --start HZ --end HZ` | `cq-sentinel sentinel window --freq HZ` (or `--start`/`--end`) |
+| RPC | `sweep.start`, `sweep.status`, `sweep.stop` | `window.watch` |
+| MCP `rf_sentinel` | `action: sweep`, `status`, `stop` | `action: window` |
+| Covers | Up to 128 windows (about 128 MHz), 1 s on each by default | About 2 MHz at the default 2.4 MS/s |
+| Misses | Anything sent while it is elsewhere | Within 6 kHz of the centre |
+
+Both feed the same history. `history.query` (and `rf_history`, `sentinel status`) with `startHz`/`endHz` answers `range`: the parts of that range that were looked at, with the time spent and the last moment, and the parts that were not. A part not looked at is unknown, not quiet.
+
+- **Sweep:** neighbouring windows overlap by about half, so each covers the other's blind spot. A transmission shorter than a pass (number of windows × dwell) can be missed, and one shorter than about 0.3 s usually is, even on the window being looked at, unless it is strong. A signal found again on later passes is one record with `looks` and `onAirMs` (time observed, not first to last sighting); if a look that should have seen it does not, the next sighting is a new record.
+- **Stopping** puts the centre frequency and sample rate back. A retune, a sample rate change, `source.stop` or selecting another source ends the sweep first, then does what was asked.
+- **Refused** while a decoder or a recording is using the receiver; during a sweep, enabling a decoder or starting a recording is refused. The instant-replay buffer is not a recording: it restarts at every hop.
+- **Studio** shows `SWEEPING` while one runs. It has no controls for either mode.
+
+Tested against a mock `rtl_tcp` that obeys tuning and sample rate. Not tried on a dongle: how long a real tuner takes to settle, and what appears towards the window edges, are unmeasured.
+
+MCP sends the daemon only receive-side requests (read state and history, sweep or watch a window, tune, mode, bandwidth, VFO offset, squelch, gain and sample rate, enable a decoder, record); never `tx.*`, never selecting or loading another source. An open Studio re-reads the state every 2 s, so it shows a change made through MCP within that time.
 
 ---
 
@@ -98,7 +120,7 @@ If a client feeds decoded RF strings directly into an LLM context, a malicious t
 
 ## Curated MCP Tool Surface
 
-The purposes below are the design; what works through the daemon is listed above. `rf_sentinel` answers "not implemented", as does `rf_record_replay` with `--device`.
+The purposes below are the design; what works through the daemon is listed above. `rf_sentinel` and `rf_record_replay` answer "not implemented" with `--device`.
 
 Shipped in `curated_mcp_tools()` (`crates/cq-protocol/src/mcp.rs`) and handled by `cq-sentinel mcp` (`crates/cq-sentinel/src/mcp.rs`):
 
@@ -113,7 +135,7 @@ Shipped in `curated_mcp_tools()` (`crates/cq-protocol/src/mcp.rs`) and handled b
 | `rf_listen` | Squelched demod to WAV/OGG clip path + SNR/CTCSS/RDS metrics. |
 | `rf_satellite` | SGP4 pass predictions for Meteor-M N2-3 / N2-4 (137.9 MHz); needs `latDeg`, `lonDeg` and TLE text. Capture is not implemented. |
 | `rf_job_status` / `rf_job_cancel` | Manage long-running operations without blocking stdio. |
-| `rf_tune` / `rf_vfo` / `rf_record_replay` / `rf_sentinel` / `rf_panel` | Control tuning, shared VFO slices, SigMF replay, watch config, and UI panel (`ui://cq-studio/panel`). |
+| `rf_tune` / `rf_vfo` / `rf_record_replay` / `rf_sentinel` / `rf_panel` | Control tuning, shared VFO slices, SigMF replay, sweep or window watching, and UI panel (`ui://cq-studio/panel`). |
 | `rf_tx_loopback` | Loopback / SigMF-only modulation test (zero RF emitted). |
 
 ---

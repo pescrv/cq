@@ -161,6 +161,19 @@ pub enum BridgeRpcCall {
     #[serde(rename = "decoders.activate")]
     DecodersActivate(DecoderActivateParams),
 
+    // Watching with one receiver. Receive-only; the caller decides when.
+    /// Sweep a range until stopped, noting what is heard in `history.query`.
+    #[serde(rename = "sweep.start")]
+    SweepStart(SweepStartParams),
+    /// Stop sweeping and go back to the previous tuning.
+    #[serde(rename = "sweep.stop")]
+    SweepStop,
+    #[serde(rename = "sweep.status")]
+    SweepStatus,
+    /// Stay on one window, all of whose channels are watched.
+    #[serde(rename = "window.watch")]
+    WindowWatch(WindowWatchParams),
+
     // History. Receive-only: what was heard, and what was being listened to.
     #[serde(rename = "history.query")]
     HistoryQuery(HistoryQueryParams),
@@ -201,6 +214,40 @@ pub struct HistoryQueryParams {
     /// Entries per list, 50 by default and at most 500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// With `endHz`: also report when each part of this range was looked at, and list only
+    /// the signals inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_hz: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_hz: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SweepStartParams {
+    pub start_hz: u64,
+    pub end_hz: u64,
+    /// Time on each window, 500..=60000, 1000 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dwell_ms: Option<u32>,
+    /// 2400000 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate_hz: Option<u32>,
+}
+
+/// Either `centerHz`, or `startHz` and `endHz` to fit in one window.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WindowWatchParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center_hz: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_hz: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_hz: Option<u64>,
+    /// 2400000 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate_hz: Option<u32>,
 }
 
 /// The observer for `satellite.passes`. Never stored or logged.

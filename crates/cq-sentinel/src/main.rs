@@ -14,6 +14,7 @@ mod input;
 mod mcp;
 mod pictures;
 mod satellites;
+mod sentinel_cli;
 mod serve;
 mod serve_decoders;
 mod signals;
@@ -295,6 +296,8 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Watch with the running `serve` daemon's receiver: sweep a range, or hold one window.
+    Sentinel(sentinel_cli::SentinelArgs),
     /// Start native RX-only MCP server over stdio JSON-RPC 2.0.
     Mcp {
         /// Run standalone on this SDR backend (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
@@ -552,6 +555,7 @@ fn main() -> ExitCode {
             log,
             json,
         }),
+        Commands::Sentinel(args) => sentinel_cli::run(&args),
         Commands::Mcp {
             device,
             server,
