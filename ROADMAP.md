@@ -37,13 +37,13 @@ Full table: [README](README.md#current-status). Evidence: [audit](docs/qa/WAVE_1
   - **Scope**: CQ provides the primitives (tune, detect, decode, expose by CLI, API and MCP). Alert rules, summaries and notifications (Telegram, Home Assistant and the like) are built on top, outside CQ.
   4. MCP, sentinel: recent activity, latest picture, status. Answers state what was being listened to and when; silence on a band that was not monitored is not reported as no activity (done on the simulator).
   5. MCP, Studio: tune, change mode and settings, switch activity, start and stop recordings. The open UI reflects each change. Receive only (done on the simulator).
-  6. Secure remote access (`serve` access control is done; MCP over HTTPS is not). The Claude iOS app needs the MCP server reachable over authenticated HTTPS from the internet; a Tailscale-only address is not enough.
+  6. Secure remote access (`serve` access control and [MCP over authenticated HTTP](docs/guides/mcp-safety.md#mcp-over-http) are done; publishing it over HTTPS is not, and no Claude app has been tried against it). The Claude iOS app needs the MCP server reachable over authenticated HTTPS from the internet; a Tailscale-only address is not enough.
   - **Done when**: both example questions, plus a retune of an open Studio, work from a phone and are answered correctly for one week.
 - `cq-protocol` Bridge WS compatibility (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`, `41` RPCs), Thin-Stream (80–300 KB/s LAN/Tailscale), and `rigctl` TCP (:4532).
 - SigMF v1.0.0 streaming + pre-trigger Instant Replay (15–60 s).
 - `cq-sentinel mcp` native stdio/HTTP server (12 curated RX-only tools, async `JobId`, ~4 KB response cap).
 - First wave of clean-room decoders verified against golden oracle (ADS-B, APRS, CW, FT8/FT4, POCSAG, AIS, ACARS).
-- **Access control for `serve`** (done): `Origin` allowlist, loopback `Host` check, and a token (`CQ_SERVE_TOKEN`) required for non-loopback binds ([details](docs/guides/remote-pi-thin-stream.md#access-control)). Item 6 above (MCP over authenticated HTTPS) is still open.
+- **Access control for `serve`** (done): `Origin` allowlist, loopback `Host` check, and a token (`CQ_SERVE_TOKEN`) required for non-loopback binds ([details](docs/guides/remote-pi-thin-stream.md#access-control)). Item 6 above is still open: HTTPS in front of `mcp --http` and a real client.
 - **Gate**: Closed beta with 10–20 real hams across Linux/RPi/macOS/Windows; reproducible `benchmarks/` published vs `WSJT-X`, `Dire Wolf` (WA8LMF TNC Test CD), and `readsb`/`dump1090`.
 
 ### `v0.3` — CQ Studio Desktop Drop-In (Phase 3)
