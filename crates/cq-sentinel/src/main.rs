@@ -221,7 +221,7 @@ enum Commands {
         #[arg(long, default_value_t = 10.0)]
         min_el: f64,
         /// Nominal downlink frequency in Hz.
-        #[arg(long, default_value_t = 137_100_000.0)]
+        #[arg(long, default_value_t = 137_900_000.0)]
         downlink_hz: f64,
         /// Emit JSON output.
         #[arg(long)]
