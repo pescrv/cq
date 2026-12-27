@@ -181,7 +181,12 @@ impl PictureWriter {
 }
 
 /// An 8-bit greyscale (1 channel) or RGB (3) PNG, not compressed: that needs no dependency.
-fn encode_png(width: u32, height: u32, channels: u8, pixels: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn encode_png(
+    width: u32,
+    height: u32,
+    channels: u8,
+    pixels: &[u8],
+) -> io::Result<Vec<u8>> {
     let mut raw = Vec::with_capacity(pixels.len() + height as usize);
     for row in pixels.chunks_exact(width as usize * usize::from(channels)) {
         raw.push(0); // no row filter

@@ -35,8 +35,8 @@ Full table: [README](README.md#current-status). Evidence: [audit](docs/qa/WAVE_1
   2. Events and short history: decoded messages, detected signals (frequency, strength, duration) and pictures are emitted as events; CQ keeps a short history and the last picture with their time.
   3. Two levels of watching with one dongle: a continuous sweep that maps activity over a chosen range (short transmissions can be missed), and a fixed ~2.4 MHz window that reports every signal on any of its channels. Retuning between them, including for satellite passes, is a primitive that the caller drives.
   - **Scope**: CQ provides the primitives (tune, detect, decode, expose by CLI, API and MCP). Alert rules, summaries and notifications (Telegram, Home Assistant and the like) are built on top, outside CQ.
-  4. MCP, sentinel: recent activity, latest picture, status. Answers state what was being listened to and when; silence on a band that was not monitored is not reported as no activity.
-  5. MCP, Studio: tune, change mode and settings, switch activity, start and stop recordings. The open UI reflects each change. Receive only.
+  4. MCP, sentinel: recent activity, latest picture, status. Answers state what was being listened to and when; silence on a band that was not monitored is not reported as no activity (done on the simulator).
+  5. MCP, Studio: tune, change mode and settings, switch activity, start and stop recordings. The open UI reflects each change. Receive only (done on the simulator).
   6. Secure remote access (`serve` access control is done; MCP over HTTPS is not). The Claude iOS app needs the MCP server reachable over authenticated HTTPS from the internet; a Tailscale-only address is not enough.
   - **Done when**: both example questions, plus a retune of an open Studio, work from a phone and are answered correctly for one week.
 - `cq-protocol` Bridge WS compatibility (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`, `41` RPCs), Thin-Stream (80–300 KB/s LAN/Tailscale), and `rigctl` TCP (:4532).

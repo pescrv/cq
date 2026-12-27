@@ -2,7 +2,7 @@
 //! WebSocket client, and the MCP tools answered from the daemon's own state.
 //!
 //! `serve` owns the receiver. Nothing here opens a device, and only the receive-side methods
-//! in [`RX_METHODS`] are ever sent. What was heard earlier comes from `serve`'s history.
+//! in [`RX_METHODS`] are ever sent: none transmits. What was heard earlier comes from `serve`'s history.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
@@ -16,8 +16,8 @@ use crate::access::{Token, SUBPROTOCOL, TOKEN_ENV_VAR};
 use crate::frontend::format_utc;
 use crate::ws::{compute_accept_key, MAX_FRAME_PAYLOAD_BYTES};
 
-/// Every Bridge method this client may send. None transmits, records or changes the source.
-const RX_METHODS: [&str; 8] = [
+/// Every Bridge method this client may send. None transmits or selects another source.
+const RX_METHODS: [&str; 18] = [
     "bridge.ping",
     "engine.getState",
     "tuner.setFrequency",
@@ -26,6 +26,16 @@ const RX_METHODS: [&str; 8] = [
     "vfo.setOffset",
     "decoders.setEnabled",
     "history.query",
+    "history.picture",
+    "radio.setSquelch",
+    "source.setParams",
+    "recorder.start",
+    "recorder.stop",
+    "sigmf.start",
+    "sigmf.stop",
+    "replay.configure",
+    "replay.dumpLast",
+    "recordings.list",
 ];
 
 /// Connecting, and waiting for one answer.
@@ -96,6 +106,18 @@ pub struct Client {
     next_id: u64,
     /// Server events that arrived while waiting for an answer.
     events: Vec<Value>,
+    /// `SIMG` frames received since they were last taken.
+    strips: Vec<Vec<u8>>,
+    strips_wanted: Option<usize>,
+}
+
+impl Endpoint {
+    /// Whether the daemon runs on this machine, so that its files can be read.
+    pub fn is_local(&self) -> bool {
+        (self.host.as_str(), self.port)
+            .to_socket_addrs()
+            .is_ok_and(|mut addrs| addrs.all(|a| a.ip().is_loopback()))
+    }
 }
 
 impl Client {
@@ -171,6 +193,8 @@ impl Client {
             reader,
             next_id: 1,
             events: Vec::new(),
+            strips: Vec::new(),
+            strips_wanted: None,
         })
     }
 
@@ -253,7 +277,13 @@ impl Client {
                 }
                 0x8 => return Err("serve closed the connection".to_string()),
                 0x9 => self.send(0xA, &payload)?,
-                // Pictures and other binary frames are of no use here.
+                // Picture strips are kept; spectrum and audio are of no use here.
+                0x2 if payload.starts_with(b"SIMG") => {
+                    self.strips.push(payload);
+                    if self.strips_wanted == Some(self.strips.len()) {
+                        return Ok(None);
+                    }
+                }
                 _ => {}
             }
         }
@@ -303,13 +333,35 @@ impl Client {
         Ok(std::mem::take(&mut self.events))
     }
 
+    /// The first `count` picture strips that arrive, read for at most `window`.
+    pub fn picture_strips(
+        &mut self,
+        count: usize,
+        window: Duration,
+    ) -> Result<Vec<Vec<u8>>, String> {
+        let deadline = Instant::now() + window;
+        // What arrived before the request was answered is not part of the reply.
+        self.strips.clear();
+        self.strips_wanted = Some(count);
+        while self.strips.len() < count {
+            match self.receive(deadline)? {
+                Some(message) if message.get("event").is_some() => self.events.push(message),
+                Some(_) => {}
+                // A frame may have arrived without a text message following it.
+                None => break,
+            }
+        }
+        self.strips_wanted = None;
+        Ok(std::mem::take(&mut self.strips))
+    }
+
     pub fn state(&mut self) -> Result<Value, String> {
         self.call("engine.getState", &Value::Null)
     }
 }
 
 /// The selected VFO's entry in an `engine.getState` answer.
-fn selected_vfo(state: &Value) -> Option<&Value> {
+pub(crate) fn selected_vfo(state: &Value) -> Option<&Value> {
     state["vfos"]
         .as_array()?
         .iter()
@@ -317,7 +369,7 @@ fn selected_vfo(state: &Value) -> Option<&Value> {
 }
 
 /// Frequency, mode and labels: what every answer about the receiver carries.
-fn tuning(state: &Value) -> Map<String, Value> {
+pub(crate) fn tuning(state: &Value) -> Map<String, Value> {
     let center = state["centerFreq"].as_f64().unwrap_or(0.0);
     let offset = selected_vfo(state)
         .and_then(|v| v["offset"].as_f64())
@@ -341,7 +393,7 @@ fn tuning(state: &Value) -> Map<String, Value> {
     out
 }
 
-fn decoder<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
+pub(crate) fn decoder<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
     state["decoders"]
         .as_array()?
         .iter()
@@ -409,6 +461,10 @@ pub fn status(client: &mut Client) -> Result<Map<String, Value>, String> {
     let others = ping["clients"].as_u64().unwrap_or(1).saturating_sub(1);
     out.insert("otherClients".to_string(), json!(others));
     out.insert("daemonUptimeMs".to_string(), ping["uptimeMs"].clone());
+    out.insert(
+        "activity".to_string(),
+        json!(crate::daemon_studio::activity_of(&state)),
+    );
     out.insert("history".to_string(), json!(HISTORY));
     Ok(out)
 }
@@ -624,8 +680,12 @@ pub fn tune(client: &mut Client, args: &Value) -> Result<Map<String, Value>, Str
                 .round() as u32,
         ),
     };
-    if freq.is_none() && mode.is_none() && bandwidth.is_none() {
-        return Err("nothing to change: pass freqHz, mode or bandwidthHz".to_string());
+    let settings = crate::daemon_studio::Settings::parse(args)?;
+    if freq.is_none() && mode.is_none() && bandwidth.is_none() && settings.is_empty() {
+        return Err(
+            "nothing to change: pass freqHz, mode, bandwidthHz, squelch, squelchDb, gainDb or agc"
+                .to_string(),
+        );
     }
 
     let before = client.state()?;
@@ -681,8 +741,15 @@ pub fn tune(client: &mut Client, args: &Value) -> Result<Map<String, Value>, Str
             })?;
     }
 
+    settings.apply(
+        client,
+        freq.is_some() || mode.is_some() || bandwidth.is_some(),
+    )?;
+
     let after = client.state()?;
     let mut out = tuning(&after);
+    settings.report(&after, &mut out);
+    crate::daemon_studio::report_stopped_decoders(&before, &after, &mut out);
     let previous = tuning(&before);
     out.insert(
         "previous".to_string(),
@@ -806,7 +873,7 @@ pub fn decode(
     Ok(out)
 }
 
-fn unix_now() -> f64 {
+pub(crate) fn unix_now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

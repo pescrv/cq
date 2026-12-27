@@ -26,11 +26,15 @@ A daemon with a token: set `CQ_SERVE_TOKEN` in the environment of `mcp` (there i
 | Tool | Through `serve` |
 | :--- | :--- |
 | `rf_status_and_hardware` | Frequency, VFO, mode, bandwidth, running, `simulated`, enabled decoders with message counts, live counters, recording state, other clients. |
-| `rf_tune` | Tunes the shared receiver and puts the selected VFO on `freqHz` (a VFO offset is reset and reported). `bandwidthHz` and the frequency range are checked by `serve`. |
+| `rf_tune` | Tunes the shared receiver and puts the selected VFO on `freqHz` (a VFO offset is reset and reported). Mode, bandwidth, squelch (`squelch`, `squelchDb`) and gain (`gainDb`, `agc`) can be set alone. Decoders that `serve` stopped because of the change are listed. |
+| `rf_activity` | `get`: "radio" or the decoder the receiver is on, as Studio derives it, with that activity's recent messages. `set`: stops other decoders and tunes to the decoder's channel as Studio does; back to `radio` restores the previous tuning only if this `mcp` process made the switch (`previousTuningRestored`). Refused while recording. |
+| `rf_record_replay` | `status`, `list`, IQ and audio recording start/stop, and the instant-replay buffer. Files stay in the daemon's data directory; MCP cannot delete them or play them back. Studio shows `REC`. |
+| `rf_picture` | The last picture `serve` received, as a PNG image block shrunk to fit. |
 | `rf_decode` | Listens for `durationMs` to the daemon's decoder, inside the captured spectrum, without retuning. A decoder nobody had enabled is enabled for the window and disabled afterwards. |
 | `rf_vfo` (`list`) | The daemon's VFOs. |
 | `rf_history` | What the daemon heard in the last `sinceMinutes` (default 60, up to 24 h): messages, signals, the last picture's details (not the image), and the ranges and channels that were monitored. |
-| `rf_survey_band`, `rf_identify_signal`, `rf_listen` | Not available yet: explicit error, nothing is tuned. |
+| `rf_survey_band`, `rf_identify_signal` | `serve` records a short IQ file, `mcp` analyses and deletes it, so both must run on the same machine. A survey covers one window (80% of the sample rate) per call and retunes only if the range is outside the current one; identify centres the receiver on `freqHz`. The tuning is put back. A retune is refused while something is decoding or recording. |
+| `rf_listen` | Moves the selected VFO (and the receiver if needed) to `freqHz`, records the demodulated audio to a WAV in the daemon's data directory, and puts the receiver back. The WAV is silent if the squelch stayed closed. No CTCSS. |
 
 If `mcp` is killed during `rf_decode`, a decoder it enabled stays enabled until a client disables it.
 
@@ -42,7 +46,7 @@ If `mcp` is killed during `rf_decode`, a decoder it enabled stays enabled until 
 - **Absence:** every answer lists the frequency ranges (`monitored`) and decoder channels (`monitoredDecoders`) received in the period asked about. Silence anywhere else is unknown, not quiet. Messages exist only for decoders that were enabled.
 - **Signals:** detected in the captured window whatever the decoders. One 1 ms (at 2.048 MSPS) FFT every 10 ms, averaged over 160 ms; a signal needs 10 dB over the noise floor in a ~1 kHz bin and lasts while it stays 6 dB over it, with gaps under 2 s joined. Not seen: anything within 6 kHz of the centre (DC spike), outside the usable 80 % of the sample rate, weaker than that, or bursts shorter than about 10 ms. Signals closer than 8 kHz are one record. A narrow carrier of constant level is one record marked `steady`: it may be a receiver spur.
 
-MCP sends the daemon only receive-side requests (read state, tune, mode, bandwidth, VFO offset, enable a decoder); never `tx.*`, recording or source changes.
+MCP sends the daemon only receive-side requests (read state and history, tune, mode, bandwidth, VFO offset, squelch, gain and sample rate, enable a decoder, record); never `tx.*`, never selecting or loading another source. An open Studio re-reads the state every 2 s, so it shows a change made through MCP within that time.
 
 ---
 
@@ -87,20 +91,21 @@ If a client feeds decoded RF strings directly into an LLM context, a malicious t
    - Time-Out Timer (TOT).
    - **500 ms dead-man's switch** — loss of heartbeat immediately drops TX.
 3. **Bounded, deterministic tool outputs:** Decoded tables are deduplicated and capped at `~4 KB` so packet floods cannot exhaust client context windows or hang stdio.
-4. **No priority over an operator (yet):** through the daemon, MCP has the same say as CQ Studio. A request from an assistant retunes the receiver somebody else is listening to; `serve` applies no `DeviceArbiter` priority between its clients. Decoded RF text could try to steer an assistant into doing that, so approve `rf_tune` calls in your MCP client if it matters.
+4. **No priority over an operator (yet):** through the daemon, MCP has the same say as CQ Studio. A request from an assistant retunes the receiver somebody else is listening to; `serve` applies no `DeviceArbiter` priority between its clients. Decoded RF text could try to steer an assistant into doing that, so approve `rf_tune`, `rf_activity`, `rf_listen`, `rf_record_replay` and survey or identify calls in your MCP client if it matters. Recording also fills the disk.
 5. **Local-first transport:** Zero cloud relay, zero accounts, zero telemetry. Run `cq-sentinel mcp` locally or over private Tailscale.
 
 ---
 
-## Curated MCP Tool Surface (12 Capabilities / 14 Tool Names)
+## Curated MCP Tool Surface
 
-The purposes below are the design; what works through the daemon is listed above. `rf_record_replay` and `rf_sentinel` answer "not implemented".
+The purposes below are the design; what works through the daemon is listed above. `rf_sentinel` answers "not implemented", as does `rf_record_replay` with `--device`.
 
 Shipped in `curated_mcp_tools()` (`crates/cq-protocol/src/mcp.rs`) and handled by `cq-sentinel mcp` (`crates/cq-sentinel/src/mcp.rs`):
 
 | Tool | Purpose |
 | :--- | :--- |
 | `rf_history` | What `serve` heard recently: messages, signals, last picture, and what was monitored. |
+| `rf_activity` / `rf_picture` | Studio's current activity and its switch; the last received picture. |
 | `rf_status_and_hardware` | Devices, active leases, Blog V4/USB health, ITU region. |
 | `rf_survey_band` | Range sweep, noise floor, top-K peaks, bandplan labels, deterministic Auto-ID. |
 | `rf_identify_signal` | OBW, PAPR, CTCSS/RDS, Auto-ID, candidate decoders. |

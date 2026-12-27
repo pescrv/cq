@@ -903,6 +903,48 @@ impl ServeState {
         Ok(dir.join(format!("cq-{kind}-{millis}-{pid}-{seq}{extension}")))
     }
 
+    /// The files this daemon (or an earlier one) recorded, newest first.
+    fn list_recordings(&self) -> Result<Value, String> {
+        const MAX_LISTED: usize = 50;
+        let dir = self
+            .data_dir
+            .as_ref()
+            .ok_or_else(|| format!("no data directory: set {DATA_DIR_ENV} to an absolute path"))?;
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => Some(entries),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("cannot read '{}': {e}", dir.display())),
+        };
+        let mut files: Vec<(u64, String, u64)> = entries
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let ours = ["cq-audio-", "cq-iq-", "cq-replay-"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix));
+                let meta = entry.metadata().ok().filter(|m| ours && m.is_file())?;
+                let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+                Some((modified.as_millis() as u64, name, meta.len()))
+            })
+            .collect();
+        files.sort_by(|a, b| b.cmp(a));
+        let total = files.len();
+        let files: Vec<Value> = files
+            .into_iter()
+            .take(MAX_LISTED)
+            .map(|(modified, name, bytes)| {
+                json!({ "name": name, "bytes": bytes, "modifiedMs": modified })
+            })
+            .collect();
+        Ok(json!({
+            "directory": dir.display().to_string(),
+            "total": total,
+            "files": files,
+        }))
+    }
+
     fn start_recorder(&mut self) -> Result<RecordingInfo, String> {
         let path = self.output_path("audio", ".wav")?;
         self.live
@@ -1569,7 +1611,7 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
     response
 }
 
-/// Exhaustively matches all 44 `BridgeRpcCall` variants (no catch-all arm).
+/// Exhaustively matches all 45 `BridgeRpcCall` variants (no catch-all arm).
 #[allow(clippy::too_many_lines)]
 fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcResponse {
     let id = Some(req.id);
@@ -1808,6 +1850,10 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
                 Err(msg) => BridgeRpcResponse::failure(id, msg),
             }
         }
+        BridgeRpcCall::RecordingsList => match state.list_recordings() {
+            Ok(list) => respond(id, list),
+            Err(msg) => BridgeRpcResponse::failure(id, msg),
+        },
         BridgeRpcCall::TxGetStatus => BridgeRpcResponse::success(id, state.tx.clone())
             .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
         BridgeRpcCall::TxConfigure(p) => {
