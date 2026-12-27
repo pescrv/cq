@@ -19,7 +19,7 @@ cq-sentinel serve --device rtl_tcp://127.0.0.1:1234 --freq 100000000
 | SigMF v1.0.0 files | **Works** with files | `sigmf://path` | Local tests and off-air replays |
 | ADALM-Pluto | **Partial** | `pluto://host:port` | Mock `iiod` server only |
 | SpyServer | **Partial** | `spyserver://host:port` | Mock server only |
-| RTL-SDR native USB (`hw-rtlsdr`, default) | **Untested** | none | Rust driver `rtlsdr-nusb`, detected automatically; `hw-rtlsdr-c` selects `librtlsdr` |
+| RTL-SDR native USB (`hw-rtlsdr`, default) | **Partly checked** | `rtlsdr://[index]` | Rust driver `rtlsdr-nusb`, detected automatically; `hw-rtlsdr-c` selects `librtlsdr`. On a Blog V4 Lite (2026-12-27) the upstream driver opened, recorded and tuned but received nothing on FM; the [V4 Lite patch](../../vendor/rtlsdr-nusb/CQ_CHANGES.md) added afterwards was checked on that dongle the same day: FM stations at 98 MHz (also after retuning from HF) and strong UHF signals at 806 and 942 MHz, at lower levels than `rtl_tcp` for the same gain |
 | HackRF One, Airspy R2/Mini/HF+ | **Not yet** | none | Feature-gated code in `cq-hw`, not reachable from `cq-sentinel`, never run on hardware |
 | LimeSDR, BladeRF, USRP, SDRplay | **Not yet** | none | Planned via runtime `libSoapySDR`; untested |
 
@@ -47,7 +47,7 @@ A single RTL-SDR has **one local oscillator (LO)** with roughly **2 MHz** usable
 
 ## What Is Not Verified or Does Not Work Yet
 
-- Native `rtlsdr://` on a physical dongle; HackRF, Airspy and SoapySDR from `cq-sentinel`.
+- Reception over native `rtlsdr://` on any dongle other than the Blog V4 Lite, and HF and weak-signal UHF on that one; HackRF, Airspy and SoapySDR from `cq-sentinel`.
 - Physical PlutoSDR or SpyServer tests; HIL CI runner.
 - Recovery from a hung USB device on real hardware. After a USB hub reset on 2026-12-27 `rtl_tcp` kept a dead handle; `serve` now reports that and reconnects (tested with a fake `rtl_tcp` only), but cannot revive `rtl_tcp` itself, which may need a restart.
 - Satellite pictures from a live pass (Meteor LRPT decodes off-air recordings, see [RFC 0001](../rfcs/0001-meteor-m2-lrpt.md)).
