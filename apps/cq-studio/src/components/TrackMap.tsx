@@ -3,6 +3,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { Qth } from "../lib/qth";
 import type { Track } from "../lib/tracks";
+import { getLang, tr } from "../lib/i18n";
 
 interface TrackMapProps {
   tracks: readonly Track[];
@@ -57,11 +58,9 @@ export default function TrackMap(props: TrackMapProps) {
     const host = hostRef.current;
     if (!host) return;
     // Fractional zoom lets the world be exactly as wide as a world map.
-    const map = L.map(host, { worldCopyJump: true, zoomSnap: world ? 0 : 1 }).setView([20, 0], 1);
+    const map = L.map(host, { worldCopyJump: true, zoomSnap: world ? 0 : 1, zoomControl: false }).setView([20, 0], 1);
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
       // OSM's tile policy requires a Referer.
       referrerPolicy: "strict-origin-when-cross-origin",
     }).addTo(map);
@@ -83,6 +82,22 @@ export default function TrackMap(props: TrackMapProps) {
       heldRef.current = false;
     };
   }, []);
+
+  // The map's own words follow the language; the view stays where it is.
+  const lang = getLang();
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const zoom = L.control.zoom({ zoomInTitle: tr("map.zoomIn"), zoomOutTitle: tr("map.zoomOut") }).addTo(map);
+    const credit = `&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> ${tr("map.contributors")}`;
+    map.attributionControl.addAttribution(credit);
+    return () => {
+      // The map may already be gone.
+      if (mapRef.current !== map) return;
+      zoom.remove();
+      map.attributionControl.removeAttribution(credit);
+    };
+  }, [lang]);
 
   useEffect(() => {
     const map = mapRef.current;

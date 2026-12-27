@@ -5,15 +5,16 @@
  */
 import type { BridgeRemoteState, DecoderStatus, DemodMode } from "../bridge/types";
 import { CHANNEL_WIDTH_HZ } from "./bandSignal";
+import { tr } from "./i18n";
 
 export type TabId = "radio" | "planes" | "ships" | "aprs" | "satellite" | "more";
 
 /** Activities with their own tab. */
-export const TABS: readonly { tab: Exclude<TabId, "radio" | "more">; label: string; module: string }[] = [
-  { tab: "planes", label: "Planes", module: "adsb" },
-  { tab: "ships", label: "Ships", module: "ais" },
-  { tab: "aprs", label: "APRS", module: "aprs" },
-  { tab: "satellite", label: "Satellite", module: "meteor-lrpt" },
+export const TABS: readonly { tab: Exclude<TabId, "radio" | "more">; module: string }[] = [
+  { tab: "planes", module: "adsb" },
+  { tab: "ships", module: "ais" },
+  { tab: "aprs", module: "aprs" },
+  { tab: "satellite", module: "meteor-lrpt" },
 ];
 
 /** Activities listed under "More". NOAA APT is deliberately not offered. */
@@ -36,11 +37,9 @@ export const ADSB_MIN_RATE_HZ = 2_000_000;
 const ADSB_RATE_HZ = 2_048_000;
 
 export function moduleLabel(module: string): string {
-  return (
-    TABS.find((t) => t.module === module)?.label ??
-    MORE.find((m) => m.module === module)?.label ??
-    module.toUpperCase()
-  );
+  const tab = TABS.find((t) => t.module === module)?.tab;
+  if (tab) return tr(`tab.${tab}`);
+  return MORE.find((m) => m.module === module)?.label ?? module.toUpperCase();
 }
 
 export function tabOf(module: string | null): TabId {

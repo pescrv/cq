@@ -1,0 +1,532 @@
+/**
+ * Spanish and English. Technical terms stay as radio amateurs say them (WFM, squelch,
+ * ADS-B, locator). Text sent by the server is shown as it comes.
+ * `{name}` is replaced by the variable of that name.
+ */
+
+export const EN = {
+  "lang.label": "Language",
+
+  "app.simulated": "SIMULATED",
+  "app.simulatedTitle": "Synthetic signal, not off the air",
+  "app.wsUrl": "cq-sentinel WebSocket URL",
+  "app.connect": "Connect",
+  "app.connecting": "Connecting…",
+  "app.retrying": "Retrying in {s} s",
+  "app.cancel": "Cancel",
+  "app.connected": "Connected",
+  "app.connectedTo": "Connected to {url}",
+  "app.startRadio": "Start radio",
+  "app.stopRadio": "Stop radio",
+  "app.dismiss": "Dismiss",
+  "app.dismissError": "Dismiss error",
+  "app.notConnected": "Not connected",
+  "app.invalidUrl": 'Invalid WebSocket URL "{url}". Use ws:// or wss://.',
+  "app.decodeGroup": "Decode this frequency",
+  "app.decodeHere": "Decode here",
+  "app.receiver": "Receiver",
+  "app.stoppedBy": "{name} stopped: {reason}",
+
+  "seek.noSpectrum": "Seek: no spectrum is arriving.",
+  "seek.notFound": "Seek: no other signal found.",
+
+  "tab.nav": "Activity",
+  "tab.radio": "Radio",
+  "tab.planes": "Planes",
+  "tab.ships": "Ships",
+  "tab.aprs": "APRS",
+  "tab.satellite": "Satellite",
+  "tab.more": "More",
+
+  "settings.title": "Settings",
+  "settings.close": "Close",
+  "settings.server": "Server",
+  "settings.serverPreset": "Server preset",
+  "settings.serverAddress": "Server address",
+  "settings.disconnect": "Disconnect",
+  "settings.lowBandwidth": "Low bandwidth",
+  "settings.shortcuts": "Keyboard shortcuts",
+
+  "preset.local": "Local Sidecar (127.0.0.1:5259)",
+  "preset.origin": "Current Origin /ws",
+  "preset.custom": "Custom ws://...",
+
+  "shortcut.step": "Step ({step})",
+  "shortcut.seek": "Seek to next signal",
+  "shortcut.fastStep": "10× step (VFO readout focused)",
+  "shortcut.mute": "Mute",
+  "shortcut.unmute": "Unmute",
+  "shortcut.escape": "Dismiss / Blur",
+
+  "qth.locator": "Locator",
+  "qth.lat": "Lat",
+  "qth.lon": "Lon",
+  "qth.useBrowser": "Use browser location",
+  "qth.clear": "Clear",
+  "qth.needsHttps": "Needs HTTPS or localhost",
+  "qth.notAvailable": "Location not available",
+  "qth.denied": "Location denied",
+  "qth.unavailable": "Location unavailable",
+
+  "theme.section": "Studio theme",
+  "theme.label": "Theme",
+  "theme.preset": "Theme preset",
+  "theme.default": "Default",
+  "theme.custom": "Custom CSS URL…",
+  "theme.customLabel": "Custom CSS theme URL",
+  "theme.apply": "Apply",
+  "theme.reset": "Reset",
+  "theme.loading": "Loading {name}…",
+  "theme.active": "Active: {name}",
+  "theme.ignored": 'Ignored unsafe ?theme= URL "{url}".',
+  "theme.invalid": "Invalid theme URL. Use https://, http://localhost / http://127.0.0.1, or a relative .css path.",
+  "theme.noHead": "Document head is unavailable.",
+  "theme.loadFailed": 'Failed to load stylesheet from "{url}". Default UI preserved.',
+  "theme.failed": "Failed to apply theme.",
+
+  "vfo.frequency": "Frequency in MHz",
+  "vfo.seekPrevTitle": "Seek previous station (Shift+←)",
+  "vfo.seekNextTitle": "Seek next station (Shift+→)",
+  "vfo.seekPrev": "Seek previous station",
+  "vfo.seekNext": "Seek next station",
+  "vfo.decrease": "Decrease frequency by {step}",
+  "vfo.increase": "Increase frequency by {step}",
+  "vfo.step": "Frequency step size",
+  "vfo.mode": "Demodulation mode",
+  "vfo.audioOff": "Audio off",
+  "vfo.audioOn": "Audio on",
+  "vfo.muted": "Muted",
+  "vfo.volume": "Audio volume",
+  "vfo.squelch": "Squelch",
+  "vfo.squelchLevel": "Squelch threshold in dBFS",
+  "vfo.rfGain": "RF Gain",
+  "vfo.rfGainControl": "RF gain control",
+
+  "smeter.label": "Signal strength",
+
+  "spectrum.freeze": "Freeze",
+  "spectrum.resume": "Resume",
+  "spectrum.autoDb": "Auto dB",
+  "spectrum.auto": "Auto",
+  "spectrum.colormap": "Waterfall colormap",
+  "spectrum.range": "Waterfall dynamic range preset",
+  "spectrum.stopped": "Radio stopped",
+  "spectrum.none": "No spectrum",
+  "spectrum.disconnected": "Disconnected",
+  "spectrum.aria": "RF spectrum and waterfall centred at {center}, span {span} MHz, {frames} frames. Click to tune.",
+  "spectrum.frozen": "Frozen",
+  "spectrum.band": "Band spectrum",
+  "range.wide": "Wide",
+  "range.standard": "Standard",
+  "range.strong": "Strong",
+  "range.weak": "Weak",
+  "colormap.classic": "Classic",
+  "colormap.grayscale": "Grayscale",
+
+  "bookmarks.section": "Frequency bookmarks",
+  "bookmarks.add": "Add frequency bookmark",
+  "bookmarks.name": "Name",
+  "bookmarks.nameLabel": "Bookmark label",
+  "bookmarks.freq": "MHz or Hz",
+  "bookmarks.freqLabel": "Bookmark frequency",
+  "bookmarks.mode": "Bookmark demodulation mode",
+  "bookmarks.submit": "Add",
+  "bookmarks.invalidFreq": "Invalid frequency",
+  "bookmarks.invalid": "Invalid bookmark: provide a label, frequency (0–6 GHz), and mode.",
+  "bookmarks.exists": "Bookmark already exists for {freq} MHz {mode}.",
+  "bookmarks.presets": "ITU Region 1 quick-jump presets",
+  "bookmarks.tune": "Tune {name}",
+  "bookmarks.tuneSaved": "Tune saved bookmark {name}",
+  "bookmarks.removeNamed": "Remove bookmark {name}",
+  "bookmarks.remove": "Remove bookmark",
+  "bookmarks.close": "Close bookmark form",
+  "bookmarks.saveThis": "Save this frequency",
+  "bookmarks.save": "+ Save",
+  "bookmark.preset-fm-99-9": "FM Broadcast",
+  "bookmark.preset-air-118-0": "Airband Low",
+  "bookmark.preset-air-121-5": "Airband Guard",
+  "bookmark.preset-2m-calling": "2m FM Calling",
+
+  "diag.section": "Session diagnostics",
+  "diag.title": "Diagnostics",
+  "diag.noRtt": "no RTT",
+  "diag.copiedText": "Copied text",
+  "diag.copiedJson": "Copied JSON",
+  "diag.copyUnavailable": "Copy unavailable",
+  "diag.copySnapshot": "Copy snapshot",
+  "diag.copyJson": "Copy JSON",
+  "diag.textTitle": "Copy secret-free diagnostics report as text",
+  "diag.jsonTitle": "Copy secret-free diagnostics snapshot as JSON",
+  "diag.preview": "Sanitized diagnostics report preview",
+  "conn.disconnected": "disconnected",
+  "conn.connecting": "connecting",
+  "conn.connected": "connected",
+  "conn.reconnecting": "reconnecting",
+  "conn.error": "error",
+
+  "view.receive": "Receive",
+  "view.listening": "Listening",
+  "view.notListening": "Not listening",
+  "view.ago": "{age} ago",
+  "view.signal": "Signal",
+  "view.noSignal": "No signal",
+  "view.clear": "Clear",
+  "view.flight": "Flight",
+  "view.ship": "Ship",
+  "view.station": "Station",
+  "view.altFt": "Alt ft",
+  "view.heading": "Hdg",
+  "view.type": "Type",
+  "view.text": "Text",
+  "view.bearing": "Brg",
+  "view.age": "Age",
+  "view.message": "Message",
+  "view.aircraft": "{n} aircraft",
+  "view.ships": "{n} ships",
+  "view.oneShip": "{n} ship",
+  "view.stations": "{n} stations",
+  "view.oneStation": "{n} station",
+  "view.messages": "{n} messages",
+  "view.oneMessage": "{n} message",
+
+  "sat.setQth": "Set QTH for pass times",
+  "sat.update": "Update cq-sentinel for pass times",
+  "sat.noTimes": "No pass times",
+  "sat.computing": "Computing passes…",
+  "sat.passes": "Passes · 48 h",
+  "sat.notUpdating": "not updating",
+  "sat.satellite": "Satellite",
+  "sat.min": "Min",
+  "sat.max": "Max",
+  "sat.tune": "Tune {freq} MHz",
+  "sat.none": "No passes in 48 h",
+  "sat.in": "in {span}",
+  "sat.left": "{span} left",
+  "sat.fetching": "fetching TLE…",
+  "sat.noTle": "no TLE · check the server's internet",
+  "sat.unusable": "TLE {days} d old, unusable",
+  "sat.stale": "TLE {days} d old",
+
+  "map.zoomIn": "Zoom in",
+  "map.zoomOut": "Zoom out",
+  "map.contributors": "contributors",
+
+  "image.title": "Image",
+  "image.live": "Live",
+  "image.liveLabel": "Return to live satellite imagery canvas",
+  "image.save": "Save",
+  "image.saveLabel": "Save current satellite imagery frame to history",
+  "image.export": "Export PNG",
+  "image.exportLabel": "Export satellite imagery as PNG",
+  "image.clear": "Clear",
+  "image.clearLabel": "Clear satellite imagery canvas",
+  "image.canvas": "Satellite image {width} by {height} pixels",
+  "image.waiting": "Satellite image, nothing received",
+  "image.capture": "Saved capture {seq}, {width} by {height} pixels",
+  "image.none": "No image",
+  "image.history": "Image history",
+  "image.historyCount": "History {n}/{max} · {size}",
+  "image.clearHistory": "Clear history",
+  "image.clearHistoryLabel": "Clear all saved captures",
+  "image.preview": "Preview {name}",
+  "image.remove": "Remove capture {seq}",
+
+  "error.unreachable": "Radio unreachable: {detail}",
+  "error.socket": "Cannot connect to {url}",
+  "error.timeout": "The server did not answer: {method}",
+
+  "decode.noBearing": "No bearing",
+  "decode.crc": "CRC error",
+};
+
+export type Key = keyof typeof EN;
+export type Lang = "en" | "es";
+
+export const ES: Record<Key, string> = {
+  "lang.label": "Idioma",
+
+  "app.simulated": "SIMULADO",
+  "app.simulatedTitle": "Señal sintética, no es del aire",
+  "app.wsUrl": "URL WebSocket de cq-sentinel",
+  "app.connect": "Conectar",
+  "app.connecting": "Conectando…",
+  "app.retrying": "Reintento en {s} s",
+  "app.cancel": "Cancelar",
+  "app.connected": "Conectado",
+  "app.connectedTo": "Conectado a {url}",
+  "app.startRadio": "Arrancar radio",
+  "app.stopRadio": "Parar radio",
+  "app.dismiss": "Descartar",
+  "app.dismissError": "Descartar error",
+  "app.notConnected": "Sin conexión",
+  "app.invalidUrl": 'URL WebSocket no válida "{url}". Usa ws:// o wss://.',
+  "app.decodeGroup": "Decodificar esta frecuencia",
+  "app.decodeHere": "Decodificar aquí",
+  "app.receiver": "Receptor",
+  "app.stoppedBy": "{name} detenido: {reason}",
+
+  "seek.noSpectrum": "Búsqueda: no llega espectro.",
+  "seek.notFound": "Búsqueda: no hay otra señal.",
+
+  "tab.nav": "Actividad",
+  "tab.radio": "Radio",
+  "tab.planes": "Aviones",
+  "tab.ships": "Barcos",
+  "tab.aprs": "APRS",
+  "tab.satellite": "Satélite",
+  "tab.more": "Más",
+
+  "settings.title": "Ajustes",
+  "settings.close": "Cerrar",
+  "settings.server": "Servidor",
+  "settings.serverPreset": "Servidor predefinido",
+  "settings.serverAddress": "Dirección del servidor",
+  "settings.disconnect": "Desconectar",
+  "settings.lowBandwidth": "Poco ancho de banda",
+  "settings.shortcuts": "Atajos de teclado",
+
+  "preset.local": "Local (127.0.0.1:5259)",
+  "preset.origin": "Este origen /ws",
+  "preset.custom": "Otro ws://...",
+
+  "shortcut.step": "Paso ({step})",
+  "shortcut.seek": "Buscar la siguiente señal",
+  "shortcut.fastStep": "Paso 10× (con el dial enfocado)",
+  "shortcut.mute": "Silenciar",
+  "shortcut.unmute": "Activar sonido",
+  "shortcut.escape": "Descartar / Desenfocar",
+
+  "qth.locator": "Locator",
+  "qth.lat": "Lat",
+  "qth.lon": "Lon",
+  "qth.useBrowser": "Usar ubicación del navegador",
+  "qth.clear": "Borrar",
+  "qth.needsHttps": "Requiere HTTPS o localhost",
+  "qth.notAvailable": "Ubicación no disponible",
+  "qth.denied": "Ubicación denegada",
+  "qth.unavailable": "No se pudo obtener la ubicación",
+
+  "theme.section": "Tema de Studio",
+  "theme.label": "Tema",
+  "theme.preset": "Tema predefinido",
+  "theme.default": "Por defecto",
+  "theme.custom": "URL de CSS propia…",
+  "theme.customLabel": "URL del tema CSS",
+  "theme.apply": "Aplicar",
+  "theme.reset": "Restablecer",
+  "theme.loading": "Cargando {name}…",
+  "theme.active": "Activo: {name}",
+  "theme.ignored": 'URL ?theme= no segura, ignorada: "{url}".',
+  "theme.invalid": "URL de tema no válida. Usa https://, http://localhost / http://127.0.0.1 o una ruta .css relativa.",
+  "theme.noHead": "El documento no tiene cabecera.",
+  "theme.loadFailed": 'No se pudo cargar la hoja de estilos "{url}". Se mantiene el tema por defecto.',
+  "theme.failed": "No se pudo aplicar el tema.",
+
+  "vfo.frequency": "Frecuencia en MHz",
+  "vfo.seekPrevTitle": "Buscar emisora anterior (Shift+←)",
+  "vfo.seekNextTitle": "Buscar emisora siguiente (Shift+→)",
+  "vfo.seekPrev": "Buscar emisora anterior",
+  "vfo.seekNext": "Buscar emisora siguiente",
+  "vfo.decrease": "Bajar la frecuencia {step}",
+  "vfo.increase": "Subir la frecuencia {step}",
+  "vfo.step": "Paso de sintonía",
+  "vfo.mode": "Modo de demodulación",
+  "vfo.audioOff": "Audio apagado",
+  "vfo.audioOn": "Audio activo",
+  "vfo.muted": "Silenciado",
+  "vfo.volume": "Volumen",
+  "vfo.squelch": "Squelch",
+  "vfo.squelchLevel": "Umbral de squelch en dBFS",
+  "vfo.rfGain": "Ganancia RF",
+  "vfo.rfGainControl": "Control de ganancia RF",
+
+  "smeter.label": "Intensidad de señal",
+
+  "spectrum.freeze": "Congelar",
+  "spectrum.resume": "Reanudar",
+  "spectrum.autoDb": "Auto dB",
+  "spectrum.auto": "Auto",
+  "spectrum.colormap": "Colores de la cascada",
+  "spectrum.range": "Rango dinámico de la cascada",
+  "spectrum.stopped": "Radio parada",
+  "spectrum.none": "Sin espectro",
+  "spectrum.disconnected": "Desconectado",
+  "spectrum.aria": "Espectro y cascada de RF centrados en {center}, ancho {span} MHz, {frames} tramas. Clic para sintonizar.",
+  "spectrum.frozen": "Congelado",
+  "spectrum.band": "Espectro de la banda",
+  "range.wide": "Amplio",
+  "range.standard": "Normal",
+  "range.strong": "Señales fuertes",
+  "range.weak": "Señales débiles",
+  "colormap.classic": "Clásico",
+  "colormap.grayscale": "Grises",
+
+  "bookmarks.section": "Frecuencias guardadas",
+  "bookmarks.add": "Añadir frecuencia",
+  "bookmarks.name": "Nombre",
+  "bookmarks.nameLabel": "Nombre de la frecuencia",
+  "bookmarks.freq": "MHz o Hz",
+  "bookmarks.freqLabel": "Frecuencia a guardar",
+  "bookmarks.mode": "Modo de la frecuencia",
+  "bookmarks.submit": "Añadir",
+  "bookmarks.invalidFreq": "Frecuencia no válida",
+  "bookmarks.invalid": "Faltan datos: nombre, frecuencia (0–6 GHz) y modo.",
+  "bookmarks.exists": "Ya está guardada {freq} MHz {mode}.",
+  "bookmarks.presets": "Accesos rápidos ITU Región 1",
+  "bookmarks.tune": "Sintonizar {name}",
+  "bookmarks.tuneSaved": "Sintonizar la guardada {name}",
+  "bookmarks.removeNamed": "Eliminar {name}",
+  "bookmarks.remove": "Eliminar",
+  "bookmarks.close": "Cerrar el formulario",
+  "bookmarks.saveThis": "Guardar esta frecuencia",
+  "bookmarks.save": "+ Guardar",
+  "bookmark.preset-fm-99-9": "Radio FM",
+  "bookmark.preset-air-118-0": "Banda aérea",
+  "bookmark.preset-air-121-5": "Emergencia aérea",
+  "bookmark.preset-2m-calling": "Llamada FM 2 m",
+
+  "diag.section": "Diagnóstico de la sesión",
+  "diag.title": "Diagnóstico",
+  "diag.noRtt": "sin RTT",
+  "diag.copiedText": "Texto copiado",
+  "diag.copiedJson": "JSON copiado",
+  "diag.copyUnavailable": "No se puede copiar",
+  "diag.copySnapshot": "Copiar informe",
+  "diag.copyJson": "Copiar JSON",
+  "diag.textTitle": "Copiar el informe sin secretos como texto",
+  "diag.jsonTitle": "Copiar el informe sin secretos como JSON",
+  "diag.preview": "Vista del informe de diagnóstico",
+  "conn.disconnected": "desconectado",
+  "conn.connecting": "conectando",
+  "conn.connected": "conectado",
+  "conn.reconnecting": "reconectando",
+  "conn.error": "error",
+
+  "view.receive": "Recibir",
+  "view.listening": "Escuchando",
+  "view.notListening": "Sin escuchar",
+  "view.ago": "hace {age}",
+  "view.signal": "Señal",
+  "view.noSignal": "Sin señal",
+  "view.clear": "Borrar",
+  "view.flight": "Vuelo",
+  "view.ship": "Barco",
+  "view.station": "Estación",
+  "view.altFt": "Alt ft",
+  "view.heading": "Rumbo",
+  "view.type": "Tipo",
+  "view.text": "Texto",
+  "view.bearing": "Az",
+  "view.age": "Edad",
+  "view.message": "Mensaje",
+  "view.aircraft": "{n} aeronaves",
+  "view.ships": "{n} barcos",
+  "view.oneShip": "{n} barco",
+  "view.stations": "{n} estaciones",
+  "view.oneStation": "{n} estación",
+  "view.messages": "{n} mensajes",
+  "view.oneMessage": "{n} mensaje",
+
+  "sat.setQth": "Poner QTH para ver los pases",
+  "sat.update": "Actualiza cq-sentinel para ver los pases",
+  "sat.noTimes": "Sin horarios de pases",
+  "sat.computing": "Calculando pases…",
+  "sat.passes": "Pases · 48 h",
+  "sat.notUpdating": "sin actualizar",
+  "sat.satellite": "Satélite",
+  "sat.min": "Min",
+  "sat.max": "Máx",
+  "sat.tune": "Sintonizar {freq} MHz",
+  "sat.none": "Sin pases en 48 h",
+  "sat.in": "en {span}",
+  "sat.left": "quedan {span}",
+  "sat.fetching": "descargando TLE…",
+  "sat.noTle": "sin TLE · revisa internet en el servidor",
+  "sat.unusable": "TLE de hace {days} d, inservible",
+  "sat.stale": "TLE de hace {days} d",
+
+  "map.zoomIn": "Acercar",
+  "map.zoomOut": "Alejar",
+  "map.contributors": "colaboradores",
+
+  "image.title": "Imagen",
+  "image.live": "En vivo",
+  "image.liveLabel": "Volver a la imagen en vivo",
+  "image.save": "Guardar",
+  "image.saveLabel": "Guardar la imagen actual en el historial",
+  "image.export": "Exportar PNG",
+  "image.exportLabel": "Exportar la imagen de satélite como PNG",
+  "image.clear": "Borrar",
+  "image.clearLabel": "Borrar la imagen de satélite",
+  "image.canvas": "Imagen de satélite de {width} por {height} píxeles",
+  "image.waiting": "Imagen de satélite, nada recibido",
+  "image.capture": "Captura {seq}, {width} por {height} píxeles",
+  "image.none": "Sin imagen",
+  "image.history": "Historial de imágenes",
+  "image.historyCount": "Historial {n}/{max} · {size}",
+  "image.clearHistory": "Vaciar historial",
+  "image.clearHistoryLabel": "Borrar todas las capturas guardadas",
+  "image.preview": "Ver {name}",
+  "image.remove": "Eliminar captura {seq}",
+
+  "error.unreachable": "Radio inaccesible: {detail}",
+  "error.socket": "No se puede conectar a {url}",
+  "error.timeout": "El servidor no respondió: {method}",
+
+  "decode.noBearing": "Sin marcación",
+  "decode.crc": "Error de CRC",
+};
+
+export const DICTIONARIES: Record<Lang, Record<Key, string>> = { en: EN, es: ES };
+
+export const LANG_STORAGE_KEY = "cq-studio.lang.v1";
+
+/** A stored choice wins; otherwise the first browser language: Spanish, or English. */
+export function resolveLang(stored: string | null, browser: readonly string[]): Lang {
+  if (stored === "en" || stored === "es") return stored;
+  return browser[0]?.toLowerCase().startsWith("es") ? "es" : "en";
+}
+
+let current: Lang = "en";
+const listeners = new Set<() => void>();
+
+export const getLang = (): Lang => current;
+
+export function subscribeLang(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function apply(lang: Lang) {
+  current = lang;
+  if (typeof document !== "undefined") document.documentElement.lang = lang;
+  listeners.forEach((listener) => listener());
+}
+
+/** Once, before the first render. */
+export function initLang(storage: Pick<Storage, "getItem">, browser: readonly string[]): void {
+  let stored: string | null = null;
+  try {
+    stored = storage.getItem(LANG_STORAGE_KEY);
+  } catch {
+    /* storage blocked */
+  }
+  apply(resolveLang(stored, browser));
+}
+
+/** The user's choice, remembered. */
+export function setLang(lang: Lang, storage: Pick<Storage, "setItem">): void {
+  try {
+    storage.setItem(LANG_STORAGE_KEY, lang);
+  } catch {
+    /* storage full or blocked */
+  }
+  apply(lang);
+}
+
+export function tr(key: Key, vars?: Record<string, string | number>): string {
+  const text = DICTIONARIES[current][key];
+  return vars ? text.replace(/\{(\w+)\}/g, (whole, name) => String(vars[name] ?? whole)) : text;
+}

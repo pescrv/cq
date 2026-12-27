@@ -10,6 +10,7 @@ import {
 } from "../lib/satellite";
 import type { Track } from "../lib/tracks";
 import TrackMap from "./TrackMap";
+import { tr } from "../lib/i18n";
 
 /** The satellites move about 35 km in this long. */
 const POLL_MS = 5000;
@@ -96,7 +97,7 @@ export default function SatellitePanel(props: SatellitePanelProps) {
     return (
       <section className="panel sat-state">
         <button type="button" className="btn btn-primary" onClick={props.onSetQth}>
-          Set QTH for pass times
+          {tr("sat.setQth")}
         </button>
       </section>
     );
@@ -104,7 +105,7 @@ export default function SatellitePanel(props: SatellitePanelProps) {
   if (unsupported || !report) {
     return (
       <section className="panel sat-state muted" role="status">
-        {unsupported ? "Update cq-sentinel for pass times" : failed ? "No pass times" : "Computing passes…"}
+        {tr(unsupported ? "sat.update" : failed ? "sat.noTimes" : "sat.computing")}
       </section>
     );
   }
@@ -125,8 +126,8 @@ export default function SatellitePanel(props: SatellitePanelProps) {
       </section>
       <section className="panel panel-log">
         <div className="panel-header">
-          <span>Passes · 48 h</span>
-          {failed && <span className="text-danger">not updating</span>}
+          <span>{tr("sat.passes")}</span>
+          {failed && <span className="text-danger">{tr("sat.notUpdating")}</span>}
         </div>
         {notes.map((n) => (
           <div className="sat-note" key={n.id} title={n.detail}>
@@ -137,10 +138,10 @@ export default function SatellitePanel(props: SatellitePanelProps) {
           <table className="sat-passes">
             <thead>
               <tr>
-                <th scope="col">Satellite</th>
+                <th scope="col">{tr("sat.satellite")}</th>
                 <th scope="col">AOS</th>
-                <th scope="col">Min</th>
-                <th scope="col">Max</th>
+                <th scope="col">{tr("sat.min")}</th>
+                <th scope="col">{tr("sat.max")}</th>
                 <th scope="col" />
               </tr>
             </thead>
@@ -158,7 +159,7 @@ export default function SatellitePanel(props: SatellitePanelProps) {
                     }}
                   >
                     <td>
-                      <button type="button" className="row-select" title={`Tune ${(p.freqHz / 1e6).toFixed(3)} MHz`}>
+                      <button type="button" className="row-select" title={tr("sat.tune", { freq: (p.freqHz / 1e6).toFixed(3) })}>
                         {p.name.replace("-M", "")}
                       </button>
                     </td>
@@ -173,7 +174,7 @@ export default function SatellitePanel(props: SatellitePanelProps) {
           </table>
         </div>
         {passes.length === 0 && report.satellites.some((s) => s.position) && (
-          <div className="sat-note muted">No passes in 48 h</div>
+          <div className="sat-note muted">{tr("sat.none")}</div>
         )}
       </section>
     </div>

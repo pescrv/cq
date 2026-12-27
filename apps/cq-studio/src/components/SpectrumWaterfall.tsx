@@ -27,6 +27,7 @@ import {
   type WaterfallPreferences,
   type WaterfallRangePresetId,
 } from "../lib/waterfallPresets";
+import { tr } from "../lib/i18n";
 
 export interface SpectrumWaterfallProps {
   sfft: SFFT | null;
@@ -390,10 +391,12 @@ export default function SpectrumWaterfall({
   };
 
   const spectrumAriaLabel = displaySfft
-    ? `${simulated ? "SIMULATED " : ""}${isFrozen ? "Frozen" : "Live"} RF spectrum and waterfall centered at ${formatAxisFreqMhz(displaySfft.centerFreqHz)}, span ${(displaySfft.sampleRateHz / 1_000_000).toFixed(3)} MHz, ${displaySfft.binCount} FFT bins, ${frameCount} frames${vfoBandwidthHz > 0 ? `, VFO offset ${Math.round(vfoOffsetHz)} Hz with ${Math.round(vfoBandwidthHz)} Hz bandwidth` : ""}. Click to tune.`
-    : isConnected
-      ? "RF spectrum and waterfall connected, awaiting live SFFT frames"
-      : "RF spectrum and waterfall offline, awaiting connection to cq-sentinel serve";
+    ? `${simulated ? `${tr("app.simulated")} ` : ""}${isFrozen ? `${tr("spectrum.frozen")}. ` : ""}${tr("spectrum.aria", {
+        center: formatAxisFreqMhz(displaySfft.centerFreqHz),
+        span: (displaySfft.sampleRateHz / 1_000_000).toFixed(3),
+        frames: frameCount,
+      })}`
+    : tr(isConnected ? "spectrum.none" : "spectrum.disconnected");
 
   return (
     <section className="panel panel-spectrum">
@@ -405,35 +408,35 @@ export default function SpectrumWaterfall({
           disabled={!isConnected || !displaySfft}
           onClick={handleToggleFreeze}
         >
-          {isFrozen ? "Resume" : "Freeze"}
+          {tr(isFrozen ? "spectrum.resume" : "spectrum.freeze")}
         </button>
         <button type="button" className="btn btn-xs" disabled={!isConnected || !sfft} onClick={handleAutoRange}>
-          Auto dB
+          {tr("spectrum.autoDb")}
         </button>
         <select
           className="select-mono spectrum-select"
-          aria-label="Waterfall colormap"
+          aria-label={tr("spectrum.colormap")}
           value={prefs.colormap}
           onChange={(e) => handleColormapChange(e.target.value as WaterfallColormapId)}
         >
           {WATERFALL_COLORMAPS.map((cm) => (
             <option key={cm.id} value={cm.id}>
-              {cm.label}
+              {cm.id === "classic" || cm.id === "grayscale" ? tr(`colormap.${cm.id}`) : cm.label}
             </option>
           ))}
         </select>
         <select
           className="select-mono spectrum-select"
-          aria-label="Waterfall dynamic range preset"
+          aria-label={tr("spectrum.range")}
           value={autoRange ? "auto" : prefs.rangePreset}
           onChange={(e) => handleRangePresetChange(e.target.value as WaterfallRangePresetId)}
         >
           {autoRange && (
-            <option value="auto">Auto</option>
+            <option value="auto">{tr("spectrum.auto")}</option>
           )}
           {WATERFALL_RANGE_PRESETS.map((preset) => (
             <option key={preset.id} value={preset.id}>
-              {preset.label}
+              {tr(`range.${preset.id}`)}
             </option>
           ))}
         </select>
@@ -458,7 +461,7 @@ export default function SpectrumWaterfall({
 
         {(!isConnected || !displaySfft) && (
           <div className="spectrum-empty">
-            <p className="offline-title">{stopped ? "Radio stopped" : isConnected ? "No spectrum" : "Disconnected"}</p>
+            <p className="offline-title">{tr(stopped ? "spectrum.stopped" : isConnected ? "spectrum.none" : "spectrum.disconnected")}</p>
           </div>
         )}
       </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CqBridgeClient } from "./bridge/client";
 import type {
   BridgeBinaryFrame,
@@ -66,6 +66,7 @@ import {
   resolveDefaultWsUrl,
   validateWsUrl,
 } from "./lib/wsUrl";
+import { getLang, setLang, subscribeLang, tr, type Lang } from "./lib/i18n";
 
 /** How long a seek waits for settled spectrum lines on one frequency. */
 const SEEK_FRAME_TIMEOUT_MS = 4000;
@@ -128,6 +129,8 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
 }
 
 export default function App() {
+  // Every string below follows the language: a change renders the whole tree again.
+  const lang = useSyncExternalStore(subscribeLang, getLang);
   const clientRef = useRef<CqBridgeClient | null>(null);
   /** Server of the current connection. */
   const urlRef = useRef("");
@@ -274,7 +277,7 @@ export default function App() {
     if (!validatedUrl) {
       setConnState("error");
       setConnDetail("invalid URL");
-      setLastError(`Invalid WebSocket URL "${url}". Use ws:// or wss://.`);
+      setLastError(tr("app.invalidUrl", { url }));
       return;
     }
 
@@ -349,7 +352,7 @@ export default function App() {
             if (typeof data.message === "string") {
               setLastError(
                 typeof data.decoder === "string" && typeof data.reason === "string"
-                  ? `${moduleLabel(data.decoder)} stopped: ${data.reason}`
+                  ? tr("app.stoppedBy", { name: moduleLabel(data.decoder), reason: data.reason })
                   : data.message,
               );
             }
@@ -590,7 +593,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inRadio, isConnected]);
 
-  const backLabel = radio ? `← ${formatFreqShortMhz(radio.stationHz)} MHz` : "← Radio";
+  const backLabel = radio ? `← ${formatFreqShortMhz(radio.stationHz)} MHz` : `← ${tr("tab.radio")}`;
   const decodable = VFO_MODULES.filter((m) => decoders.some((d) => d.module === m));
 
   const activeVfo = engineState?.vfos.find((v) => v.name === engineState.selectedVfo);
@@ -701,7 +704,7 @@ export default function App() {
     try {
       const here = await averageAt(null);
       if (!here) {
-        if (!cancelled) setLastError("Seek: no spectrum is arriving.");
+        if (!cancelled) setLastError(tr("seek.noSpectrum"));
         return;
       }
       let target = nextStation(findStations(here, mode), startHz + offsetHz, direction, guardHz);
@@ -725,7 +728,7 @@ export default function App() {
         await client.tune(target - offsetHz, vfo);
       } else {
         if (moved) await client.tune(startHz, vfo);
-        setLastError("Seek: no other signal found.");
+        setLastError(tr("seek.notFound"));
       }
     } catch (err) {
       setLastError(err instanceof Error ? err.message : String(err));
@@ -813,8 +816,8 @@ export default function App() {
   const waiting = connState === "connecting" || connState === "reconnecting";
   const retryLabel =
     retryDeadlineMs !== null && retryRemainingMs !== null
-      ? `Retrying in ${Math.ceil(retryRemainingMs / 1000)} s`
-      : "Connecting…";
+      ? tr("app.retrying", { s: Math.ceil(retryRemainingMs / 1000) })
+      : tr("app.connecting");
 
   const connectionForm = (label: string) => (
     <form
@@ -846,7 +849,7 @@ export default function App() {
       )}
       {offline && (
         <button type="submit" className="btn btn-primary">
-          Connect
+          {tr("app.connect")}
         </button>
       )}
     </form>
@@ -858,8 +861,8 @@ export default function App() {
         <div className="brand">
           <img className="brand-mark" src="./cq-mark.svg" alt="CQ" width={28} height={28} />
           {isSimulated && (
-            <span className="badge badge-simulated" role="status" title="Synthetic signal, not off the air">
-              SIMULATED
+            <span className="badge badge-simulated" role="status" title={tr("app.simulatedTitle")}>
+              {tr("app.simulated")}
             </span>
           )}
         </div>
@@ -876,27 +879,27 @@ export default function App() {
         )}
 
         <div className="conn-controls">
-          {offline && connectionForm("cq-sentinel WebSocket URL")}
+          {offline && connectionForm(tr("app.wsUrl"))}
           {waiting && (
             <>
               <span className="conn-wait mono" role="status">
                 {retryLabel}
               </span>
               <button type="button" className="btn" onClick={handleDisconnect}>
-                Cancel
+                {tr("app.cancel")}
               </button>
             </>
           )}
           {isConnected && (
             <>
-              <span className="conn-dot" role="status" aria-label="Connected" title={`Connected to ${urlRef.current}`} />
+              <span className="conn-dot" role="status" aria-label={tr("app.connected")} title={tr("app.connectedTo", { url: urlRef.current })} />
               {engineState?.running ? (
                 <button type="button" className="btn" onClick={() => void handleStopSource()}>
-                  Stop radio
+                  {tr("app.stopRadio")}
                 </button>
               ) : (
                 <button type="button" className="btn btn-primary" onClick={handleStartSource}>
-                  Start radio
+                  {tr("app.startRadio")}
                 </button>
               )}
             </>
@@ -905,8 +908,8 @@ export default function App() {
             type="button"
             className="btn"
             aria-haspopup="dialog"
-            aria-label="Settings"
-            title="Settings"
+            aria-label={tr("settings.title")}
+            title={tr("settings.title")}
             onClick={() => setSettingsOpen(true)}
           >
             ⚙
@@ -921,9 +924,9 @@ export default function App() {
             type="button"
             className="btn btn-xs"
             onClick={() => setLastError(null)}
-            aria-label="Dismiss error"
+            aria-label={tr("app.dismissError")}
           >
-            Dismiss
+            {tr("app.dismiss")}
           </button>
         </div>
       )}
@@ -943,7 +946,7 @@ export default function App() {
           onTune={handleTune}
         />
 
-        <section className="panel panel-vfo" aria-label="Receiver">
+        <section className="panel panel-vfo" aria-label={tr("app.receiver")}>
           <SMeter
             smtr={isSourceRunning ? lastSmtr : null}
             squelchEnabled={engineState?.radio.squelchEnabled}
@@ -979,8 +982,8 @@ export default function App() {
             onSelectBookmark={handleSelectBookmark}
           />
           {decodable.length > 0 && (
-            <div className="decode-row" role="group" aria-label="Decode this frequency">
-              <span className="decode-label">Decode here</span>
+            <div className="decode-row" role="group" aria-label={tr("app.decodeGroup")}>
+              <span className="decode-label">{tr("app.decodeHere")}</span>
               {decodable.map((m) => (
                 <button
                   key={m}
@@ -997,7 +1000,7 @@ export default function App() {
         </div>
       </main>
 
-      {offline && <div className="offline muted">Not connected</div>}
+      {offline && <div className="offline muted">{tr("app.notConnected")}</div>}
 
       {view !== null && (
         <ActivityView
@@ -1036,8 +1039,8 @@ export default function App() {
       </div>
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)}>
-        <section className="settings-section" aria-label="Server">
-          <h3>Server</h3>
+        <section className="settings-section" aria-label={tr("settings.server")}>
+          <h3>{tr("settings.server")}</h3>
           {offline && (
             <select
               className="select-mono"
@@ -1046,20 +1049,20 @@ export default function App() {
                 const chosen = wsPresets.find((p) => p.id === e.target.value);
                 if (chosen?.url) setWsUrl(chosen.url);
               }}
-              aria-label="Server preset"
+              aria-label={tr("settings.serverPreset")}
             >
               {wsPresets.map((preset) => (
                 <option key={preset.id} value={preset.id}>
-                  {preset.label}
+                  {tr(`preset.${preset.id}`)}
                 </option>
               ))}
             </select>
           )}
-          {connectionForm("Server address")}
+          {connectionForm(tr("settings.serverAddress"))}
           {!offline && (
             <div className="settings-row">
               <button type="button" className="btn btn-xs" onClick={handleDisconnect}>
-                Disconnect
+                {tr("settings.disconnect")}
               </button>
               <span className="mono muted">
                 {engineState?.selectedSource}
@@ -1069,35 +1072,47 @@ export default function App() {
           )}
           <label className="settings-check">
             <input type="checkbox" checked={thinStream} onChange={(e) => handleToggleThinStream(e.target.checked)} />
-            Low bandwidth
+            {tr("settings.lowBandwidth")}
           </label>
         </section>
 
         <QthSettings qth={qth} onChange={handleQth} />
 
+        <label className="settings-row">
+          {tr("lang.label")}
+          <select
+            className="select-mono"
+            value={lang}
+            onChange={(e) => setLang(e.target.value as Lang, window.localStorage)}
+          >
+            <option value="es">Español</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+
         <ThemeControl />
 
         <DiagnosticsBar snapshot={diagnosticsSnapshot} />
 
-        <section className="settings-section" aria-label="Keyboard shortcuts">
-          <h3>Keyboard Shortcuts</h3>
+        <section className="settings-section" aria-label={tr("settings.shortcuts")}>
+          <h3>{tr("settings.shortcuts")}</h3>
           <ul className="shortcut-list mono muted">
             <li>
-              <kbd className="kbd">←</kbd> / <kbd className="kbd">→</kbd> Step ({formatStepLabel(stepHz)})
+              <kbd className="kbd">←</kbd> / <kbd className="kbd">→</kbd> {tr("shortcut.step", { step: formatStepLabel(stepHz) })}
             </li>
             <li>
               <kbd className="kbd">Shift</kbd> + <kbd className="kbd">←</kbd> / <kbd className="kbd">→</kbd>{" "}
-              Seek to next signal
+              {tr("shortcut.seek")}
             </li>
             <li>
               <kbd className="kbd">Shift</kbd> + <kbd className="kbd">↑</kbd> / <kbd className="kbd">↓</kbd>{" "}
-              10× step (VFO readout focused)
+              {tr("shortcut.fastStep")}
             </li>
             <li>
-              <kbd className="kbd">M</kbd> {audio.muted ? "Unmute" : "Mute"}
+              <kbd className="kbd">M</kbd> {tr(audio.muted ? "shortcut.unmute" : "shortcut.mute")}
             </li>
             <li>
-              <kbd className="kbd">Esc</kbd> Dismiss / Blur
+              <kbd className="kbd">Esc</kbd> {tr("shortcut.escape")}
             </li>
           </ul>
         </section>

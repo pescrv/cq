@@ -12,6 +12,7 @@ import {
   validateThemeUrl,
   type ThemePresetId,
 } from "../lib/themeLoader";
+import { tr } from "../lib/i18n";
 
 type ThemeStatus =
   | { kind: "default" }
@@ -36,7 +37,7 @@ export default function ThemeControl() {
   );
   const [queryWarning, setQueryWarning] = useState<string | null>(() =>
     initial.rejectedQueryUrl
-      ? `Ignored unsafe ?theme= URL "${initial.rejectedQueryUrl}".`
+      ? initial.rejectedQueryUrl
       : null,
   );
   const [status, setStatus] = useState<ThemeStatus>(() =>
@@ -51,8 +52,7 @@ export default function ThemeControl() {
     if (!valid) {
       setStatus({
         kind: "error",
-        message:
-          "Invalid theme URL. Use https://, http://localhost / http://127.0.0.1, or a relative .css path.",
+        message: tr("theme.invalid"),
       });
       return;
     }
@@ -73,7 +73,7 @@ export default function ThemeControl() {
     });
 
     if (!result.ok) {
-      setStatus({ kind: "error", message: result.error ?? "Failed to apply theme." });
+      setStatus({ kind: "error", message: result.error ?? tr("theme.failed") });
     }
   };
 
@@ -133,21 +133,21 @@ export default function ThemeControl() {
     queryWarning !== null;
 
   return (
-    <section className="theme-bar" aria-label="Studio theme">
+    <section className="theme-bar" aria-label={tr("theme.section")}>
       <div className="theme-controls">
         <label className="theme-label mono muted" htmlFor="cq-theme-preset">
-          Theme
+          {tr("theme.label")}
         </label>
         <select
           id="cq-theme-preset"
           className="select-mono theme-select"
           value={preset}
           onChange={(e) => handlePresetChange(e.target.value as ThemePresetId)}
-          aria-label="Theme preset"
+          aria-label={tr("theme.preset")}
         >
           {THEME_PRESETS.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.label}
+              {item.id === "default" ? tr("theme.default") : item.id === "custom" ? tr("theme.custom") : item.label}
             </option>
           ))}
         </select>
@@ -161,18 +161,18 @@ export default function ThemeControl() {
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               placeholder="https://gist.githubusercontent.com/.../theme.css"
-              aria-label="Custom CSS theme URL"
+              aria-label={tr("theme.customLabel")}
               spellCheck={false}
             />
             <button type="submit" className="btn btn-xs btn-primary">
-              Apply
+              {tr("theme.apply")}
             </button>
           </form>
         )}
 
         {showReset && (
           <button type="button" className="btn btn-xs" onClick={handleReset}>
-            Reset
+            {tr("theme.reset")}
           </button>
         )}
       </div>
@@ -180,12 +180,12 @@ export default function ThemeControl() {
       <div className="theme-status mono">
         {queryWarning && (
           <span className="text-danger" role="alert">
-            {queryWarning}
+            {tr("theme.ignored", { url: queryWarning })}
           </span>
         )}
         {status.kind === "loading" && (
           <span className="theme-status-loading" role="status">
-            Loading {formatThemeDisplayName(status.url)}…
+            {tr("theme.loading", { name: formatThemeDisplayName(status.url) })}
           </span>
         )}
         {status.kind === "loaded" && (
@@ -194,7 +194,7 @@ export default function ThemeControl() {
             role="status"
             title={status.url}
           >
-            Active: {formatThemeDisplayName(status.url)}
+            {tr("theme.active", { name: formatThemeDisplayName(status.url) })}
             {status.source === "query" ? " (?theme)" : ""}
           </span>
         )}

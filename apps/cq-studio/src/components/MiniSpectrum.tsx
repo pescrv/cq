@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { SFFT } from "../bridge/types";
 import { formatAxisFreqMhz } from "../lib/signal";
+import { tr } from "../lib/i18n";
 
 interface MiniSpectrumProps {
   sfft: SFFT | null;
@@ -61,5 +62,5 @@ export default function MiniSpectrum({ sfft, freqsHz, widthHz }: MiniSpectrumPro
     ctx.textAlign = "left";
   }, [sfft, freqsHz, widthHz]);
 
-  return <canvas ref={ref} className="mini-spectrum" role="img" aria-label="Band spectrum" />;
+  return <canvas ref={ref} className="mini-spectrum" role="img" aria-label={tr("spectrum.band")} />;
 }

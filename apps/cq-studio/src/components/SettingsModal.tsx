@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { tr } from "../lib/i18n";
 
 export interface SettingsModalProps {
   open: boolean;
@@ -33,9 +34,9 @@ export default function SettingsModal({ open, onClose, children }: SettingsModal
     >
       <div className="settings-body">
         <div className="settings-head">
-          <h2 id="cq-settings-title">Settings</h2>
+          <h2 id="cq-settings-title">{tr("settings.title")}</h2>
           <button type="button" className="btn btn-xs" onClick={onClose}>
-            Close
+            {tr("settings.close")}
           </button>
         </div>
         {children}

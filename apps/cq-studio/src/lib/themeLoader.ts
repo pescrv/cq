@@ -11,6 +11,7 @@
  */
 
 import type { StorageLike } from "./bookmarks";
+import { tr } from "./i18n";
 
 export type { StorageLike };
 
@@ -325,7 +326,7 @@ export function applyThemeLink(
     return {
       ok: false,
       error:
-        "Invalid theme URL. Use https://, http://localhost / http://127.0.0.1, or a relative .css path (./themes/... or /themes/...).",
+        tr("theme.invalid"),
     };
   }
 
@@ -333,7 +334,7 @@ export function applyThemeLink(
   if (!targetDoc || !targetDoc.head) {
     return {
       ok: false,
-      error: "Document head is unavailable.",
+      error: tr("theme.noHead"),
     };
   }
 
@@ -367,7 +368,7 @@ export function applyThemeLink(
     link.remove();
     callbacks?.onError?.(
       validUrl,
-      `Failed to load stylesheet from "${validUrl}". Default UI preserved.`,
+      tr("theme.loadFailed", { url: validUrl }),
     );
   };
 
