@@ -19,7 +19,7 @@ Thin **Tauri v2 + React 19 + TypeScript** desktop client for [`cq-sentinel serve
 
 ## Activities
 
-The radio does one thing at a time: the selected tab is derived from the decoders enabled in `serve`. Maps use OpenStreetMap tiles ([usage policy](https://operations.osmfoundation.org/policies/tiles/)). The QTH set in Settings is kept in the browser's `localStorage` and never sent to `serve`; the map tiles around it are requested from OpenStreetMap.
+The radio does one thing at a time: the selected tab is derived from the decoders enabled in `serve`. Maps use OpenStreetMap tiles ([usage policy](https://operations.osmfoundation.org/policies/tiles/)). The QTH set in Settings is kept in the browser's `localStorage`; the map tiles around it are requested from OpenStreetMap. The Satellite tab sends it, rounded to 0.001°, to `serve` (`satellite.passes`), which computes with it and neither stores nor logs it. `serve` fetches the orbital elements of Meteor-M N2-3 and N2-4 from CelesTrak with `curl` and caches them under its data directory (`tle/`).
 
 ## Companion Specifications
 

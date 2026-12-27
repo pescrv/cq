@@ -21,8 +21,9 @@ use crate::serve_decoders::{Decoders, EventHub, Outbox};
 use cq_dsp::{CwModulator, DeEmphasis, WindowType};
 use cq_engine::{
     AudioChunk, ChannelSettings, DeviceArbiter, LiveError, LiveFrame, LiveHandle, LiveMode,
-    LivePipeline, LiveSource, RecordingInfo, SpectrumSettings, TxPipeline, TxPipelineState,
-    LIVE_AUDIO_RATE_HZ, MAX_REPLAY_DURATION_SECS, MIN_REPLAY_DURATION_SECS, USABLE_PASSBAND_RATIO,
+    LivePipeline, LiveSource, ObserverLocation, RecordingInfo, SpectrumSettings, TxPipeline,
+    TxPipelineState, LIVE_AUDIO_RATE_HZ, MAX_REPLAY_DURATION_SECS, MIN_REPLAY_DURATION_SECS,
+    USABLE_PASSBAND_RATIO,
 };
 use cq_hw::{HwError, SdrBackend, SigMfSource, SimDevice, TxSafetyInterlock};
 use cq_protocol::{
@@ -31,15 +32,16 @@ use cq_protocol::{
     BridgeRpcResponse, DecodersListResult, FftWindow, FrontendConfigureParams,
     HardwareControlOption, HardwareControlSchema, HardwareSourceSchema, ItuRegion, LeasePriority,
     McpSafetyMode, RadioState, RecorderState, ReplayDumpResult, ReplayState, RigctlCommand,
-    RigctlResponse, RigctlState, SaudFrame, SconFrame, SfftFrame, SigmfAnnotation, SigmfState,
-    SmtrFrame, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket, TxBackend, TxModMode, TxState,
-    VfoSummary,
+    RigctlResponse, RigctlState, SatellitePassesParams, SaudFrame, SconFrame, SfftFrame,
+    SigmfAnnotation, SigmfState, SmtrFrame, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket,
+    TxBackend, TxModMode, TxState, VfoSummary,
 };
 use serde_json::{json, Value};
 
 use crate::cli_ops::open_source;
 use crate::input::{resolve_device_uri, DeviceUri};
 use crate::mcp::{default_session_path, SessionInfo};
+use crate::satellites::TleStore;
 use crate::ws::{self, WsMessage};
 
 /// Time allowed for the capture thread to apply a tune/gain/start/stop command.
@@ -202,6 +204,7 @@ pub struct ServeState {
     parked_radios: BTreeMap<String, RadioState>,
     audio_clients: usize,
     data_dir: Option<PathBuf>,
+    satellites: Arc<TleStore>,
 }
 
 /// `$CQ_SENTINEL_DATA_DIR`, else `$XDG_DATA_HOME/cq-sentinel`, else `~/.local/share/cq-sentinel`.
@@ -460,6 +463,7 @@ impl ServeState {
             parked_radios: BTreeMap::new(),
             audio_clients: 0,
             data_dir: default_data_dir(),
+            satellites: Arc::default(),
         };
         state.apply_spectrum();
         state.apply_channel();
@@ -1432,8 +1436,10 @@ fn respond_after(
 /// Results are labelled `"simulated": true` while the source synthesizes its samples.
 pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcResponse {
     state.sync_live();
+    // Orbits are computed from real elements whatever the source is.
+    let real = matches!(req.call, BridgeRpcCall::SatellitePasses(_));
     let mut response = dispatch_rpc(state, req);
-    if state.is_simulated() {
+    if state.is_simulated() && !real {
         if let Some(result) = response.result.as_mut().and_then(Value::as_object_mut) {
             result.insert("simulated".to_string(), Value::Bool(true));
         }
@@ -1441,7 +1447,7 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
     response
 }
 
-/// Exhaustively matches all 41 `BridgeRpcCall` variants (no catch-all arm).
+/// Exhaustively matches all 42 `BridgeRpcCall` variants (no catch-all arm).
 #[allow(clippy::too_many_lines)]
 fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcResponse {
     let id = Some(req.id);
@@ -2155,6 +2161,9 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
                 },
             )
         }
+        BridgeRpcCall::SatellitePasses(p) => {
+            satellite_passes(id, &state.satellites, state.data_dir.as_deref(), &p)
+        }
         BridgeRpcCall::AprsIgateGetStatus => {
             BridgeRpcResponse::success(id, state.aprs_igate.clone())
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
@@ -2175,6 +2184,25 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
             }
         }
     }
+}
+
+fn satellite_passes(
+    id: Option<u64>,
+    store: &Arc<TleStore>,
+    data_dir: Option<&Path>,
+    p: &SatellitePassesParams,
+) -> BridgeRpcResponse {
+    let valid =
+        p.lat_deg.abs() <= 90.0 && p.lon_deg.abs() <= 180.0 && (-500.0..=9000.0).contains(&p.alt_m);
+    if !valid {
+        return BridgeRpcResponse::failure(id, "invalid observer location");
+    }
+    let observer = ObserverLocation {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+        alt_m: p.alt_m,
+    };
+    respond(id, store.report(observer, data_dir))
 }
 
 /// Frequency range advertised by `\dump_state` and enforced by `rigctl` `F`/`\set_freq`.
@@ -2384,6 +2412,13 @@ fn handle_ws_text(
     let Ok(mut st) = state.lock() else {
         return fail(fallback_id, "internal server state lock poisoned");
     };
+    // Predicting takes a while and needs nothing from the receiver: do not hold its lock.
+    if let BridgeRpcCall::SatellitePasses(p) = &rpc.call {
+        let (store, data_dir) = (Arc::clone(&st.satellites), st.data_dir.clone());
+        drop(st);
+        let resp = satellite_passes(Some(rpc.id), &store, data_dir.as_deref(), p);
+        return Ok((resp, FollowUp::None));
+    }
     let resp = handle_bridge_rpc(&mut st, rpc);
     let follow_up = if resp.ok { follow_up } else { FollowUp::None };
     Ok((resp, follow_up))
@@ -3719,6 +3754,11 @@ mod tests {
             ("aprs.igate.configure", json!({"enabled": false}), true),
             ("aprs.igate.configure", json!({"enabled": true}), false),
             ("aprs.igate.configure", json!({"passcode": 12345}), false),
+            (
+                "satellite.passes",
+                json!({"latDeg": 91, "lonDeg": 0}),
+                false,
+            ),
         ];
         for (method, params, works) in cases {
             let outcome = rpc(&mut st, method, params.clone());
@@ -3749,6 +3789,18 @@ mod tests {
             .iter()
             .all(|d| d["enabled"] == false));
         assert_eq!(files_in(&dir.0.join("out")), 0);
+    }
+
+    #[test]
+    fn satellite_passes_are_real_data_even_on_a_simulated_source() {
+        let dir = TempDir::new();
+        let mut st = sim_state(&dir);
+        st.satellites = Arc::new(TleStore::new(Box::new(|_| Err("offline".to_string()))));
+        let here = json!({"latDeg": 40.4169, "lonDeg": -3.7035});
+        let result = rpc(&mut st, "satellite.passes", here).expect("report");
+        assert_eq!(result.get("simulated"), None);
+        assert_eq!(result["satellites"].as_array().map(Vec::len), Some(2));
+        assert_eq!(result["passes"], json!([]));
     }
 
     #[test]

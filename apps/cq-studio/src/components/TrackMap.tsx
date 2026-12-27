@@ -13,6 +13,8 @@ interface TrackMapProps {
   fadeMs: number;
   /** Closest zoom when framing the stations. */
   maxZoom: number;
+  /** Show the whole world, as wide as the map, in place of framing the stations. */
+  world?: boolean;
 }
 
 interface Drawn {
@@ -40,7 +42,7 @@ function icon(track: Track, selected: boolean): L.DivIcon {
 }
 
 export default function TrackMap(props: TrackMapProps) {
-  const { tracks, qth, selectedId, nowMs, fadeMs, maxZoom } = props;
+  const { tracks, qth, selectedId, nowMs, fadeMs, maxZoom, world } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const drawnRef = useRef(new Map<string, Drawn>());
@@ -54,7 +56,8 @@ export default function TrackMap(props: TrackMapProps) {
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const map = L.map(host, { worldCopyJump: true }).setView([20, 0], 1);
+    // Fractional zoom lets the world be exactly as wide as a world map.
+    const map = L.map(host, { worldCopyJump: true, zoomSnap: world ? 0 : 1 }).setView([20, 0], 1);
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
       attribution:
@@ -124,10 +127,17 @@ export default function TrackMap(props: TrackMapProps) {
       d.marker.setLatLng(at);
       d.marker.setZIndexOffset(selected ? 1000 : 0);
       d.marker.setOpacity(nowMs - track.lastSeenMs > fadeMs ? 0.4 : 1);
-      d.trail.setLatLngs(track.trail);
+      d.trail.setLatLngs(track.segments ?? track.trail);
     }
 
     if (heldRef.current) return;
+    if (world) {
+      // Centred on Greenwich: positions and ground tracks are cut at the antimeridian.
+      // Meteor orbits reach 82 degrees, which needs a map at least 0.87 as tall as the world is wide.
+      const { x, y } = map.getSize();
+      map.setView([0, 0], Math.log2(Math.min(x, y * 1.15) / 256), { animate: false });
+      return;
+    }
     const points = placed.map((t) => L.latLng(t.lat as number, t.lon as number));
     // With a QTH it stays in the middle; without one, the received positions decide.
     if (qth) points.push(...points.map((p) => L.latLng(2 * qth.lat - p.lat, 2 * qth.lon - p.lng)));
@@ -140,7 +150,7 @@ export default function TrackMap(props: TrackMapProps) {
     } else if (qth) {
       map.setView([qth.lat, qth.lon], maxZoom - 1, { animate: false });
     }
-  }, [tracks, qth, selectedId, nowMs, fadeMs, maxZoom]);
+  }, [tracks, qth, selectedId, nowMs, fadeMs, maxZoom, world]);
 
   // A row picked in the table may be off screen.
   useEffect(() => {

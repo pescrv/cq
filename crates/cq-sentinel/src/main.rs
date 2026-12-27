@@ -6,6 +6,7 @@ mod frontend;
 mod input;
 mod mcp;
 mod pictures;
+mod satellites;
 mod serve;
 mod serve_decoders;
 mod signals;

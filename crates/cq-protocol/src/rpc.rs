@@ -159,10 +159,24 @@ pub enum BridgeRpcCall {
     DecodersActivate(DecoderActivateParams),
 
     // APRS iGate
+    /// Pass times over a location the client supplies. Receive-only.
+    #[serde(rename = "satellite.passes")]
+    SatellitePasses(SatellitePassesParams),
+
     #[serde(rename = "aprs.igate.getStatus")]
     AprsIgateGetStatus,
     #[serde(rename = "aprs.igate.configure")]
     AprsIgateConfigure(AprsIgateConfigureParams),
+}
+
+/// The observer for `satellite.passes`. Never stored or logged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SatellitePassesParams {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    #[serde(default)]
+    pub alt_m: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

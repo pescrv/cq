@@ -1459,3 +1459,28 @@ td.message:last-child {
     padding: 5px 6px;
   }
 }
+
+.sat-state {
+  padding: 16px;
+  text-align: center;
+}
+
+.sat-note {
+  padding: 4px 12px;
+  color: var(--warn);
+  font-size: 12px;
+}
+
+tr.sat-now td {
+  color: var(--ok);
+}
+
+.sat-passes td {
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .sat-layout .track-map {
+    height: 300px;
+  }
+}

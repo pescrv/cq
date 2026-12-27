@@ -7,6 +7,8 @@
  * Zero fake/simulated RF data is ever generated client-side.
  */
 
+import type { Qth } from "../lib/qth";
+import type { SatelliteReport } from "../lib/satellite";
 import {
   DEFAULT_MAX_SYNC_BUFFERED_BYTES,
   SYNC_FRAME_BYTES,
@@ -500,6 +502,12 @@ export class CqBridgeClient {
 
   startSource(): Promise<{ running: boolean }> {
     return this.call<{ running: boolean }>("source.start");
+  }
+
+  /** Pass times over `qth`, sent rounded to about 100 m: more would add nothing. */
+  satellitePasses(qth: Qth): Promise<SatelliteReport> {
+    const round = (v: number) => Math.round(v * 1000) / 1000;
+    return this.call<SatelliteReport>("satellite.passes", { latDeg: round(qth.lat), lonDeg: round(qth.lon) });
   }
 
   stopSource(): Promise<{ running: boolean }> {

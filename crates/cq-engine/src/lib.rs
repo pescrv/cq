@@ -43,7 +43,8 @@ pub use replay::{
 };
 pub use sgp4::{
     generate_doppler_schedule, predict_passes, CachedTle, DopplerSchedule, DopplerScheduleEntry,
-    ObserverLocation, OrbitError, PassWindow, SatLookAngles, Tle, TleDiskCache,
+    ObserverLocation, OrbitError, PassWindow, Propagator, SatLookAngles, SubPoint, Tle,
+    TleDiskCache,
 };
 pub use tx::{TxPipeline, TxPipelineError, TxPipelineState};
 pub use watch::{

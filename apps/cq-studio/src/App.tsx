@@ -961,6 +961,12 @@ export default function App() {
           busy={pending !== undefined}
           onStop={() => void selectActivity(null)}
           onClear={() => setHistory(({ [module]: _, ...rest }) => rest)}
+          fetchPasses={(at) => {
+            const client = clientRef.current;
+            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+          }}
+          onTunePass={() => void selectActivity({ module })}
+          onSetQth={() => setSettingsOpen(true)}
         />
       )}
 
