@@ -943,7 +943,10 @@ fn sgp4_doppler_continuity_sub_hz_and_interpolation_accuracy() {
     // Mid-step linear interpolation agrees closely with direct propagation (< 0.5 Hz).
     let mid_t = node.unix_s + 0.5;
     let interp_hz = sched.interpolate_freq_hz(mid_t).expect("interp");
-    let direct_hz = tle.propagate(madrid, mid_t).doppler_freq_hz(145_800_000.0);
+    let direct_hz = tle
+        .propagate(madrid, mid_t)
+        .expect("propagate")
+        .doppler_freq_hz(145_800_000.0);
     assert!(
         (interp_hz - direct_hz).abs() < 0.5,
         "interp {interp_hz} vs direct {direct_hz}"

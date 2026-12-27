@@ -1,6 +1,7 @@
 /**
- * The station's location (QTH). It lives in this browser only and is never sent to the
- * server. There is no default: unset means unset. Conversions ported from SDRStudio.
+ * The station's location (QTH). It is stored in this browser only; the Satellite view sends
+ * it, rounded, to `serve` to compute passes, which neither stores nor logs it. There is no
+ * default: unset means unset. Conversions ported from SDRStudio.
  */
 export interface Qth {
   lat: number;

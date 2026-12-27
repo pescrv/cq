@@ -19,6 +19,8 @@ export interface Track {
   /** Ship type or APRS comment. */
   info?: string;
   trail: [number, number][];
+  /** Drawn instead of `trail` when the line has gaps. */
+  segments?: [number, number][][];
   lastSeenMs: number;
 }
 

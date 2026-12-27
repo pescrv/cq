@@ -6,7 +6,9 @@ import { CHANNEL_WIDTH_HZ, channelHasSignal } from "../lib/bandSignal";
 import { buildExportFilename, formatDecoderEventsCsv, formatDecoderEventsJsonl } from "../lib/exportFormat";
 import { distanceBearing, type Qth } from "../lib/qth";
 import { TRACK_AGE, formatAge, type Heard, type Track } from "../lib/tracks";
+import type { SatelliteReport } from "../lib/satellite";
 import MiniSpectrum from "./MiniSpectrum";
+import SatellitePanel from "./SatellitePanel";
 import TrackMap from "./TrackMap";
 
 const SIGNAL_HOLD_MS = 10_000;
@@ -23,6 +25,9 @@ interface ActivityViewProps {
   busy: boolean;
   onStop: () => void;
   onClear: () => void;
+  fetchPasses: (qth: Qth) => Promise<SatelliteReport>;
+  onTunePass: () => void;
+  onSetQth: () => void;
 }
 
 interface Column {
@@ -168,6 +173,17 @@ export default function ActivityView(props: ActivityViewProps) {
         </div>
         <MiniSpectrum sfft={sfft} freqsHz={freqs} widthHz={width} />
       </section>
+
+      {module === "meteor-lrpt" && (
+        <SatellitePanel
+          qth={qth}
+          nowMs={nowMs}
+          busy={props.busy}
+          fetchReport={props.fetchPasses}
+          onTune={props.onTunePass}
+          onSetQth={props.onSetQth}
+        />
+      )}
 
       {columns && (
         <div className="track-layout">

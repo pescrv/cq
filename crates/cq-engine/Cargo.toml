@@ -19,5 +19,6 @@ cq-hw.workspace = true
 cq-protocol.workspace = true
 num-complex.workspace = true
 serde.workspace = true
+sgp4 = "2.4"
 serde_json.workspace = true
 thiserror.workspace = true

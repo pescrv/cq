@@ -1,9 +1,9 @@
-//! Pure-Rust SGP4-style orbital propagation, TLE parsing & disk cache,
-//! pass prediction, and continuous sub-Hz Doppler shift scheduling.
+//! TLE parsing and disk cache, SGP4 propagation (the `sgp4` crate), pass prediction,
+//! and Doppler schedules.
 //!
-//! Avoids heavy external dependencies while modeling J2 secular perturbations
-//! (nodal precession, perigee advance, mean-motion drift), GMST Earth rotation,
-//! topocentric azimuth/elevation/range/range-rate, and relativistic-first-order Doppler.
+//! Positions come out of SGP4 in the TEME frame and are rotated to Earth-fixed coordinates by
+//! GMST alone: polar motion and UT1-UTC (tens of metres, under a second) are ignored. Elevations
+//! are geometric, without atmospheric refraction.
 
 use std::f64::consts::{PI, TAU};
 use std::fs;
@@ -22,20 +22,20 @@ static TLE_CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Speed of light in km/s.
 const SPEED_OF_LIGHT_KM_S: f64 = 299_792.458;
-/// Earth equatorial radius in km (WGS-72/84).
+/// Earth equatorial radius in km (WGS-84).
 const EARTH_RADIUS_KM: f64 = 6_378.137;
 /// Earth flattening factor (WGS-84).
 const EARTH_FLATTENING: f64 = 1.0 / 298.257_223_563;
-/// Standard gravitational parameter of Earth (km^3 / s^2).
-const MU_EARTH_KM3_S2: f64 = 398_600.441_8;
-/// Second zonal harmonic J2.
-const J2: f64 = 1.082_626_68e-3;
 /// Seconds per solar day.
 const SECS_PER_DAY: f64 = 86_400.0;
 /// Unix epoch in Julian Date.
 const UNIX_EPOCH_JD: f64 = 2_440_587.5;
 /// Earth sidereal rotation rate (rad/s).
 const EARTH_OMEGA_RAD_S: f64 = 7.292_115_146_7e-5;
+/// Passes shorter than this can be missed by [`predict_passes`] whatever step is asked for.
+const MAX_PASS_STEP_S: f64 = 60.0;
+/// Longest window [`predict_passes`] searches, as a number of steps.
+const MAX_PASS_STEPS: f64 = 2_000_000.0;
 
 /// Errors returned by TLE parsing, caching, and pass prediction.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -54,6 +54,8 @@ pub enum OrbitError {
     NotCached(u32),
     #[error("invalid prediction time window")]
     InvalidWindow,
+    #[error("SGP4 cannot propagate these elements: {0}")]
+    Propagation(String),
 }
 
 /// Parsed Two-Line Element (TLE) orbital parameter set.
@@ -148,24 +150,70 @@ impl Tle {
         })
     }
 
-    /// Compute satellite topocentric look angles and range-rate at `unix_s`.
-    pub fn propagate(&self, observer: ObserverLocation, unix_s: f64) -> SatLookAngles {
-        let (r_eci, v_eci) = self.eci_state(unix_s);
-        let gmst = gmst_rad(unix_s);
-        let (cos_g, sin_g) = (gmst.cos(), gmst.sin());
+    /// Prepare the SGP4 model. Do this once when propagating many instants.
+    pub fn propagator(&self) -> Result<Propagator, OrbitError> {
+        let fail = |e: &dyn std::fmt::Display| OrbitError::Propagation(e.to_string());
+        let elements = ::sgp4::Elements::from_tle(
+            Some(self.name.clone()),
+            self.line1.as_bytes(),
+            self.line2.as_bytes(),
+        )
+        .map_err(|e| fail(&e))?;
+        // WGS-72 and the AFSPC expressions are what published TLEs are fitted with.
+        let constants = ::sgp4::Constants::from_elements_afspc_compatibility_mode(&elements)
+            .map_err(|e| fail(&e))?;
+        Ok(Propagator {
+            constants,
+            epoch_unix_s: self.epoch_unix_s,
+        })
+    }
 
-        // Rotate ECI -> ECEF around Z by +GMST.
+    /// Compute satellite topocentric look angles and range-rate at `unix_s`.
+    pub fn propagate(
+        &self,
+        observer: ObserverLocation,
+        unix_s: f64,
+    ) -> Result<SatLookAngles, OrbitError> {
+        self.propagator()?.look(observer, unix_s)
+    }
+}
+
+/// An SGP4 model initialised from one TLE.
+pub struct Propagator {
+    constants: ::sgp4::Constants,
+    epoch_unix_s: f64,
+}
+
+impl Propagator {
+    /// Earth-fixed position (km) and velocity (km/s).
+    fn ecef(&self, unix_s: f64) -> Result<([f64; 3], [f64; 3]), OrbitError> {
+        let minutes = (unix_s - self.epoch_unix_s) / 60.0;
+        let teme = self
+            .constants
+            .propagate_afspc_compatibility_mode(::sgp4::MinutesSinceEpoch(minutes))
+            .map_err(|e| OrbitError::Propagation(e.to_string()))?;
+        let (r, v) = (teme.position, teme.velocity);
+        let (sin_g, cos_g) = gmst_rad(unix_s).sin_cos();
         let r_ecef = [
-            cos_g * r_eci[0] + sin_g * r_eci[1],
-            -sin_g * r_eci[0] + cos_g * r_eci[1],
-            r_eci[2],
+            cos_g * r[0] + sin_g * r[1],
+            -sin_g * r[0] + cos_g * r[1],
+            r[2],
         ];
         let v_ecef = [
-            cos_g * v_eci[0] + sin_g * v_eci[1] + EARTH_OMEGA_RAD_S * r_ecef[1],
-            -sin_g * v_eci[0] + cos_g * v_eci[1] - EARTH_OMEGA_RAD_S * r_ecef[0],
-            v_eci[2],
+            cos_g * v[0] + sin_g * v[1] + EARTH_OMEGA_RAD_S * r_ecef[1],
+            -sin_g * v[0] + cos_g * v[1] - EARTH_OMEGA_RAD_S * r_ecef[0],
+            v[2],
         ];
+        Ok((r_ecef, v_ecef))
+    }
 
+    /// Topocentric look angles and range-rate from `observer` at `unix_s`.
+    pub fn look(
+        &self,
+        observer: ObserverLocation,
+        unix_s: f64,
+    ) -> Result<SatLookAngles, OrbitError> {
+        let (r_ecef, v_ecef) = self.ecef(unix_s)?;
         let obs_ecef = observer.to_ecef_km();
         let diff = [
             r_ecef[0] - obs_ecef[0],
@@ -180,10 +228,8 @@ impl Tle {
             0.0
         };
 
-        let lat = observer.lat_deg.to_radians();
-        let lon = observer.lon_deg.to_radians();
-        let (sin_lat, cos_lat) = lat.sin_cos();
-        let (sin_lon, cos_lon) = lon.sin_cos();
+        let (sin_lat, cos_lat) = observer.lat_deg.to_radians().sin_cos();
+        let (sin_lon, cos_lon) = observer.lon_deg.to_radians().sin_cos();
 
         // Topocentric SEZ (South-East-Zenith) frame.
         let south = sin_lat * cos_lon * diff[0] + sin_lat * sin_lon * diff[1] - cos_lat * diff[2];
@@ -196,83 +242,43 @@ impl Tle {
             az_rad += TAU;
         }
 
-        SatLookAngles {
+        Ok(SatLookAngles {
             unix_s,
             azimuth_deg: az_rad.to_degrees(),
             elevation_deg: el_rad.to_degrees(),
             range_km,
             range_rate_km_s,
-        }
+        })
     }
 
-    /// Compute ECI position (km) and velocity (km/s) with J2 secular perturbations.
-    fn eci_state(&self, unix_s: f64) -> ([f64; 3], [f64; 3]) {
-        let dt = unix_s - self.epoch_unix_s;
-        let n0 = self.mean_motion_rev_day * TAU / SECS_PER_DAY; // rad/s
-        let a0 = (MU_EARTH_KM3_S2 / (n0 * n0)).cbrt();
-        let e = self.eccentricity.clamp(0.0, 0.99);
-        let inc = self.inclination_deg.to_radians();
-        let cos_i = inc.cos();
-        let p = a0 * (1.0 - e * e);
-        let re_over_p_sq = (EARTH_RADIUS_KM / p) * (EARTH_RADIUS_KM / p);
-
-        // J2 secular rates (rad/s).
-        let factor = 1.5 * J2 * n0 * re_over_p_sq;
-        let raan_dot = -factor * cos_i;
-        let argp_dot = 0.5 * factor * (5.0 * cos_i * cos_i - 1.0);
-        let mean_anom_dot = n0 + 0.5 * factor * (1.0 - e * e).sqrt() * (3.0 * cos_i * cos_i - 1.0);
-
-        let raan = self.raan_deg.to_radians() + raan_dot * dt;
-        let argp = self.arg_perigee_deg.to_radians() + argp_dot * dt;
-        let mean_anom = (self.mean_anomaly_deg.to_radians() + mean_anom_dot * dt).rem_euclid(TAU);
-
-        // Solve Kepler's equation M = E - e*sin(E) with Newton-Raphson.
-        let mut ecc_anom = mean_anom;
-        for _ in 0..8 {
-            let f = ecc_anom - e * ecc_anom.sin() - mean_anom;
-            let fp = 1.0 - e * ecc_anom.cos();
-            ecc_anom -= f / fp;
+    /// The point on the WGS-84 ellipsoid below the satellite, and its height.
+    pub fn subpoint(&self, unix_s: f64) -> Result<SubPoint, OrbitError> {
+        let (at, _) = self.ecef(unix_s)?;
+        let e2 = EARTH_FLATTENING * (2.0 - EARTH_FLATTENING);
+        let z = at[2];
+        let p = at[0].hypot(at[1]);
+        let mut lat = z.atan2(p * (1.0 - e2));
+        let mut n = EARTH_RADIUS_KM;
+        for _ in 0..6 {
+            n = EARTH_RADIUS_KM / (1.0 - e2 * lat.sin() * lat.sin()).sqrt();
+            lat = (z + e2 * n * lat.sin()).atan2(p);
         }
-
-        let (sin_e, cos_e) = ecc_anom.sin_cos();
-        let r_mag = a0 * (1.0 - e * cos_e);
-        let sqrt_1_e2 = (1.0 - e * e).sqrt();
-
-        // Position & velocity in perifocal frame (PQW).
-        let x_p = a0 * (cos_e - e);
-        let y_p = a0 * sqrt_1_e2 * sin_e;
-        let v_scale = (MU_EARTH_KM3_S2 * a0).sqrt() / r_mag.max(1.0e-9);
-        let vel_p = -v_scale * sin_e;
-        let vel_q = v_scale * sqrt_1_e2 * cos_e;
-
-        let (sin_o, cos_o) = raan.sin_cos();
-        let (sin_w, cos_w) = argp.sin_cos();
-        let sin_i = inc.sin();
-
-        let p_vec = [
-            cos_o * cos_w - sin_o * sin_w * cos_i,
-            sin_o * cos_w + cos_o * sin_w * cos_i,
-            sin_w * sin_i,
-        ];
-        let q_vec = [
-            -cos_o * sin_w - sin_o * cos_w * cos_i,
-            -sin_o * sin_w + cos_o * cos_w * cos_i,
-            cos_w * sin_i,
-        ];
-
-        let r_eci = [
-            x_p * p_vec[0] + y_p * q_vec[0],
-            x_p * p_vec[1] + y_p * q_vec[1],
-            x_p * p_vec[2] + y_p * q_vec[2],
-        ];
-        let v_eci = [
-            vel_p * p_vec[0] + vel_q * q_vec[0],
-            vel_p * p_vec[1] + vel_q * q_vec[1],
-            vel_p * p_vec[2] + vel_q * q_vec[2],
-        ];
-
-        (r_eci, v_eci)
+        // Valid at any latitude, unlike `p / cos(lat) - n`.
+        let alt_km = p * lat.cos() + z * lat.sin() - EARTH_RADIUS_KM * EARTH_RADIUS_KM / n;
+        Ok(SubPoint {
+            lat_deg: lat.to_degrees(),
+            lon_deg: at[1].atan2(at[0]).to_degrees(),
+            alt_km,
+        })
     }
+}
+
+/// Where a satellite is over the Earth.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SubPoint {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub alt_km: f64,
 }
 
 /// Ground-station observer coordinates.
@@ -402,66 +408,90 @@ pub fn predict_passes(
         || step_s <= 0.0
         || end_unix_s <= start_unix_s
         || start_unix_s + step_s <= start_unix_s
+        || (end_unix_s - start_unix_s) / step_s.min(MAX_PASS_STEP_S) > MAX_PASS_STEPS
     {
         return Err(OrbitError::InvalidWindow);
     }
 
-    let mut passes = Vec::new();
-    let mut in_pass = false;
-    let mut aos = 0.0_f64;
-    let mut aos_az = 0.0_f64;
-    let mut tca = 0.0_f64;
-    let mut max_el = -90.0_f64;
-    let mut last_az = 0.0_f64;
-
-    let mut t = start_unix_s;
-    while t <= end_unix_s {
-        let look = tle.propagate(observer, t);
-        if look.elevation_deg >= min_elevation_deg {
-            if !in_pass {
-                in_pass = true;
-                aos = t;
-                aos_az = look.azimuth_deg;
-                tca = t;
-                max_el = look.elevation_deg;
-            } else if look.elevation_deg > max_el {
-                max_el = look.elevation_deg;
-                tca = t;
+    let model = tle.propagator()?;
+    let look = |t: f64| model.look(observer, t);
+    let step_s = step_s.min(MAX_PASS_STEP_S);
+    // The instant between `below` and `above` where the threshold is crossed, to 0.1 s.
+    let crossing = |mut below: f64, mut above: f64| -> Result<f64, OrbitError> {
+        while (above - below).abs() > 0.1 {
+            let mid = 0.5 * (below + above);
+            if look(mid)?.elevation_deg >= min_elevation_deg {
+                above = mid;
+            } else {
+                below = mid;
             }
-            last_az = look.azimuth_deg;
-        } else if in_pass {
-            in_pass = false;
-            passes.push(PassWindow {
-                name: tle.name.clone(),
-                norad_id: tle.norad_id,
-                aos_unix_s: aos,
-                tca_unix_s: tca,
-                los_unix_s: t,
-                max_elevation_deg: max_el,
-                aos_azimuth_deg: aos_az,
-                los_azimuth_deg: last_az,
-                downlink_freq_hz,
-            });
         }
-        let next_t = t + step_s;
-        if next_t <= t {
-            break;
+        Ok(above)
+    };
+    // Elevation has one maximum in a pass: narrow in on it around the best sample.
+    let culmination = |aos: f64, los: f64, best: f64| -> Result<(f64, f64), OrbitError> {
+        let mut low = (best - step_s).max(aos);
+        let mut high = (best + step_s).min(los);
+        while high - low > 0.1 {
+            let third = (high - low) / 3.0;
+            if look(low + third)?.elevation_deg < look(high - third)?.elevation_deg {
+                low += third;
+            } else {
+                high -= third;
+            }
         }
-        t = next_t;
-    }
-
-    if in_pass {
-        passes.push(PassWindow {
+        let tca = 0.5 * (low + high);
+        Ok((tca, look(tca)?.elevation_deg))
+    };
+    let window = |aos: f64, los: f64, best: f64| -> Result<PassWindow, OrbitError> {
+        let (tca, max_elevation_deg) = culmination(aos, los, best)?;
+        Ok(PassWindow {
             name: tle.name.clone(),
             norad_id: tle.norad_id,
             aos_unix_s: aos,
             tca_unix_s: tca,
-            los_unix_s: end_unix_s,
-            max_elevation_deg: max_el,
-            aos_azimuth_deg: aos_az,
-            los_azimuth_deg: last_az,
+            los_unix_s: los,
+            max_elevation_deg,
+            aos_azimuth_deg: look(aos)?.azimuth_deg,
+            los_azimuth_deg: look(los)?.azimuth_deg,
             downlink_freq_hz,
-        });
+        })
+    };
+
+    let mut passes = Vec::new();
+    // AOS, and the highest sample so far, of the pass in progress.
+    let mut pass: Option<(f64, f64, f64)> = None;
+    let mut previous = start_unix_s;
+    let mut t = start_unix_s;
+    loop {
+        let elevation = look(t)?.elevation_deg;
+        match (&mut pass, elevation >= min_elevation_deg) {
+            (None, true) => {
+                let aos = if t > start_unix_s {
+                    crossing(previous, t)?
+                } else {
+                    t
+                };
+                pass = Some((aos, t, elevation));
+            }
+            (Some((_, best, high)), true) if elevation > *high => {
+                *best = t;
+                *high = elevation;
+            }
+            (Some((aos, best, _)), false) => {
+                passes.push(window(*aos, crossing(t, previous)?, *best)?);
+                pass = None;
+            }
+            _ => {}
+        }
+        if t >= end_unix_s {
+            break;
+        }
+        previous = t;
+        t = (t + step_s).min(end_unix_s);
+    }
+    if let Some((aos, best, _)) = pass {
+        passes.push(window(aos, end_unix_s, best)?);
     }
 
     Ok(passes)
@@ -490,10 +520,11 @@ pub fn generate_doppler_schedule(
         return Err(OrbitError::InvalidWindow);
     }
 
+    let model = tle.propagator()?;
     let mut entries = Vec::new();
     let mut t = start_unix_s;
     while t <= end_unix_s + 1.0e-9 {
-        let look = tle.propagate(observer, t);
+        let look = model.look(observer, t)?;
         entries.push(DopplerScheduleEntry {
             unix_s: t,
             freq_hz: look.doppler_freq_hz(nominal_freq_hz),
