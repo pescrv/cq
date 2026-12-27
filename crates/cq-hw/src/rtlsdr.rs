@@ -98,8 +98,10 @@ impl RtlSdrDevice {
         stream.start().wait().map_err(fail)?;
 
         let found = device.info();
-        // Tuner codes of `rtlsdr_tuner_freq_bounds`. Only the Blog V4 has the HF upconverter.
-        let tuner_code = if found.rtl_sdr_blog_v4 { 6 } else { 5 };
+        // Tuner codes of `rtlsdr_tuner_freq_bounds`. The Blog V4 and V4 Lite have an HF
+        // upconverter.
+        let upconverter = found.rtl_sdr_blog_v4 || found.rtl_sdr_blog_v4_lite;
+        let tuner_code = if upconverter { 6 } else { 5 };
         let (min_freq_hz, max_freq_hz) = rtlsdr_tuner_freq_bounds(tuner_code);
         let tuner = match found.tuner {
             TunerKind::R820T => "R820T",
