@@ -237,6 +237,8 @@ impl Segment {
 pub struct MsuMrLine {
     /// Position in the picture; numbers are skipped where nothing was received.
     pub index: u32,
+    /// Time stamp of the satellite: microseconds since its day count began, Moscow time.
+    pub time_us: i64,
     /// Image packets received, of 14 per channel.
     pub packets: u32,
     /// Pixels per channel, row by row, black where a packet is missing.
@@ -286,6 +288,7 @@ impl MsuMrImager {
         self.idle_s = 0.0;
         let line = self.open.get_or_insert_with(|| MsuMrLine {
             index,
+            time_us: segment.time_us,
             packets: 0,
             channels: Default::default(),
         });

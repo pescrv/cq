@@ -5,6 +5,7 @@ mod cli_ops;
 mod daemon;
 mod doctor;
 mod frontend;
+mod georef;
 mod input;
 mod mcp;
 mod pictures;
@@ -178,9 +179,14 @@ enum Commands {
         /// recordings to their full length.
         #[arg(long)]
         duration_ms: Option<u64>,
-        /// Save received pictures in this directory, one PNG per channel (meteor-lrpt).
+        /// Save received pictures in this directory: one PNG per channel and, from channels 1
+        /// and 2, the 221 colour composite, raw and corrected for Earth curvature (meteor-lrpt).
         #[arg(long)]
         image_dir: Option<PathBuf>,
+        /// TLE file of the satellite: also save the corrected composite with coastlines and
+        /// borders. Needs --image-dir and, for a recording without a date, --start-utc.
+        #[arg(long, requires = "image_dir")]
+        tle: Option<PathBuf>,
         /// List available decoders and their implementation status.
         #[arg(long)]
         list: bool,
@@ -458,6 +464,7 @@ fn main() -> ExitCode {
             start_utc,
             duration_ms,
             image_dir,
+            tle,
             list,
             device,
             sigmf,
@@ -472,6 +479,7 @@ fn main() -> ExitCode {
             start_utc: start_utc.as_deref(),
             duration_ms,
             image_dir: image_dir.as_deref(),
+            tle: tle.as_deref(),
             list,
             device: device.as_deref(),
             sigmf: sigmf.as_deref(),

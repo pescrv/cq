@@ -846,28 +846,11 @@ mod tests {
         assert_eq!(vor_inf.process_baseband(&vec![0.0f32; 128], 48_000), []);
 
         // Meteor-M2 LRPT: correlate_asm_soft offset overflow, rrc_taps edge params,
-        // rectify_swath_row dst_width==1 / invalid angles, OqpskDemodulator non-finite config
-        // and sub-symbol sample rate.
+        // OqpskDemodulator non-finite config and sub-symbol sample rate.
         assert_eq!(meteor_lrpt::rrc_taps(0.0, 0.6, 8), vec![1.0]);
         assert_eq!(meteor_lrpt::rrc_taps(4.0, f64::NAN, 8), vec![1.0]);
         assert_eq!(meteor_lrpt::rrc_taps(4.0, 0.6, 0), vec![1.0]);
         assert_eq!(meteor_lrpt::rrc_taps(1e9, 0.6, 8), vec![1.0]);
-        assert_eq!(
-            meteor_lrpt::rectify_swath_row(&[10, 20, 30], 1, 1, 0.95).len(),
-            1
-        );
-        assert_eq!(
-            meteor_lrpt::rectify_swath_row(&[10, 20, 30], 1, 3, 0.0),
-            [] as [u8; 0]
-        );
-        assert_eq!(
-            meteor_lrpt::rectify_swath_row(&[10, 20, 30], 1, 3, f64::NAN),
-            [] as [u8; 0]
-        );
-        assert_eq!(
-            meteor_lrpt::rectify_swath_row(&[10, 20, 30], 1, 3, std::f64::consts::FRAC_PI_2),
-            [] as [u8; 0]
-        );
         let mut demod_bad = meteor_lrpt::OqpskDemodulator::new(meteor_lrpt::OqpskDemodConfig {
             sample_rate_hz: 288_000,
             rrc_alpha: f32::NAN,
