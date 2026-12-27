@@ -52,17 +52,17 @@ Both receive the same frames from the daemon: `SFFT` (spectrum), `SMTR` (meter),
 
 ### Start the daemon with Thin-Stream (headless host)
 
-Bind to the host's Tailscale IP (preferred) or LAN IP rather than exposing it publicly:
+Bind to the host's Tailscale IP (preferred) or LAN IP rather than exposing it publicly. Outside loopback `serve` does not start without a token (see [Access control](#access-control)):
 
 ```bash
 rtl_tcp -a 127.0.0.1 -p 1234 &
+export CQ_SERVE_TOKEN="$(openssl rand -hex 32)"   # keep a copy for Studio
 cq-sentinel serve \
   --device rtl_tcp://127.0.0.1:1234 \
   --freq 100000000 \
   --host <tailscale-ip> \
   --port 5259 \
-  --rigctl-host <tailscale-ip> \
-  --rigctl-port 4532 \
+  --no-rigctl \
   --thin-stream
 ```
 
@@ -77,6 +77,9 @@ Useful flags:
 | `--rigctl-host` | `127.0.0.1` | Hamlib `rigctl` TCP bind address |
 | `--rigctl-port` | `4532` | Hamlib `rigctl` TCP port |
 | `--no-rigctl` | off | Disable the `rigctl` TCP server |
+| `--allow-origin <origin>` | loopback pages and the desktop app | Also accept browser pages from this origin (repeatable) |
+| `--allow-host <name>` | loopback names | Without a token, also accept this `Host` name (repeatable) |
+| `--allow-unauthenticated-rigctl` | off | Permit a non-loopback `--rigctl-host` |
 | `--thin-stream` | off | Wrap binary frames in `ThinStreamPacket` envelopes |
 | `--session <path>` | `$XDG_RUNTIME_DIR/cq-sentinel/session.json` | Override `session.json` discovery path |
 | `--json` | off | Emit a JSON ready record on stdout after binding sockets |
@@ -89,7 +92,7 @@ Third-party tools (Gpredict, WSJT-X, Hamlib clients) can connect directly to the
 rigctl -m 2 -r 127.0.0.1:4532 f
 ```
 
-Replace `127.0.0.1` with `<tailscale-ip>` when connecting from another machine.
+`rigctl` has no authentication, so it stays on loopback. To reach it from another machine, start `serve` with `--rigctl-host <tailscale-ip> --allow-unauthenticated-rigctl` (everyone on that network can then tune the receiver) and replace `127.0.0.1` with `<tailscale-ip>`.
 
 ### Run the MCP server (stdio auto-attach)
 
@@ -104,6 +107,33 @@ To point at a non-default discovery file:
 ```bash
 cq-sentinel mcp --session /path/to/session.json
 ```
+
+---
+
+## Access control
+
+| Who connects | What it needs |
+| :--- | :--- |
+| Native client (no `Origin`) on the same machine | Nothing |
+| Studio desktop app, or a page served from `localhost` / `127.0.0.1` | Nothing |
+| A page from any other origin, e.g. the hosted Studio | `--allow-origin https://studio.example` |
+| Anything, when `serve` listens outside loopback | The token |
+
+- **Token:** read from the `CQ_SERVE_TOKEN` environment variable only (at least 16 characters of `A-Z a-z 0-9 - . _ ~`). There is no command-line option and it is never logged. If it is set, loopback clients need it too. For a service, put it in a file readable only by its user and load it with `EnvironmentFile=`.
+- **In Studio:** type it in the *Token* field next to the server address. It is kept for the browser tab only, never in the address.
+- **Other clients:** send `Authorization: Bearer <token>`, or offer the WebSocket subprotocols `cq` and `cq.token.<token>`.
+- **Refusals:** `403` for a foreign `Origin` or `Host`, `401` for a missing or wrong token, each with one line in the `serve` log.
+- `ws://` is not encrypted: use it over Tailscale (which is) or behind a TLS proxy.
+
+### Behind a reverse proxy
+
+With `serve` on loopback behind a proxy (for example Caddy → `tailscale serve` → `127.0.0.1`), requests arrive naming the proxied host, which is refused unless listed:
+
+```bash
+cq-sentinel serve --host 127.0.0.1 --allow-host shack.example.ts.net --device rtl_tcp://127.0.0.1:1234
+```
+
+Without a token the proxy is the only gate: it must authenticate users and check `Origin`. If it forwards `Origin`, add `--allow-origin` as well. This `Host` check is what stops a DNS name rebound to `127.0.0.1` from passing as local.
 
 ---
 

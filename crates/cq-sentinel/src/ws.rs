@@ -55,10 +55,22 @@ fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> io::Result<
     String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-/// Perform the server-side RFC 6455 HTTP/1.1 Upgrade handshake on `stream`.
+/// The parts of an upgrade request that decide whether and how to answer it.
+#[derive(Default)]
+pub struct Upgrade {
+    pub key: Option<String>,
+    pub origins: Vec<String>,
+    pub hosts: Vec<String>,
+    /// Offered subprotocols. May carry a credential: never log them.
+    pub protocols: Vec<String>,
+    /// May carry a credential: never log it.
+    pub authorization: Option<String>,
+}
+
+/// Read a client's RFC 6455 HTTP/1.1 Upgrade request from `stream` without answering it.
 ///
-/// Returns `Ok(reader)` wrapping the cloned stream, or an error if the request is not a valid upgrade.
-pub fn server_handshake(stream: &mut TcpStream) -> io::Result<BufReader<TcpStream>> {
+/// Returns a reader wrapping the cloned stream, or an error if the request is not a valid upgrade.
+pub fn read_upgrade(stream: &mut TcpStream) -> io::Result<(BufReader<TcpStream>, Upgrade)> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let request_line = read_bounded_line(&mut reader, MAX_HANDSHAKE_LINE_BYTES)?;
     if request_line.is_empty() {
@@ -74,7 +86,7 @@ pub fn server_handshake(stream: &mut TcpStream) -> io::Result<BufReader<TcpStrea
         ));
     }
 
-    let mut ws_key: Option<String> = None;
+    let mut upgrade = Upgrade::default();
     let mut header_count = 0usize;
     loop {
         let line = read_bounded_line(&mut reader, MAX_HANDSHAKE_LINE_BYTES)?;
@@ -96,36 +108,57 @@ pub fn server_handshake(stream: &mut TcpStream) -> io::Result<BufReader<TcpStrea
             ));
         }
         if let Some((name, value)) = trimmed.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("sec-websocket-key") {
-                let key = value.trim();
-                if !key.is_empty() {
-                    ws_key = Some(key.to_string());
-                }
+            let (name, value) = (name.trim(), value.trim());
+            if name.eq_ignore_ascii_case("sec-websocket-key") && !value.is_empty() {
+                upgrade.key = Some(value.to_string());
+            } else if name.eq_ignore_ascii_case("origin") {
+                upgrade.origins.push(value.to_string());
+            } else if name.eq_ignore_ascii_case("host") {
+                upgrade.hosts.push(value.to_string());
+            } else if name.eq_ignore_ascii_case("sec-websocket-protocol") {
+                let offered = value.split(',').map(|p| p.trim().to_string());
+                upgrade.protocols.extend(offered);
+            } else if name.eq_ignore_ascii_case("authorization") {
+                upgrade.authorization = Some(value.to_string());
             }
         }
     }
 
-    let Some(key) = ws_key else {
-        let _ = write!(
-            stream,
-            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        );
+    if upgrade.key.is_none() {
+        let _ = reject(stream, "400 Bad Request");
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "missing Sec-WebSocket-Key header",
         ));
-    };
+    }
+    Ok((reader, upgrade))
+}
 
-    let accept = compute_accept_key(&key);
+/// Refuse an upgrade with `status`, for example `403 Forbidden`.
+pub fn reject(stream: &mut TcpStream, status: &str) -> io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )?;
+    stream.flush()
+}
+
+/// Complete the handshake, selecting `protocol` if the client offered it.
+pub fn accept(stream: &mut TcpStream, upgrade: &Upgrade, protocol: &str) -> io::Result<()> {
+    let accept = compute_accept_key(upgrade.key.as_deref().unwrap_or_default());
+    let protocol = if upgrade.protocols.iter().any(|p| p == protocol) {
+        format!("Sec-WebSocket-Protocol: {protocol}\r\n")
+    } else {
+        String::new()
+    };
     write!(
         stream,
         "HTTP/1.1 101 Switching Protocols\r\n\
          Upgrade: websocket\r\n\
          Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n\r\n"
+         Sec-WebSocket-Accept: {accept}\r\n{protocol}\r\n"
     )?;
-    stream.flush()?;
-    Ok(reader)
+    stream.flush()
 }
 
 /// Read a single RFC 6455 frame from `reader`.
@@ -265,9 +298,9 @@ pub fn write_close(writer: &mut impl Write) -> io::Result<()> {
     write_frame(writer, 0x8, &[])
 }
 
-/// Minimal FIPS 180-4 SHA-1 implementation used solely for RFC 6455 `Sec-WebSocket-Accept`.
+/// Minimal FIPS 180-4 SHA-1: RFC 6455 `Sec-WebSocket-Accept` and fixed-length token digests.
 #[allow(clippy::many_single_char_names)]
-fn sha1_digest(data: &[u8]) -> [u8; 20] {
+pub(crate) fn sha1_digest(data: &[u8]) -> [u8; 20] {
     let mut h0: u32 = 0x6745_2301;
     let mut h1: u32 = 0xEFCD_AB89;
     let mut h2: u32 = 0x98BA_DCFE;

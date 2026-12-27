@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -38,6 +38,7 @@ use cq_protocol::{
 };
 use serde_json::{json, Value};
 
+use crate::access::{self, AccessPolicy, Token, TOKEN_ENV_VAR};
 use crate::cli_ops::open_source;
 use crate::input::{resolve_device_uri, DeviceUri};
 use crate::mcp::{default_session_path, SessionInfo};
@@ -83,6 +84,7 @@ const SIM_NFM_OFFSET_HZ: i32 = 12_500;
 
 /// Configuration for `cq-sentinel serve`.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent command-line switches
 pub struct ServeConfig {
     pub ws_host: String,
     pub ws_port: u16,
@@ -95,6 +97,42 @@ pub struct ServeConfig {
     pub device: Option<String>,
     pub center_freq_hz: Option<u64>,
     pub sample_rate_hz: Option<u32>,
+    /// Token clients must present. Required to bind outside loopback.
+    pub token: Option<Token>,
+    pub allow_origins: Vec<String>,
+    pub allow_hosts: Vec<String>,
+    /// Accept a non-loopback `rigctl_host` although `rigctl` has no authentication.
+    pub allow_unauthenticated_rigctl: bool,
+}
+
+/// Whether every address `host` resolves to stays on this machine.
+fn is_loopback_bind(host: &str, port: u16) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    (host, port)
+        .to_socket_addrs()
+        .is_ok_and(|mut addrs| addrs.all(|a| a.ip().is_loopback()))
+}
+
+/// The access rules, or why this combination of binds and credentials must not start.
+fn access_policy(cfg: &ServeConfig) -> Result<AccessPolicy, String> {
+    let policy = AccessPolicy::new(cfg.token.clone(), &cfg.allow_origins, &cfg.allow_hosts)?;
+    if !policy.has_token() && !is_loopback_bind(&cfg.ws_host, cfg.ws_port) {
+        return Err(format!(
+            "--host {} is not loopback: set a token in the {TOKEN_ENV_VAR} environment variable",
+            cfg.ws_host
+        ));
+    }
+    if cfg.enable_rigctl
+        && !cfg.allow_unauthenticated_rigctl
+        && !is_loopback_bind(&cfg.rigctl_host, cfg.rigctl_port)
+    {
+        return Err(format!(
+            "--rigctl-host {} is not loopback and rigctl has no authentication: use --no-rigctl, or \
+             --allow-unauthenticated-rigctl if everyone on that network may tune the receiver",
+            cfg.rigctl_host
+        ));
+    }
+    Ok(policy)
 }
 
 /// Handle for triggering deterministic graceful shutdown of [`run_serve_with_shutdown`].
@@ -2424,13 +2462,19 @@ fn handle_ws_text(
     Ok((resp, follow_up))
 }
 
-fn handle_ws_client(stream: TcpStream, state: &Arc<Mutex<ServeState>>, thin_stream: bool) {
+fn handle_ws_client(
+    stream: TcpStream,
+    state: &Arc<Mutex<ServeState>>,
+    thin_stream: bool,
+    access: &AccessPolicy,
+) {
     handle_ws_client_with_timeouts(
         stream,
         state,
         thin_stream,
         WS_HANDSHAKE_TIMEOUT,
         WS_WRITE_TIMEOUT,
+        access,
     );
 }
 
@@ -2616,13 +2660,28 @@ fn handle_ws_client_with_timeouts(
     thin_stream: bool,
     handshake_timeout: Duration,
     write_timeout: Duration,
+    access: &AccessPolicy,
 ) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_write_timeout(Some(write_timeout));
     let _ = stream.set_read_timeout(Some(handshake_timeout));
-    let Ok(mut reader) = ws::server_handshake(&mut stream) else {
+    let Ok((mut reader, upgrade)) = ws::read_upgrade(&mut stream) else {
         return;
     };
+    if let Err(refusal) = access.check(&upgrade) {
+        let peer = stream
+            .peer_addr()
+            .map_or_else(|_| "unknown peer".to_string(), |a| a.to_string());
+        eprintln!(
+            "cq-sentinel serve: refused WebSocket from {peer}: {}",
+            refusal.reason
+        );
+        let _ = ws::reject(&mut stream, refusal.status);
+        return;
+    }
+    if ws::accept(&mut stream, &upgrade, access::SUBPROTOCOL).is_err() {
+        return;
+    }
     let _ = stream.set_read_timeout(None);
 
     let (link, _client_guard) = {
@@ -2796,6 +2855,11 @@ fn handle_rigctl_client_with_timeout(
             continue;
         };
         let trimmed = line.trim_end_matches(['\r', '\n']);
+        // A web page can POST to this port: hang up before its body is read as commands.
+        if trimmed.ends_with(" HTTP/1.1") || trimmed.ends_with(" HTTP/1.0") {
+            eprintln!("cq-sentinel serve: refused an HTTP request on the rigctl port");
+            break;
+        }
         let (reply, close) = {
             let Ok(mut st) = state.lock() else {
                 break;
@@ -2968,6 +3032,10 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         Ok(known) => known,
         Err(err) => return emit_serve_err(&err, cfg.json_ready),
     };
+    let access = match access_policy(&cfg) {
+        Ok(access) => Arc::new(access),
+        Err(err) => return emit_serve_err(&err, cfg.json_ready),
+    };
     let source = match known
         .factory
         .as_ref()
@@ -3121,7 +3189,8 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
                 let _ = stream.set_nonblocking(false);
                 let st = Arc::clone(&state);
                 let thin = cfg.thin_stream;
-                thread::spawn(move || handle_ws_client(stream, &st, thin));
+                let access = Arc::clone(&access);
+                thread::spawn(move || handle_ws_client(stream, &st, thin, &access));
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(20));
@@ -4331,6 +4400,10 @@ mod tests {
             device: Some("sim".to_string()),
             center_freq_hz: None,
             sample_rate_hz: None,
+            token: None,
+            allow_origins: Vec::new(),
+            allow_hosts: Vec::new(),
+            allow_unauthenticated_rigctl: false,
         };
 
         let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
@@ -4383,6 +4456,10 @@ mod tests {
             device: None,
             center_freq_hz: None,
             sample_rate_hz: None,
+            token: None,
+            allow_origins: Vec::new(),
+            allow_hosts: Vec::new(),
+            allow_unauthenticated_rigctl: false,
         };
         let exit = run_serve_with_shutdown(cfg, &ServeShutdownHandle::new());
         assert_eq!(exit, ExitCode::FAILURE);
@@ -4394,6 +4471,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn run_serve_with_shutdown_live_clients_exits_cleanly_and_removes_session() {
         let dir = std::env::temp_dir().join(format!(
             "cq-sentinel-serve-live-shutdown-{}-{}",
@@ -4415,6 +4493,10 @@ mod tests {
             device: Some("sim".to_string()),
             center_freq_hz: None,
             sample_rate_hz: None,
+            token: None,
+            allow_origins: Vec::new(),
+            allow_hosts: Vec::new(),
+            allow_unauthenticated_rigctl: false,
         };
 
         let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
@@ -4679,6 +4761,10 @@ mod tests {
             device: Some("sim".to_string()),
             center_freq_hz: None,
             sample_rate_hz: None,
+            token: None,
+            allow_origins: Vec::new(),
+            allow_hosts: Vec::new(),
+            allow_unauthenticated_rigctl: false,
         };
 
         let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
@@ -4953,7 +5039,14 @@ mod tests {
                 let st = Arc::clone(&state);
                 handles.push(thread::spawn(move || {
                     let limit = Duration::from_secs(2);
-                    handle_ws_client_with_timeouts(stream, &st, thin, limit, limit);
+                    handle_ws_client_with_timeouts(
+                        stream,
+                        &st,
+                        thin,
+                        limit,
+                        limit,
+                        &AccessPolicy::default(),
+                    );
                 }));
             }
             for h in handles {
@@ -5132,6 +5225,7 @@ mod tests {
                 false,
                 Duration::from_millis(120),
                 Duration::from_millis(120),
+                &AccessPolicy::default(),
             );
         });
 
