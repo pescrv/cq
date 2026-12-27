@@ -1500,3 +1500,12 @@ tr.sat-now td {
   vertical-align: middle;
   color: #5eead4;
 }
+
+.first-server {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.first-server .url-input {
+  width: 100%;
+}

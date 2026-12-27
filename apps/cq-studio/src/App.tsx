@@ -15,6 +15,8 @@ import ActivityTabs from "./components/ActivityTabs";
 import ActivityView from "./components/ActivityView";
 import BookmarksPanel from "./components/BookmarksPanel";
 import DiagnosticsBar from "./components/DiagnosticsBar";
+import FirstLaunchModal from "./components/FirstLaunchModal";
+import LanguageSelect from "./components/LanguageSelect";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
 import QthSettings from "./components/QthSettings";
 import SettingsModal from "./components/SettingsModal";
@@ -66,7 +68,8 @@ import {
   resolveDefaultWsUrl,
   validateWsUrl,
 } from "./lib/wsUrl";
-import { getLang, setLang, subscribeLang, tr, type Lang } from "./lib/i18n";
+import { closeFirstLaunch, isFirstLaunch } from "./lib/firstLaunch";
+import { getLang, subscribeLang, tr } from "./lib/i18n";
 
 /** How long a seek waits for settled spectrum lines on one frequency. */
 const SEEK_FRAME_TIMEOUT_MS = 4000;
@@ -130,7 +133,9 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
 
 export default function App() {
   // Every string below follows the language: a change renders the whole tree again.
-  const lang = useSyncExternalStore(subscribeLang, getLang);
+  useSyncExternalStore(subscribeLang, getLang);
+  // Asked first: what renders below starts storing its own settings.
+  const [firstLaunch, setFirstLaunch] = useState(() => isFirstLaunch(window.localStorage));
   const clientRef = useRef<CqBridgeClient | null>(null);
   /** Server of the current connection. */
   const urlRef = useRef("");
@@ -741,8 +746,8 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (ev: globalThis.KeyboardEvent) => {
-      // The modal owns the keyboard (and its native Escape) while open.
-      if (settingsOpen) return;
+      // A modal owns the keyboard (and its native Escape) while open.
+      if (settingsOpen || firstLaunch) return;
       const action = resolveStudioShortcut(ev);
       if (!action) return;
 
@@ -810,6 +815,7 @@ export default function App() {
     lastError,
     stepHz,
     view,
+    firstLaunch,
   ]);
 
   const offline = connState === "disconnected" || connState === "error";
@@ -1038,6 +1044,23 @@ export default function App() {
         />
       </div>
 
+      {firstLaunch && (
+        <FirstLaunchModal
+          open
+          defaultUrl={wsUrl}
+          qth={qth}
+          onQthChange={handleQth}
+          onConnect={(url) => {
+            setWsUrl(url);
+            connect(url);
+          }}
+          onClose={() => {
+            closeFirstLaunch(window.localStorage);
+            setFirstLaunch(false);
+          }}
+        />
+      )}
+
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)}>
         <section className="settings-section" aria-label={tr("settings.server")}>
           <h3>{tr("settings.server")}</h3>
@@ -1078,17 +1101,7 @@ export default function App() {
 
         <QthSettings qth={qth} onChange={handleQth} />
 
-        <label className="settings-row">
-          {tr("lang.label")}
-          <select
-            className="select-mono"
-            value={lang}
-            onChange={(e) => setLang(e.target.value as Lang, window.localStorage)}
-          >
-            <option value="es">Español</option>
-            <option value="en">English</option>
-          </select>
-        </label>
+        <LanguageSelect />
 
         <ThemeControl />
 
