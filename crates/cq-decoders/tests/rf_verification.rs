@@ -1629,12 +1629,6 @@ fn meteor_lrpt_oqpsk_demod_and_simg_hook() {
         })
         .max();
     assert_eq!(best, Some(18_000), "every bit must match");
-
-    // Bow-tie geometric rectification
-    let width = 32u32;
-    let raw_row: Vec<u8> = (0..width as usize).map(|x| (x * 8) as u8).collect();
-    let rectified = meteor_lrpt::rectify_swath_row(&raw_row, 1, width as usize, 0.95);
-    assert_eq!(rectified.len(), width as usize);
 }
 
 // -------------------------------------------------------------------------

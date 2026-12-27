@@ -1,11 +1,13 @@
 //! Saves satellite pictures: one greyscale PNG per channel, and the 221 composite when channels 1
-//! and 2 were received.
+//! and 2 were received, also corrected for the curvature of the Earth.
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use cq_decoders::meteor_lrpt::{composite_221, MsuMrLine, MsuMrOutput, MSU_MR_WIDTH, STRIP_PIXELS};
+use cq_decoders::meteor_lrpt::{
+    composite_221, MsuMrLine, MsuMrOutput, Swath, METEOR_ALTITUDE_KM, MSU_MR_WIDTH, STRIP_PIXELS,
+};
 use serde_json::{json, Value};
 
 /// Collects the lines of a picture and writes it when it is over.
@@ -88,6 +90,23 @@ impl PictureWriter {
                 "path": path.display().to_string(),
                 "composite": "221",
                 "width": MSU_MR_WIDTH,
+                "height": height,
+                "linesReceived": both.clone().count(),
+                "lines": last.index + 1,
+            }));
+
+            let swath = Swath::new(METEOR_ALTITUDE_KM);
+            let width = swath.corrected_width() as u32;
+            let path = self
+                .dir
+                .join(format!("msu-mr-{}-221-corrected.png", self.pictures));
+            let corrected = swath.correct(&rgb, 3);
+            fs::write(&path, encode_png(width, height, 3, &corrected)?)?;
+            self.saved.push(json!({
+                "path": path.display().to_string(),
+                "composite": "221",
+                "geometry": "earth-curvature corrected",
+                "width": width,
                 "height": height,
                 "linesReceived": both.count(),
                 "lines": last.index + 1,
