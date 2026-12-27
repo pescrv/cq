@@ -158,6 +158,7 @@ describe("switchActivity", () => {
     return {
       calls,
       getState: async () => state,
+      stopSweep: record("stopSweep"),
       setDecoderEnabled: record("decoder"),
       setSourceParam: record("param"),
       tune: record("tune"),
@@ -176,6 +177,17 @@ describe("switchActivity", () => {
       ["offset", -512_000, "Radio"],
       ["decoder", "aprs", true, 144_800_000],
     ]);
+  });
+
+  it("ends a sweep first, so it is not a hop that gets remembered", async () => {
+    const hop = { ...makeState({ center: 143_990_000, rate: 2_400_000 }), live: { sweep: { active: true } } };
+    const p = port(hop);
+    let states = 0;
+    p.getState = async () => (states++ ? makeState() : hop);
+    let saved = null;
+    await switchActivity(p, { module: "aprs" }, null, (r) => (saved = r));
+    assert.deepEqual(p.calls[0], ["stopSweep"]);
+    assert.deepEqual(saved, station);
   });
 
   it("keeps the earlier station when switching between activities", async () => {

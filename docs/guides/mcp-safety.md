@@ -102,7 +102,7 @@ MCP sends the daemon only receive-side requests (read state and history, sweep o
 
 ## Design Lineage: `rigctld` for Modern Clients
 
-Amateur radio has used simple, scriptable control daemons over local sockets for decades (`rigctld` on TCP `:4532`). `cq-sentinel serve` ships a compatible `rigctl` TCP server on `:4532` alongside a pure-Rust RFC 6455 Bridge WebSocket (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames on `:5259`), and `cq-sentinel mcp` reads `$XDG_RUNTIME_DIR/cq-sentinel/session.json` to report a running daemon (its RF tools still use the simulator). The goal is for assistants to inspect spectrum, decode and schedule captures without shell glue.
+Amateur radio has used simple, scriptable control daemons over local sockets for decades (`rigctld` on TCP `:4532`). `cq-sentinel serve` ships a compatible `rigctl` TCP server on `:4532` alongside a pure-Rust RFC 6455 Bridge WebSocket (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG` frames on `:5259`), and `cq-sentinel mcp` finds a running daemon through `$XDG_RUNTIME_DIR/cq-sentinel/session.json` and works through it. The goal is for assistants to inspect spectrum, decode and schedule captures without shell glue.
 
 Tools return bounded, structured JSON (`~4 KB` response cap via `enforce_response_budget`) with async `JobId` handles for operations longer than ~5 seconds.
 
