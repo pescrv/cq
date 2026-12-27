@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { DecoderStatus } from "../bridge/types";
-import { MORE, TABS, moduleLabel, tabOf } from "../lib/activity";
+import { MORE, SATELLITE_MODULE, TABS, moduleLabel, tabOf } from "../lib/activity";
 
 interface ActivityTabsProps {
-  /** Module that owns the radio, or `null` when it is a radio. */
+  /** Module on screen, or `null` for the radio. */
   module: string | null;
+  /** Module that owns the radio, or `null` when it is a radio. */
+  running: string | null;
   decoders: readonly DecoderStatus[];
   /** Connected, source running and no switch in progress. */
   ready: boolean;
@@ -14,7 +16,7 @@ interface ActivityTabsProps {
 }
 
 /** The selected tab is what the radio is doing. */
-export default function ActivityTabs({ module, decoders, ready, onSelect, onRefused }: ActivityTabsProps) {
+export default function ActivityTabs({ module, running, decoders, ready, onSelect, onRefused }: ActivityTabsProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const tab = tabOf(module);
@@ -35,15 +37,18 @@ export default function ActivityTabs({ module, decoders, ready, onSelect, onRefu
   }, [menuOpen]);
 
   const find = (m: string) => decoders.find((d) => d.module === m);
-  const blocked = (m: string) => !ready || !find(m);
+  // Going back to what is already running, and looking at passes, send nothing to the radio.
+  const blocked = (m: string) => m !== running && m !== SATELLITE_MODULE && (!ready || !find(m));
   /** Why the receiver cannot do it. Still clickable: a tooltip is no use on a phone. */
-  const refusal = (m: string) => (find(m)?.enabled ? undefined : find(m)?.unavailable);
+  const refusal = (m: string) => (m === SATELLITE_MODULE || find(m)?.enabled ? undefined : find(m)?.unavailable);
+  /** Running, but not the tab on screen. */
+  const elsewhere = (id: string) => running !== null && id !== tab && id === tabOf(running);
 
   const button = (id: string, label: string, target: string | null, disabled: boolean) => (
     <button
       key={id}
       type="button"
-      className="tab"
+      className={`tab${elsewhere(id) ? " tab-running" : ""}`}
       aria-current={tab === id ? "page" : undefined}
       disabled={disabled && tab !== id}
       aria-disabled={target && refusal(target) ? true : undefined}
@@ -61,16 +66,16 @@ export default function ActivityTabs({ module, decoders, ready, onSelect, onRefu
 
   return (
     <nav className="tabs" aria-label="Activity">
-      {button("radio", "Radio", null, !ready)}
+      {button("radio", "Radio", null, running !== null && !ready)}
       {TABS.map((t) => button(t.tab, t.label, t.module, blocked(t.module)))}
       <div className="tab-more" ref={menuRef}>
         <button
           type="button"
-          className="tab"
+          className={`tab${elsewhere("more") ? " tab-running" : ""}`}
           aria-current={tab === "more" ? "page" : undefined}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          disabled={!ready}
+          disabled={!ready && !elsewhere("more")}
           onClick={() => setMenuOpen((v) => !v)}
         >
           {tab === "more" && module ? moduleLabel(module) : "More"} ▾

@@ -56,6 +56,14 @@ export function activeModule(decoders: readonly DecoderStatus[]): string | null 
   return order.find((m) => on.includes(m)) ?? on[0] ?? null;
 }
 
+/** The satellite view can be looked at without receiving: the radio is left alone. */
+export const SATELLITE_MODULE = "meteor-lrpt";
+
+/** What is on screen: the activity the radio is doing, unless the passes are being looked at. */
+export function viewOf(running: string | null, browsingPasses: boolean): string | null {
+  return browsingPasses && tabOf(running) !== "satellite" ? SATELLITE_MODULE : running;
+}
+
 export interface GainSetting {
   key: string;
   value: number | boolean;
