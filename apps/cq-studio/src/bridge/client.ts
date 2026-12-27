@@ -531,6 +531,10 @@ export class CqBridgeClient {
     return this.call<{ running: boolean }>("source.stop");
   }
 
+  stopSweep(): Promise<unknown> {
+    return this.call("sweep.stop");
+  }
+
   tune(freq: number, vfo?: string, mode?: string): Promise<{ centerFreq: number }> {
     const params: Record<string, unknown> = { freq };
     if (vfo !== undefined) params.vfo = vfo;
