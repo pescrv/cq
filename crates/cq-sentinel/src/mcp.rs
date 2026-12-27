@@ -1,4 +1,4 @@
-//! Native stdio JSON-RPC 2.0 MCP server exposing CQ's curated tool surface, ~4 KB response
+//! Native JSON-RPC 2.0 MCP server (stdio here, HTTP in [`crate::mcp_http`]) exposing CQ's curated tool surface, ~4 KB response
 //! budgeting and strict RX-only safety enforcement. Without `--device` its RF tools are a
 //! client of the running `serve` daemon (see [`crate::daemon`]), found through
 //! `$XDG_RUNTIME_DIR/cq-sentinel/session.json` or `--server`.
@@ -472,6 +472,14 @@ fn jsonrpc_error(id: &Value, code: i64, message: &str) -> String {
     .to_string()
 }
 
+/// The `capabilities` this server declares, on every transport.
+pub(crate) fn server_capabilities() -> Value {
+    json!({
+        "tools": { "listChanged": false },
+        "resources": { "listChanged": false }
+    })
+}
+
 /// Configured IQ source for the MCP server.
 enum McpSource {
     None,
@@ -924,35 +932,15 @@ impl McpServer {
         let resp_id = id.unwrap_or(Value::Null);
 
         let response = match method {
-            "initialize" => {
-                let mut info = self.server_info();
-                if let Some(endpoint) = self.daemon_endpoint() {
-                    let state = self
-                        .connect(endpoint)
-                        .and_then(|(e, mut c)| Ok((e, c.state()?)));
-                    info["attached"] = json!(state.is_ok());
-                    info["deviceConfigured"] = json!(state.is_ok());
-                    match state {
-                        Ok((endpoint, state)) => {
-                            info["device"] = json!(format!("serve {}", endpoint.url()));
-                            info["simulated"] = json!(state["live"]["simulated"] == true);
-                        }
-                        Err(err) => info["daemonError"] = json!(err),
-                    }
-                }
-                json!({
+            "initialize" => json!({
                 "jsonrpc": "2.0",
                 "id": resp_id,
                 "result": {
                     "protocolVersion": "2024-11-05",
-                    "capabilities": {
-                        "tools": { "listChanged": false },
-                        "resources": { "listChanged": false }
-                    },
-                    "serverInfo": info
+                    "capabilities": server_capabilities(),
+                    "serverInfo": self.initialize_info()
                 }
-                })
-            }
+            }),
             "ping" => json!({ "jsonrpc": "2.0", "id": resp_id, "result": {} }),
             "tools/list" => json!({
                 "jsonrpc": "2.0",
@@ -995,6 +983,26 @@ impl McpServer {
         };
 
         Some(response.to_string())
+    }
+
+    /// `serverInfo` as of now: asks the daemon, if one is in use.
+    pub(crate) fn initialize_info(&mut self) -> Value {
+        let mut info = self.server_info();
+        if let Some(endpoint) = self.daemon_endpoint() {
+            let state = self
+                .connect(endpoint)
+                .and_then(|(e, mut c)| Ok((e, c.state()?)));
+            info["attached"] = json!(state.is_ok());
+            info["deviceConfigured"] = json!(state.is_ok());
+            match state {
+                Ok((endpoint, state)) => {
+                    info["device"] = json!(format!("serve {}", endpoint.url()));
+                    info["simulated"] = json!(state["live"]["simulated"] == true);
+                }
+                Err(err) => info["daemonError"] = json!(err),
+            }
+        }
+        info
     }
 
     /// `serverInfo` of a server that is not using a daemon.
@@ -2333,43 +2341,51 @@ pub fn serve_mcp_reader_writer(
     Ok(())
 }
 
-/// Run the stdio JSON-RPC 2.0 MCP server loop until EOF.
-pub fn run_mcp_stdio(
-    allow_loopback_tx: bool,
-    session_path: Option<PathBuf>,
-    server_url: Option<&str>,
-    device: Option<&str>,
-    sample_rate_hz: u32,
-) -> ExitCode {
-    let safety = if allow_loopback_tx {
+/// The command-line settings of `cq-sentinel mcp`, whatever the transport.
+pub struct McpOptions<'a> {
+    pub allow_loopback_tx: bool,
+    pub session_path: Option<PathBuf>,
+    pub server_url: Option<&'a str>,
+    pub device: Option<&'a str>,
+    pub sample_rate_hz: u32,
+}
+
+/// Build the server that a transport runs.
+pub fn open_server(options: McpOptions) -> Result<McpServer, String> {
+    let safety = if options.allow_loopback_tx {
         McpSafetyMode::LoopbackTx
     } else {
         McpSafetyMode::RxOnly
     };
-    let linked = server_url
-        .map(Endpoint::parse)
-        .transpose()
-        .and_then(|url| Ok((url, access::token_from_env()?)));
+    let url = options.server_url.map(Endpoint::parse).transpose()?;
+    let token = access::token_from_env()?;
     // No dongle is looked for here: without --device the receiver belongs to `serve`.
-    let opened = linked.and_then(|(url, token)| {
-        let mut server = McpServer::with_device(safety, session_path, device, sample_rate_hz)?;
-        server.server_url = url;
-        server.token = token;
-        Ok(server)
-    });
-    let mut server = match opened {
+    let mut server = McpServer::with_device(
+        safety,
+        options.session_path,
+        options.device,
+        options.sample_rate_hz,
+    )?;
+    server.server_url = url;
+    server.token = token;
+    if let (Some(_), Some(session)) = (options.device, &server.attached_session) {
+        eprintln!(
+            "cq-sentinel mcp: standalone on --device; the running daemon at {} is not used",
+            session.ws_url
+        );
+    }
+    Ok(server)
+}
+
+/// Run the stdio JSON-RPC 2.0 MCP server loop until EOF.
+pub fn run_mcp_stdio(options: McpOptions) -> ExitCode {
+    let mut server = match open_server(options) {
         Ok(s) => s,
         Err(err) => {
             eprintln!("cq-sentinel mcp: {err}");
             return ExitCode::FAILURE;
         }
     };
-    if let (Some(_), Some(session)) = (device, &server.attached_session) {
-        eprintln!(
-            "cq-sentinel mcp: standalone on --device; the running daemon at {} is not used",
-            session.ws_url
-        );
-    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut in_reader = stdin.lock();

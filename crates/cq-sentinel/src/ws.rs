@@ -37,7 +37,7 @@ pub fn compute_accept_key(client_key: &str) -> String {
     base64_encode(&digest)
 }
 
-fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> io::Result<String> {
+pub(crate) fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> io::Result<String> {
     let mut buf = Vec::new();
     let n = reader
         .by_ref()

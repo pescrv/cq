@@ -1,4 +1,5 @@
 //! Who may open the `serve` WebSocket: `Origin` allowlist, token, and `Host` check.
+//! `mcp --http` uses the same rules, but checks `Host` even with a token (see [`crate::mcp_http`]).
 //!
 //! * A browser always sends `Origin` on a WebSocket, so a foreign page is refused by it.
 //!   Native clients send none and are not affected.
@@ -32,11 +33,16 @@ const APP_ORIGINS: [&str; 3] = [
 
 /// The configured token. Unset or empty means none.
 pub fn token_from_env() -> Result<Option<Token>, String> {
-    match std::env::var_os(TOKEN_ENV_VAR) {
+    token_from_var(TOKEN_ENV_VAR)
+}
+
+/// The token in the environment variable `var`. Unset or empty means none.
+pub fn token_from_var(var: &str) -> Result<Option<Token>, String> {
+    match std::env::var_os(var) {
         None => Ok(None),
         Some(raw) if raw.is_empty() => Ok(None),
         // A value that is not UTF-8 parses as too short, without being quoted.
-        Some(raw) => Token::parse(raw.to_str().unwrap_or_default()).map(Some),
+        Some(raw) => Token::parse_from(var, raw.to_str().unwrap_or_default()).map(Some),
     }
 }
 
@@ -52,11 +58,17 @@ impl Token {
 
     /// Accept a token that is long enough and legal inside `Sec-WebSocket-Protocol`.
     /// The error never quotes the value.
+    #[cfg(test)]
     pub fn parse(raw: &str) -> Result<Self, String> {
+        Self::parse_from(TOKEN_ENV_VAR, raw)
+    }
+
+    /// [`Self::parse`], naming `var` in the error.
+    fn parse_from(var: &str, raw: &str) -> Result<Self, String> {
         let legal = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
         if raw.len() < MIN_TOKEN_LEN || !raw.bytes().all(legal) {
             return Err(format!(
-                "{TOKEN_ENV_VAR} must be at least {MIN_TOKEN_LEN} characters of A-Z a-z 0-9 - . _ ~ \
+                "{var} must be at least {MIN_TOKEN_LEN} characters of A-Z a-z 0-9 - . _ ~ \
                  (for example the output of `openssl rand -hex 32`)"
             ));
         }
@@ -87,7 +99,22 @@ pub struct Refusal {
     pub reason: String,
 }
 
-/// Access rules for one `serve` process.
+fn forbidden(reason: String) -> Refusal {
+    Refusal {
+        status: "403 Forbidden",
+        reason,
+    }
+}
+
+/// The credential of an `Authorization: Bearer` value.
+pub fn bearer(authorization: Option<&str>) -> Option<&str> {
+    let (scheme, credential) = authorization?.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| credential.trim())
+}
+
+/// Access rules for one listener (`serve`, or `mcp --http`).
 #[derive(Debug, Clone, Default)]
 pub struct AccessPolicy {
     token: Option<Token>,
@@ -129,50 +156,53 @@ impl AccessPolicy {
     }
 
     pub fn check(&self, upgrade: &Upgrade) -> Result<(), Refusal> {
-        let forbidden = |reason| {
-            Err(Refusal {
-                status: "403 Forbidden",
-                reason,
-            })
-        };
-        match upgrade.origins.as_slice() {
-            [] => {}
-            [origin] if self.origin_allowed(origin) => {}
-            [origin] => {
-                return forbidden(format!(
-                    "origin {} is not allowed (see --allow-origin)",
-                    quoted(origin)
-                ))
-            }
-            _ => return forbidden("more than one Origin header".to_string()),
-        }
-        let Some(token) = &self.token else {
+        self.check_origin(&upgrade.origins)?;
+        if self.token.is_none() {
             return match upgrade.hosts.as_slice() {
                 [] => Ok(()),
-                [host] if self.host_allowed(host) => Ok(()),
-                [host] => forbidden(format!(
-                    "host {} is not this machine (see --allow-host)",
-                    quoted(host)
-                )),
-                _ => forbidden("more than one Host header".to_string()),
+                hosts => self.check_host(hosts),
             };
-        };
-        let bearer = upgrade.authorization.as_deref().and_then(|value| {
-            let (scheme, credential) = value.split_once(' ')?;
-            scheme
-                .eq_ignore_ascii_case("bearer")
-                .then(|| credential.trim())
-        });
-        let offered = upgrade
+        }
+        let subprotocol = upgrade
             .protocols
             .iter()
-            .find_map(|p| p.strip_prefix(TOKEN_PROTOCOL_PREFIX))
-            .or(bearer);
-        match offered {
-            Some(offered) if token.matches(offered) => Ok(()),
-            other => Err(Refusal {
+            .find_map(|p| p.strip_prefix(TOKEN_PROTOCOL_PREFIX));
+        self.check_token(subprotocol.or_else(|| bearer(upgrade.authorization.as_deref())))
+    }
+
+    /// No `Origin` (a native client), or exactly one that is allowed.
+    pub fn check_origin(&self, origins: &[String]) -> Result<(), Refusal> {
+        match origins {
+            [] => Ok(()),
+            [origin] if self.origin_allowed(origin) => Ok(()),
+            [origin] => Err(forbidden(format!(
+                "origin {} is not allowed (see --allow-origin)",
+                quoted(origin)
+            ))),
+            _ => Err(forbidden("more than one Origin header".to_string())),
+        }
+    }
+
+    /// Exactly one `Host`, naming this machine or an `--allow-host` name.
+    pub fn check_host(&self, hosts: &[String]) -> Result<(), Refusal> {
+        match hosts {
+            [host] if self.host_allowed(host) => Ok(()),
+            [host] => Err(forbidden(format!(
+                "host {} is not this machine (see --allow-host)",
+                quoted(host)
+            ))),
+            [] => Err(forbidden("no Host header".to_string())),
+            _ => Err(forbidden("more than one Host header".to_string())),
+        }
+    }
+
+    /// The offered credential must be the configured token. Refuses all without one.
+    pub fn check_token(&self, offered: Option<&str>) -> Result<(), Refusal> {
+        match (&self.token, offered) {
+            (Some(token), Some(offered)) if token.matches(offered) => Ok(()),
+            (_, offered) => Err(Refusal {
                 status: "401 Unauthorized",
-                reason: if other.is_some() {
+                reason: if offered.is_some() {
                     "wrong token".to_string()
                 } else {
                     "missing token".to_string()

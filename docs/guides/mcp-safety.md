@@ -1,6 +1,6 @@
 # MCP Safety & Threat Model
 
-`cq-sentinel mcp` is a **Model Context Protocol** server over stdio JSON-RPC 2.0, designed to be RX-only.
+`cq-sentinel mcp` is a **Model Context Protocol** server over stdio JSON-RPC 2.0, or over HTTP with [`--http`](#mcp-over-http), designed to be RX-only.
 
 ## Where MCP gets its receiver
 
@@ -20,6 +20,34 @@ A daemon with a token: set `CQ_SERVE_TOKEN` in the environment of `mcp` (there i
 ```json
 { "mcpServers": { "cq": { "command": "cq-sentinel", "args": ["mcp"] } } }
 ```
+
+## MCP over HTTP
+
+Off by default. The same server, tools and TX safety as stdio, on the Streamable HTTP transport at `/mcp`:
+
+```bash
+export CQ_MCP_TOKEN=$(openssl rand -hex 32)   # keep it: the client needs the same value
+cq-sentinel mcp --http                        # http://127.0.0.1:5260/mcp
+cq-sentinel mcp --http 127.0.0.1:8080 --allow-host cq.example.net
+```
+
+It combines with `--server`, `--session` and `--device` as above. Clients send `Authorization: Bearer <token>`.
+
+| Check | Rule |
+| :--- | :--- |
+| Bind | `127.0.0.1:5260` unless `--http ADDR:PORT` says otherwise. |
+| Token | `CQ_MCP_TOKEN` in the environment, mandatory on every request, at least 16 characters. No command-line option or file, never logged. It is separate from `CQ_SERVE_TOKEN` (which `mcp` uses towards the daemon): use a different value. |
+| `Host` | Must be `localhost`, a loopback address or an `--allow-host` name, even with the right token (DNS rebinding). Add the address or name clients use, including when binding outside loopback. |
+| `Origin` | Refused unless absent, a loopback page, the desktop app, or `--allow-origin`. No CORS headers are sent, so pages on another origin cannot call it from a browser. |
+| Limits | 1 MiB body, 8 KiB and 64 header lines, 10 s to send a whole request, 16 connections (then `503`), one request per connection. `Content-Length` is required. |
+
+`Host`, `Origin` and the token are checked before the body is read.
+
+- **Protocol:** `2025-03-26`, `2025-06-18` and `2025-11-25` (`initialize`), and the stateless `2026-07-28`. Answers are plain JSON: no sessions, no SSE stream, no server notifications; `GET` and `DELETE` answer `405`.
+- **One call at a time:** tool calls from all clients run one after another, so a long `rf_decode` delays the others.
+- **No TLS:** the listener is plain HTTP. For another machine, use a private network or put an HTTPS reverse proxy in front, on the same host, and pass its public name with `--allow-host`. CQ does not set up the proxy.
+- **The token is the only protection** once the port is reachable: whoever has it can retune the receiver and record. There is no OAuth, no per-client identity, no expiry and no rate limit. To revoke it, restart with a new one.
+- **Claude connectors:** Anthropic's [authentication docs](https://claude.com/docs/connectors/building/authentication) list a fixed `authorization` header as an option for custom connectors. CQ has not been tried with the Claude apps or behind a proxy.
 
 ### Tools through the daemon
 
@@ -114,7 +142,7 @@ If a client feeds decoded RF strings directly into an LLM context, a malicious t
    - **500 ms dead-man's switch** — loss of heartbeat immediately drops TX.
 3. **Bounded, deterministic tool outputs:** Decoded tables are deduplicated and capped at `~4 KB` so packet floods cannot exhaust client context windows or hang stdio.
 4. **No priority over an operator (yet):** through the daemon, MCP has the same say as CQ Studio. A request from an assistant retunes the receiver somebody else is listening to; `serve` applies no `DeviceArbiter` priority between its clients. Decoded RF text could try to steer an assistant into doing that, so approve `rf_tune`, `rf_activity`, `rf_listen`, `rf_record_replay` and survey or identify calls in your MCP client if it matters. Recording also fills the disk.
-5. **Local-first transport:** Zero cloud relay, zero accounts, zero telemetry. Run `cq-sentinel mcp` locally or over private Tailscale.
+5. **Local-first transport:** Zero cloud relay, zero accounts, zero telemetry. `cq-sentinel mcp` speaks stdio; [HTTP](#mcp-over-http) is opt-in, loopback by default and always needs a token.
 
 ---
 
@@ -142,7 +170,7 @@ Shipped in `curated_mcp_tools()` (`crates/cq-protocol/src/mcp.rs`) and handled b
 
 ## Operator Checklist
 
-- Keep MCP bound to local stdio or an authenticated private network (e.g., Tailscale); never expose unauthenticated MCP HTTP to the public internet.
+- Keep MCP on local stdio or a private network (e.g., Tailscale) where you can. If you publish `--http`, do it only through HTTPS, with a long random token.
 - Treat all decoded strings from APRS, POCSAG, ACARS, RDS, and FT8 as **untrusted data**.
 - Never disable `TxSafetyInterlock` or bypass regional ITU band allocations; verify your license class and local regulations before operating any transmitter.
 - Run `cq-sentinel doctor --json` to confirm the `itu_interlock=ok` self-test passes on your host.

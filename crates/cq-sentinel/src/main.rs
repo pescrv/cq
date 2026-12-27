@@ -12,6 +12,7 @@ mod georef;
 mod history;
 mod input;
 mod mcp;
+mod mcp_http;
 mod pictures;
 mod satellites;
 mod sentinel_cli;
@@ -298,8 +299,21 @@ enum Commands {
     },
     /// Watch with the running `serve` daemon's receiver: sweep a range, or hold one window.
     Sentinel(sentinel_cli::SentinelArgs),
-    /// Start native RX-only MCP server over stdio JSON-RPC 2.0.
+    /// Start native RX-only MCP server over stdio JSON-RPC 2.0, or over HTTP with `--http`.
     Mcp {
+        /// Serve MCP over Streamable HTTP at `/mcp` instead of stdio (default `127.0.0.1:5260`).
+        /// Requires a token in the `CQ_MCP_TOKEN` environment variable. Plain HTTP, no TLS.
+        #[arg(long, value_name = "ADDR:PORT", num_args = 0..=1,
+              default_missing_value = mcp_http::DEFAULT_ADDR)]
+        http: Option<String>,
+        /// With `--http`: also accept this `Host` name, e.g. the name a reverse proxy is
+        /// reached by (repeatable). `localhost` and loopback addresses are always accepted.
+        #[arg(long, value_name = "HOST", requires = "http")]
+        allow_host: Vec<String>,
+        /// With `--http`: also accept requests carrying this `Origin` (repeatable). Loopback
+        /// origins and clients without an `Origin` are always accepted.
+        #[arg(long, value_name = "ORIGIN", requires = "http")]
+        allow_origin: Vec<String>,
         /// Run standalone on this SDR backend (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
         /// Without it, RF tools use the running `cq-sentinel serve` daemon, which owns the receiver.
         #[arg(long)]
@@ -557,19 +571,28 @@ fn main() -> ExitCode {
         }),
         Commands::Sentinel(args) => sentinel_cli::run(&args),
         Commands::Mcp {
+            http,
+            allow_host,
+            allow_origin,
             device,
             server,
             sample_rate,
             allow_loopback_tx,
             session,
             json: _,
-        } => mcp::run_mcp_stdio(
-            allow_loopback_tx,
-            session,
-            server.as_deref(),
-            device.as_deref(),
-            sample_rate,
-        ),
+        } => {
+            let options = mcp::McpOptions {
+                allow_loopback_tx,
+                session_path: session,
+                server_url: server.as_deref(),
+                device: device.as_deref(),
+                sample_rate_hz: sample_rate,
+            };
+            match http {
+                Some(addr) => mcp_http::run(options, &addr, &allow_origin, &allow_host),
+                None => mcp::run_mcp_stdio(options),
+            }
+        }
         Commands::Serve {
             allow_origin,
             allow_host,
