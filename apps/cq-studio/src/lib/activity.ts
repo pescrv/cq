@@ -209,6 +209,7 @@ export function switchSteps(
 /** The parts of the bridge client a switch needs. */
 export interface RadioPort {
   getState(): Promise<BridgeRemoteState>;
+  stopSweep(): Promise<unknown>;
   setDecoderEnabled(instance: string, enabled: boolean, freqHz?: number): Promise<unknown>;
   setSourceParam(key: string, value: unknown): Promise<unknown>;
   tune(freq: number, vfo?: string): Promise<unknown>;
@@ -252,7 +253,13 @@ export async function switchActivity(
   saved: RadioSettings | null,
   remember: (radio: RadioSettings) => void,
 ): Promise<void> {
-  const state = await port.getState();
+  let state = await port.getState();
+  // A sweep owns the tuning: what it is on now is a hop, not what to return to. Stopping it
+  // puts the earlier frequency and sample rate back. It may have ended on its own meanwhile.
+  if (state.live?.sweep?.active) {
+    await port.stopSweep().catch(() => undefined);
+    state = await port.getState();
+  }
   let before = saved;
   // Coming from Radio, the receiver as it is now is what to return to.
   if (!activeModule(state.decoders ?? [])) {

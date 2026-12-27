@@ -4,17 +4,17 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Current status (`89fced2`)
+### Current status (2026-12-27)
 
-Full table: [README](README.md#current-status). Evidence: [audit](docs/qa/WAVE_1_31_AUDIT.md). Wave history is in git. GitHub Actions is disabled (private-repo billing limit), so checks run locally.
+Full table: [README](README.md#current-status); on-air results: [RF verification](docs/RF_VERIFICATION.md). The [audit](docs/qa/WAVE_1_31_AUDIT.md) describes the earlier commit `89fced2`. GitHub Actions is disabled (private-repo billing limit), so checks run locally.
 
-| Phase | State | Evidence / what is missing |
+| Phase | State | What is there / what is missing |
 | :--- | :--- | :--- |
-| Phase 0 foundations | **Works** | 353 Rust + 164 Studio tests pass (audit re-run); many assert stubs |
-| `v0.1` core RX | **Partial** | `spectrum`/`scan`/`record` read real samples. No native USB, no 60-min soak, `watch` reads nothing |
-| `v0.2` watch, decoders, MCP | **Partial** | ADS-B real; APRS 55/100 and FT8 -15 dB measured. MCP is a client of `serve`; short event history and two watching modes, not tried on a dongle |
-| `v0.3` CQ Studio | **Partial** | Web UI and waterfall; no audio, decoders or images from `serve`; desktop bundle pending |
-| `v0.4` satellites, packaging | **Not yet** | No real passes, no signed releases |
+| Phase 0 foundations | **Works** | Workspace, licences, simulator, `doctor` |
+| `v0.1` core RX | **Partial** | `spectrum`, `scan`, `record`, `tune` and `watch` work on received samples. A 4.5 h `serve` run on the dongle through `rtl_tcp` dropped no blocks. Native USB is written but not tried on a dongle |
+| `v0.2` watch, decoders, MCP | **Partial** | ADS-B works on air; APRS, AIS, FT8 and others on generated signals. `mcp` is a client of `serve`, also over authenticated HTTP. History, sweep and fixed window are tested on the simulator or a fake `rtl_tcp`. No HTTPS publication, no real Claude app, no closed beta |
+| `v0.3` CQ Studio | **Partial** | Web UI with waterfall, audio, decoders, pictures and satellite passes. Desktop bundle pending |
+| `v0.4` satellites, packaging | **Partial** | Meteor pictures from recordings of one satellite, none from a live pass; APT not tried on a real pass; no releases |
 
 ### Phase 0 — Foundations, Golden Oracle & CI (`v0.0.1`, Complete)
 - 6-crate Rust workspace (`cq-protocol`, `cq-dsp`, `cq-hw`, `cq-decoders`, `cq-engine`, `cq-sentinel`).
@@ -32,7 +32,7 @@ Full table: [README](README.md#current-status). Evidence: [audit](docs/qa/WAVE_1
 ### `v0.2` — Autonomous Watch, Core Decoders & Native MCP (Phase 2)
 - **Goal (comes before the closed beta)**: a 24/7 sentinel on a Raspberry Pi that you can ask through Claude ("is any ham on the air right now?", "show me the last Meteor picture") and, optionally, open in CQ Studio from a Mac or iPhone browser with nothing else to install. MCP covers both the sentinel and Studio.
   1. `serve` is the only owner of the receiver. Studio and MCP are its clients; `mcp` queries the running daemon instead of opening the device itself (done; [details](docs/guides/mcp-safety.md#where-mcp-gets-its-receiver)).
-  2. Events and short history: decoded messages, detected signals (frequency, strength, duration) and pictures are emitted as events; CQ keeps a short history and the last picture with their time.
+  2. Events and short history: decoded messages, detected signals (frequency, strength, duration) and pictures are emitted as events; CQ keeps a short history and the last picture with their time (done; messages and pictures covered by tests only, [details](docs/guides/mcp-safety.md#history)).
   3. Two levels of watching with one dongle: a continuous sweep that maps activity over a chosen range (short transmissions can be missed), and a fixed ~2.4 MHz window that reports every signal on any of its channels. Retuning between them, including for satellite passes, is a primitive that the caller drives (done with a mock `rtl_tcp`, not tried on a dongle; [details](docs/guides/mcp-safety.md#two-levels-of-watching)).
   - **Scope**: CQ provides the primitives (tune, detect, decode, expose by CLI, API and MCP). Alert rules, summaries and notifications (Telegram, Home Assistant and the like) are built on top, outside CQ.
   4. MCP, sentinel: recent activity, latest picture, status. Answers state what was being listened to and when; silence on a band that was not monitored is not reported as no activity (done on the simulator).
@@ -41,7 +41,7 @@ Full table: [README](README.md#current-status). Evidence: [audit](docs/qa/WAVE_1
   - **Done when**: both example questions, plus a retune of an open Studio, work from a phone and are answered correctly for one week.
 - `cq-protocol` Bridge WS compatibility (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`, `41` RPCs), Thin-Stream (80–300 KB/s LAN/Tailscale), and `rigctl` TCP (:4532).
 - SigMF v1.0.0 streaming + pre-trigger Instant Replay (15–60 s).
-- `cq-sentinel mcp` native stdio/HTTP server (12 curated RX-only tools, async `JobId`, ~4 KB response cap).
+- `cq-sentinel mcp` native stdio/HTTP server (curated RX-only tools, async `JobId`, ~4 KB response cap).
 - First wave of clean-room decoders verified against golden oracle (ADS-B, APRS, CW, FT8/FT4, POCSAG, AIS, ACARS).
 - **Access control for `serve`** (done): `Origin` allowlist, loopback `Host` check, and a token (`CQ_SERVE_TOKEN`) required for non-loopback binds ([details](docs/guides/remote-pi-thin-stream.md#access-control)). Item 6 above is still open: HTTPS in front of `mcp --http` and a real client.
 - **Gate**: Closed beta with 10–20 real hams across Linux/RPi/macOS/Windows; reproducible `benchmarks/` published vs `WSJT-X`, `Dire Wolf` (WA8LMF TNC Test CD), and `readsb`/`dump1090`.

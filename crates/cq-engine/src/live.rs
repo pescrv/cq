@@ -1022,6 +1022,8 @@ impl CaptureWorker {
         let samples = self.block_samples();
         let attempt = move || {
             let opened = reopen(center, rate).and_then(|mut source| {
+                // What it opens must survive the next failure too.
+                source.reopen.get_or_insert_with(|| Arc::clone(&reopen));
                 if let Some(gain) = gain {
                     source.backend.set_gain(gain)?;
                 }
@@ -2260,6 +2262,24 @@ mod tests {
             .expect("open");
         live.latest_frame(None, WAIT).expect("frame");
         assert!(live.status().last_error.is_none());
+    }
+
+    #[test]
+    fn a_reconnected_source_is_reconnected_again() {
+        let (radio, _) = Radio::new(Some(3));
+        let reopen: SourceReopener = Arc::new(|center, rate| {
+            let (radio, _) = Radio::new(Some(3));
+            Ok(LiveSource::new(Box::new(radio), center, rate))
+        });
+        let source = LiveSource::new(Box::new(radio), CENTER, RATE).reopenable(reopen);
+        let live = LivePipeline::spawn(source, true).expect("spawn");
+        let deadline = Instant::now() + 4 * WAIT;
+        while live.status().recoveries < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let status = live.status();
+        assert!(status.recoveries >= 2, "{}", status.recoveries);
+        assert!(status.no_recovery.is_none());
     }
 
     #[test]
