@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cq_engine::{IqChunk, IqSubscription, USABLE_PASSBAND_RATIO};
+use cq_engine::{IqChunk, IqSubscription};
 use cq_protocol::{HistoryKind, HistoryQueryParams, SimgFrame};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,7 +23,11 @@ use crate::detect::{self, Detection, Detector};
 
 pub const MAX_MESSAGES: usize = 2_000;
 pub const MAX_SIGNALS: usize = 2_000;
-pub const MAX_SPANS: usize = 1_000;
+pub const MAX_SPANS: usize = 4_000;
+/// The looks a sweep takes at one window are gathered into spans of at most this long.
+const SWEEP_SPAN_MS: u64 = 60 * 60 * 1_000;
+/// A pause longer than this starts another look at a swept window.
+const LOOK_GAP_MS: u64 = 100;
 /// Entries older than this are forgotten. The last picture is kept whatever its age.
 pub const MAX_AGE_MS: u64 = 24 * 60 * 60 * 1_000;
 /// Pixels and headers of the last picture, in memory and on disk.
@@ -79,6 +83,50 @@ struct Span {
     simulated: bool,
     /// Blocks the signal detector could not keep up with.
     lost_blocks: u64,
+    /// The separate looks of a sweep, as offset from `start_ms` and length. Empty for a span
+    /// received without interruption.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    looks: Vec<(u32, u32)>,
+}
+
+impl Span {
+    /// Time listened to between `since` and `until`, with the first and last moment of it.
+    fn listened(&self, since: u64, until: u64) -> Option<(u64, u64, u64)> {
+        let clip = |start: u64, end: u64| {
+            (start <= until && end >= since).then(|| (start.max(since), end.min(until)))
+        };
+        if self.looks.is_empty() {
+            return clip(self.start_ms, self.end_ms).map(|(a, b)| (b - a, a, b));
+        }
+        self.looks
+            .iter()
+            .filter_map(|&(at, ms)| {
+                let start = self.start_ms + u64::from(at);
+                clip(start, start + u64::from(ms))
+            })
+            .fold(None, |sum, (a, b)| match sum {
+                None => Some((b - a, a, b)),
+                Some((ms, first, last)) => Some((ms + b - a, first.min(a), last.max(b))),
+            })
+    }
+
+    /// The frequencies received: the window without the blind spot at its centre.
+    fn received(&self) -> [(u64, u64); 2] {
+        let blind = cq_engine::DC_BLIND_HZ;
+        [
+            (self.lo_hz, self.center_hz.saturating_sub(blind)),
+            (self.center_hz.saturating_add(blind), self.hi_hz),
+        ]
+    }
+
+    /// The span as `history.query` lists it: the looks are counted, not listed.
+    fn listed(&self) -> Value {
+        let mut out = json!(self);
+        if !self.looks.is_empty() {
+            out["looks"] = json!(self.looks.len());
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,9 +144,56 @@ struct Signal {
     steady: bool,
     cut: bool,
     simulated: bool,
+    /// Looks of a sweep the signal was seen on; 0 for one followed without interruption.
+    /// Between looks it was not observed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    looks: u32,
+    /// Time it was observed on the air, over all those looks.
+    #[serde(default, skip_serializing_if = "is_zero_ms")]
+    on_air_ms: u64,
+    /// `on_air_ms` before the look in progress.
+    #[serde(skip)]
+    earlier_ms: u64,
     #[serde(flatten)]
     context: Context,
 }
+
+// Serde passes a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_ms(n: &u64) -> bool {
+    *n == 0
+}
+
+/// The windows a sweep in progress visits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SweepPlan {
+    pub sample_rate_hz: u32,
+    pub centers: Vec<u64>,
+}
+
+/// A signal a sweep saw and has not looked for in vain since.
+struct Open {
+    id: u64,
+    freq_hz: u64,
+    seen_on_this_look: bool,
+}
+
+/// What a sweep remembers between its looks, to tell a signal that is still there from a new one.
+#[derive(Default)]
+struct Sweeping {
+    plan: Option<SweepPlan>,
+    open: Vec<Open>,
+    /// Detector identifiers of the look in progress that continue an older record.
+    alias: BTreeMap<u64, u64>,
+}
+
+/// How far apart two sightings of one signal may be measured.
+const SAME_SIGNAL_HZ: u64 = 8_000;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +245,7 @@ struct Inner {
     version: u64,
     picture_version: u64,
     next_signal_id: u64,
+    sweep: Sweeping,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -200,6 +296,62 @@ impl Inner {
         }
     }
 
+    /// Store a sighting of a sweep, adding it to the record of the same signal if the sweep
+    /// has not missed it since.
+    fn continue_sighting(&mut self, signal: &mut Signal, detector_id: u64) {
+        let id = self
+            .sweep
+            .alias
+            .get(&detector_id)
+            .copied()
+            .or_else(|| {
+                self.sweep
+                    .open
+                    .iter()
+                    .find(|o| {
+                        !o.seen_on_this_look && o.freq_hz.abs_diff(signal.freq_hz) <= SAME_SIGNAL_HZ
+                    })
+                    .map(|o| o.id)
+            })
+            .unwrap_or(detector_id);
+        let first_of_look = self.sweep.alias.insert(detector_id, id).is_none();
+        signal.id = id;
+        let ended = !signal.ongoing && !signal.cut;
+        match self.signals.iter_mut().rev().find(|s| s.id == id) {
+            Some(known) if known.simulated == signal.simulated => {
+                if first_of_look {
+                    known.looks += 1;
+                    known.earlier_ms = known.on_air_ms;
+                }
+                known.on_air_ms = known.earlier_ms + signal.on_air_ms;
+                known.end_ms = known.end_ms.max(signal.end_ms);
+                if signal.snr_db > known.snr_db {
+                    known.snr_db = signal.snr_db;
+                    known.freq_hz = signal.freq_hz;
+                }
+                known.power_dbfs = known.power_dbfs.max(signal.power_dbfs);
+                known.bandwidth_hz = known.bandwidth_hz.max(signal.bandwidth_hz);
+                known.ongoing = signal.ongoing;
+                known.cut = signal.cut;
+            }
+            _ => self.signals.push_back(signal.clone()),
+        }
+        match self.sweep.open.iter_mut().position(|o| o.id == id) {
+            Some(i) if ended => {
+                self.sweep.open.swap_remove(i);
+            }
+            Some(i) => self.sweep.open[i].seen_on_this_look = true,
+            None if !ended && self.sweep.open.len() < MAX_SIGNALS => {
+                self.sweep.open.push(Open {
+                    id,
+                    freq_hz: signal.freq_hz,
+                    seen_on_this_look: true,
+                });
+            }
+            None => {}
+        }
+    }
+
     fn prune(&mut self) {
         let now = now_ms();
         let message_time = |m: &Value| m["timestampMs"].as_u64().unwrap_or(0);
@@ -236,6 +388,39 @@ impl History {
         lock(&self.inner).replaying = replaying;
     }
 
+    /// Note that a sweep visiting `plan` is in progress, or that none is.
+    ///
+    /// Ending a sweep keeps what it remembered: its last window is still to be closed.
+    pub fn set_sweep(&self, plan: Option<SweepPlan>) {
+        let mut inner = lock(&self.inner);
+        if plan.is_some() {
+            inner.sweep = Sweeping::default();
+        }
+        inner.sweep.plan = plan;
+    }
+
+    fn is_swept(&self, center_hz: u64, sample_rate_hz: u32) -> bool {
+        lock(&self.inner)
+            .sweep
+            .plan
+            .as_ref()
+            .is_some_and(|p| p.sample_rate_hz == sample_rate_hz && p.centers.contains(&center_hz))
+    }
+
+    /// The look at `center_hz` is over: a signal it should have seen and did not is gone.
+    fn end_look(&self, center_hz: u64, sample_rate_hz: u32) {
+        let mut inner = lock(&self.inner);
+        let half = cq_engine::usable_half_hz(sample_rate_hz);
+        inner.sweep.alias.clear();
+        inner.sweep.open.retain_mut(|open| {
+            let off = open.freq_hz.abs_diff(center_hz);
+            let covered = off > cq_engine::DC_BLIND_HZ && off <= half;
+            let kept = open.seen_on_this_look || !covered;
+            open.seen_on_this_look = false;
+            kept
+        });
+    }
+
     /// Note that the window around `center_hz` was received from `start_ms` to `end_ms`.
     pub fn observe(
         &self,
@@ -249,11 +434,43 @@ impl History {
         if inner.replaying {
             return;
         }
-        let half = (f64::from(sample_rate_hz) * USABLE_PASSBAND_RATIO / 2.0) as u64;
+        let half = cq_engine::usable_half_hz(sample_rate_hz);
         let decoders = inner.listening.clone();
         inner.version += 1;
-        if let Some(span) = inner.spans.back_mut() {
-            if span.center_hz == center_hz
+        let swept =
+            inner.sweep.plan.as_ref().is_some_and(|p| {
+                p.sample_rate_hz == sample_rate_hz && p.centers.contains(&center_hz)
+            });
+        if swept {
+            let known = inner.spans.iter().rev().take(cq_engine::MAX_WINDOWS + 4);
+            let found = known
+                .enumerate()
+                .find(|(_, s)| {
+                    !s.looks.is_empty()
+                        && s.center_hz == center_hz
+                        && s.sample_rate_hz == sample_rate_hz
+                        && s.simulated == simulated
+                        && start_ms < s.start_ms + SWEEP_SPAN_MS
+                })
+                .map(|(back, _)| inner.spans.len() - 1 - back);
+            // Taken out and put back, so that spans stay in the order they were last extended.
+            if let Some(mut span) = found.and_then(|i| inner.spans.remove(i)) {
+                let at = start_ms.saturating_sub(span.start_ms) as u32;
+                let to = end_ms.saturating_sub(span.start_ms) as u32;
+                match span.looks.last_mut() {
+                    Some((from, ms)) if u64::from(at) <= u64::from(*from + *ms) + LOOK_GAP_MS => {
+                        *ms = (*ms).max(to.saturating_sub(*from));
+                    }
+                    _ => span.looks.push((at, to.saturating_sub(at))),
+                }
+                span.end_ms = span.end_ms.max(end_ms);
+                span.lost_blocks += lost_blocks;
+                inner.spans.push_back(span);
+                return;
+            }
+        } else if let Some(span) = inner.spans.back_mut() {
+            if span.looks.is_empty()
+                && span.center_hz == center_hz
                 && span.sample_rate_hz == sample_rate_hz
                 && span.simulated == simulated
                 && span.decoders == decoders
@@ -274,6 +491,11 @@ impl History {
             decoders,
             simulated,
             lost_blocks,
+            looks: if swept {
+                vec![(0, end_ms.saturating_sub(start_ms) as u32)]
+            } else {
+                Vec::new()
+            },
         });
         inner.prune();
     }
@@ -287,6 +509,7 @@ impl History {
         found: Vec<Detection>,
         (center_hz, sample_rate_hz): (u64, u32),
         simulated: bool,
+        swept: bool,
         next_id: u64,
     ) {
         let mut inner = lock(&self.inner);
@@ -298,6 +521,7 @@ impl History {
         let context = inner.context(center_hz, sample_rate_hz);
         for d in found {
             let round = |v: f64| (v * 10.0).round() / 10.0;
+            let ms = d.end_ms.saturating_sub(d.start_ms);
             let mut signal = Signal {
                 id: d.id,
                 start_ms: d.start_ms,
@@ -310,8 +534,15 @@ impl History {
                 steady: d.steady,
                 cut: d.cut,
                 simulated,
+                looks: u32::from(swept),
+                on_air_ms: if swept { ms } else { 0 },
+                earlier_ms: 0,
                 context: context.clone(),
             };
+            if swept {
+                inner.continue_sighting(&mut signal, d.id);
+                continue;
+            }
             // Recent records are at the back.
             match inner.signals.iter_mut().rev().find(|s| s.id == d.id) {
                 Some(known) => {
@@ -448,21 +679,24 @@ impl History {
             .min(MAX_LIMIT);
         let wants = |kind| params.kind.is_none_or(|k| k == kind);
         let overlaps = |start: u64, end: u64| start <= until && end >= since;
+        let range = match (params.start_hz, params.end_hz) {
+            (None, None) => None,
+            (Some(lo), Some(hi)) if lo < hi => Some((lo, hi)),
+            _ => return Err("startHz and endHz go together, the first below".to_string()),
+        };
 
         let inner = lock(&self.inner);
-        let spans: Vec<&Span> = inner
+        let spans: Vec<(&Span, (u64, u64, u64))> = inner
             .spans
             .iter()
             .rev()
-            .filter(|s| overlaps(s.start_ms, s.end_ms))
+            .filter_map(|s| Some((s, s.listened(since, until)?)))
             .collect();
         let mut windows: BTreeMap<(u64, u64), (u64, u64, u64)> = BTreeMap::new();
         let mut channels: BTreeMap<(&str, u64), u64> = BTreeMap::new();
         let mut total_ms = 0;
         let mut lost_blocks = 0;
-        for span in &spans {
-            let (first, last) = (span.start_ms.max(since), span.end_ms.min(until));
-            let ms = last - first;
+        for &(span, (ms, first, last)) in &spans {
             total_ms += ms;
             lost_blocks += span.lost_blocks;
             let window = windows
@@ -489,6 +723,10 @@ impl History {
             .signals
             .iter()
             .filter(|s| overlaps(s.start_ms, s.end_ms))
+            .filter(|s| {
+                let half = u64::from(s.bandwidth_hz) / 2;
+                range.is_none_or(|(lo, hi)| s.freq_hz + half >= lo && s.freq_hz <= hi + half)
+            })
             .collect();
         signals.sort_by_key(|s| std::cmp::Reverse(s.start_ms));
         let taken = |wanted: bool| if wanted { limit } else { 0 };
@@ -496,7 +734,7 @@ impl History {
         let signals_shown = taken(wants(HistoryKind::Signals));
         let coverage_shown = taken(params.kind == Some(HistoryKind::Coverage));
         let picture = inner.picture.as_ref().map(|p| &p.info);
-        let simulated = spans.iter().any(|s| s.simulated)
+        let simulated = spans.iter().any(|(s, _)| s.simulated)
             || messages.iter().any(|m| m["simulated"] == true)
             || signals.iter().any(|s| s.simulated)
             || picture.is_some_and(|p| p.simulated);
@@ -534,9 +772,16 @@ impl History {
             "signalCount": signals.len(),
             "steadySignalCount": signals.iter().filter(|s| s.steady).count(),
             "signals": signals.iter().take(signals_shown).collect::<Vec<_>>(),
-            "coverage": spans.iter().take(coverage_shown).collect::<Vec<_>>(),
+            "coverage": spans
+                .iter()
+                .take(coverage_shown)
+                .map(|(s, _)| s.listed())
+                .collect::<Vec<_>>(),
             "lastPicture": if wants(HistoryKind::Pictures) { json!(picture) } else { Value::Null },
         });
+        if let Some(range) = range {
+            answer["range"] = range_report(&spans, range);
+        }
         if simulated {
             answer["simulated"] = json!(true);
         }
@@ -716,7 +961,89 @@ fn write_private(
     result
 }
 
+/// Time listened and last moment, if ever.
+type Heard = Option<(u64, u64)>;
+
+/// When each part of `lo..=hi` was looked at, given the spans of the period asked about.
+fn range_report(spans: &[(&Span, (u64, u64, u64))], (lo, hi): (u64, u64)) -> Value {
+    let mut edges = vec![lo, hi];
+    for (span, _) in spans {
+        for (a, b) in span.received() {
+            edges.extend([a, b].into_iter().filter(|&f| f > lo && f < hi));
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    // Each piece with the time listened to it and the last moment; equal neighbours joined.
+    let mut parts: Vec<(u64, u64, Heard)> = Vec::new();
+    for pair in edges.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let heard = spans
+            .iter()
+            .filter(|(s, _)| s.received().iter().any(|&(x, y)| x <= a && y >= b))
+            .fold(None, |sum: Heard, &(_, (ms, _, last))| {
+                let (total, latest) = sum.unwrap_or_default();
+                Some((total + ms, latest.max(last)))
+            });
+        match parts.last_mut() {
+            Some(part) if part.2 == heard => part.1 = b,
+            _ => parts.push((a, b, heard)),
+        }
+    }
+    json!({
+        "startHz": lo,
+        "endHz": hi,
+        "looked": parts
+            .iter()
+            .filter_map(|&(a, b, heard)| heard.map(|(ms, last)| json!({
+                "loHz": a,
+                "hiHz": b,
+                "seconds": (ms as f64 / 100.0).round() / 10.0,
+                "lastMs": last,
+            })))
+            .collect::<Vec<_>>(),
+        "notLooked": parts
+            .iter()
+            .filter(|p| p.2.is_none())
+            .map(|&(a, b, _)| json!({ "loHz": a, "hiHz": b }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 // --- Watching the captured window ---
+
+/// The detector of the window being received.
+struct Following {
+    generation: u64,
+    detector: Detector,
+    /// Centre and sample rate.
+    tuned: (u64, u32),
+    simulated: bool,
+    /// This window is one look of a sweep. Decided when it starts, so that the sweep ending
+    /// does not change how its last look is recorded.
+    swept: bool,
+}
+
+impl Following {
+    fn record(&self, history: &History, found: Vec<Detection>) {
+        history.record_signals(
+            found,
+            self.tuned,
+            self.simulated,
+            self.swept,
+            self.detector.next_id(),
+        );
+    }
+
+    /// Stop following this window.
+    fn close(mut self, history: &History) {
+        let found = self.detector.finish();
+        self.record(history, found);
+        if self.swept {
+            history.end_look(self.tuned.0, self.tuned.1);
+        }
+    }
+}
 
 /// Detect signals in `blocks` and note what was received, until the history is dropped.
 pub fn watch(blocks: IqSubscription, history: &Arc<History>) -> io::Result<()> {
@@ -724,7 +1051,7 @@ pub fn watch(blocks: IqSubscription, history: &Arc<History>) -> io::Result<()> {
     thread::Builder::new()
         .name("cq-history".to_string())
         .spawn(move || {
-            let mut current: Option<(u64, Detector, (u64, u32), bool)> = None;
+            let mut current: Option<Following> = None;
             let mut dropped = 0;
             loop {
                 let waited = Instant::now();
@@ -739,8 +1066,8 @@ pub fn watch(blocks: IqSubscription, history: &Arc<History>) -> io::Result<()> {
                     continue;
                 }
                 // Stopped, or nothing arrives: nothing stays on the air.
-                if let Some((_, mut detector, tuned, simulated)) = current.take() {
-                    history.record_signals(detector.finish(), tuned, simulated, detector.next_id());
+                if let Some(window) = current.take() {
+                    window.close(&history);
                 }
                 // A closed pipeline answers at once.
                 if waited.elapsed() < Duration::from_millis(10) {
@@ -751,30 +1078,26 @@ pub fn watch(blocks: IqSubscription, history: &Arc<History>) -> io::Result<()> {
         .map(drop)
 }
 
-fn follow(
-    history: &History,
-    current: &mut Option<(u64, Detector, (u64, u32), bool)>,
-    block: &IqChunk,
-    lost: u64,
-) {
+fn follow(history: &History, current: &mut Option<Following>, block: &IqChunk, lost: u64) {
     let tuned = (block.iq.center_freq_hz, block.iq.sample_rate_hz);
     let duration = block.iq.samples.len() as u64 * 1_000 / u64::from(tuned.1.max(1));
     let age = block.captured_at.elapsed().as_millis() as u64;
     let start = now_ms().saturating_sub(age + duration);
 
-    let changed = current.as_ref().is_none_or(|(generation, _, t, sim)| {
-        *generation != block.generation || *t != tuned || *sim != block.simulated
+    let changed = current.as_ref().is_none_or(|w| {
+        w.generation != block.generation || w.tuned != tuned || w.simulated != block.simulated
     });
     if changed {
-        if let Some((_, mut detector, tuned, simulated)) = current.take() {
-            history.record_signals(detector.finish(), tuned, simulated, detector.next_id());
+        if let Some(window) = current.take() {
+            window.close(history);
         }
-        *current = Some((
-            block.generation,
-            Detector::new(tuned.0, tuned.1, history.next_signal_id()),
+        *current = Some(Following {
+            generation: block.generation,
+            detector: Detector::new(tuned.0, tuned.1, history.next_signal_id()),
             tuned,
-            block.simulated,
-        ));
+            simulated: block.simulated,
+            swept: history.is_swept(tuned.0, tuned.1),
+        });
     }
     history.observe(
         tuned.0,
@@ -783,9 +1106,9 @@ fn follow(
         (start, start + duration),
         lost,
     );
-    if let Some((_, detector, ..)) = current.as_mut() {
-        let found = detector.push(&block.iq.samples, start);
-        history.record_signals(found, tuned, block.simulated, detector.next_id());
+    if let Some(window) = current.as_mut() {
+        let found = window.detector.push(&block.iq.samples, start);
+        window.record(history, found);
     }
 }
 
@@ -867,7 +1190,7 @@ mod tests {
                 )
             })
             .collect();
-        let half = (f64::from(RATE) * USABLE_PASSBAND_RATIO / 2.0) as u64;
+        let half = cq_engine::usable_half_hz(RATE);
         assert_eq!(
             ranges,
             [
@@ -897,6 +1220,72 @@ mod tests {
                 ..HistoryQueryParams::default()
             })
             .is_err());
+    }
+
+    fn seen(id: u64, freq_hz: u64, at: (u64, u64), ongoing: bool) -> Detection {
+        Detection {
+            id,
+            start_ms: at.0,
+            end_ms: at.1,
+            freq_hz,
+            bandwidth_hz: 4_000,
+            snr_db: 30.0,
+            power_dbfs: -20.0,
+            ongoing,
+            steady: false,
+            cut: ongoing,
+        }
+    }
+
+    #[test]
+    fn a_swept_window_was_monitored_only_while_it_was_looked_at() {
+        let history = History::default();
+        let (home, other) = (145_000_000, 146_000_000);
+        history.set_sweep(Some(SweepPlan {
+            sample_rate_hz: RATE,
+            centers: vec![home, other],
+        }));
+        let now = now_ms();
+        // Two looks of a second at one window, with the other one in between.
+        let first = now - 9_000;
+        history.observe(home, RATE, false, (first, first + 1_000), 0);
+        let found = vec![seen(1, 144_800_000, (first, first + 800), true)];
+        history.record_signals(found, (home, RATE), false, true, 2);
+        history.end_look(home, RATE);
+        history.observe(other, RATE, false, (first + 1_000, first + 2_000), 0);
+        history.end_look(other, RATE);
+        let second = now - 4_000;
+        history.observe(home, RATE, false, (second, second + 1_000), 0);
+        let found = vec![seen(2, 144_800_000, (second, second + 500), true)];
+        history.record_signals(found, (home, RATE), false, true, 3);
+        // The sweep ends before the detector of its last window is closed.
+        history.set_sweep(None);
+        let found = vec![seen(2, 144_800_000, (second, second + 800), true)];
+        history.record_signals(found, (home, RATE), false, true, 3);
+        history.end_look(home, RATE);
+
+        let mut params = json!({ "startHz": 144_700_000, "endHz": 144_900_000 });
+        let mut between = |from: u64, to: u64| {
+            params["sinceMs"] = json!(from);
+            params["untilMs"] = json!(to);
+            query(&history, params.clone())
+        };
+        let gap = between(now - 6_500, now - 5_000);
+        assert_eq!(gap["range"]["looked"], json!([]), "{gap}");
+        assert_eq!(gap["range"]["notLooked"][0]["loHz"], 144_700_000);
+        let all = between(now - 60_000, now);
+        assert_eq!(all["range"]["looked"][0]["seconds"], 2.0, "{all}");
+        assert_eq!(all["range"]["looked"][0]["lastMs"], now - 3_000);
+        assert_eq!(all["monitoredSeconds"], 3.0);
+
+        // One record, with the time observed.
+        let after = query(&history, json!({ "kind": "coverage" }));
+        assert_eq!(after["signalCount"], 1, "{after}");
+        assert_eq!(after["coverage"][0]["looks"], 2, "{after}");
+        let signal = &between(now - 60_000, now)["signals"][0];
+        assert_eq!(signal["looks"], 2, "{signal}");
+        assert_eq!(signal["onAirMs"], 1_600, "{signal}");
+        assert_eq!(signal["startMs"], now - 9_000);
     }
 
     #[test]

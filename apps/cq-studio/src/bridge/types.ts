@@ -228,6 +228,8 @@ export interface BridgeLiveState {
   sourceDiscontinuities?: number;
   clientDroppedEvents?: number;
   clientDroppedStrips?: number;
+  /** A sweep is moving the receiver over this range. Older servers send none. */
+  sweep?: { active: boolean; startHz?: number; endHz?: number };
   /** Present while the server is reconnecting a receiver that failed. */
   sourceRecovery?: { attempts: number; lastAttemptError?: string | null } | null;
 }

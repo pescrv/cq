@@ -369,11 +369,17 @@ pub fn activity(
                 .round() as u64,
         ),
     };
-    let before = client.state()?;
+    let mut before = client.state()?;
     if target != "radio" && decoder(&before, target).is_none() {
         return Err(format!(
             "serve has no decoder '{target}'; nothing was changed"
         ));
+    }
+    let sweep_stopped = before["live"]["sweep"]["active"] == true;
+    if sweep_stopped {
+        // Switching activity takes the receiver over, from where it was before the sweep.
+        client.call("sweep.stop", &Value::Null)?;
+        before = client.state()?;
     }
     if before["sigmf"]["active"] == true || before["recorder"]["active"] == true {
         return Err(
@@ -428,6 +434,9 @@ pub fn activity(
     std::thread::sleep(Duration::from_millis(200));
     let mut out = read_activity(client, minutes)?;
     out.insert("previousActivity".to_string(), json!(was));
+    if sweep_stopped {
+        out.insert("sweepStopped".to_string(), json!(true));
+    }
     if let Some(restored) = restored {
         out.insert("previousTuningRestored".to_string(), json!(restored));
     }

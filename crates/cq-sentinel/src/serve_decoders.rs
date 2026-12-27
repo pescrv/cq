@@ -112,7 +112,7 @@ impl EventHub {
         self.dropped_strips.load(Ordering::Relaxed)
     }
 
-    fn publish(&self, event: &str, data: Value) {
+    pub fn publish(&self, event: &str, data: Value) {
         let text = serde_json::to_string(&BridgeRpcEvent {
             event: event.to_string(),
             data,

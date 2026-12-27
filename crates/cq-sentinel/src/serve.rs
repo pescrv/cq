@@ -64,6 +64,9 @@ const SAUD_BITRATE_KBPS: u16 = 800;
 /// Maximum number of VFOs a client may create.
 const MAX_VFOS: usize = 32;
 
+#[path = "serve_sweep.rs"]
+mod sweeping;
+
 /// IQ blocks queued for the signal detector, about 2.5 s.
 const HISTORY_IQ_BLOCKS: usize = 256;
 
@@ -247,6 +250,7 @@ pub struct ServeState {
     audio_clients: usize,
     data_dir: Option<PathBuf>,
     satellites: Arc<TleStore>,
+    watching: sweeping::Watching,
 }
 
 /// `$CQ_SENTINEL_DATA_DIR`, else `$XDG_DATA_HOME/cq-sentinel`, else `~/.local/share/cq-sentinel`.
@@ -520,6 +524,7 @@ impl ServeState {
             audio_clients: 0,
             data_dir: default_data_dir(),
             satellites: Arc::default(),
+            watching: sweeping::Watching::default(),
         };
         state.apply_spectrum();
         state.apply_channel();
@@ -654,6 +659,7 @@ impl ServeState {
 
     fn tune(&mut self, freq_hz: u64) -> Result<(), String> {
         self.reject_recording("the center frequency")?;
+        self.end_sweep("retuned by a client");
         self.live
             .tune(freq_hz, COMMAND_TIMEOUT)
             .map_err(|e| format!("source tune failed: {e}"))?;
@@ -722,6 +728,8 @@ impl ServeState {
 
     /// Open the known source at `index`, replacing the current one.
     fn open_known(&mut self, index: usize, run: bool) -> Result<(), String> {
+        self.end_sweep("another source was opened");
+        self.watching = sweeping::Watching::default();
         // Before the first sample of the new source can reach the history.
         if self.sources[index].recording.is_some() {
             self.history().set_replaying(true);
@@ -818,6 +826,7 @@ impl ServeState {
     }
 
     fn stop_source(&mut self) -> Result<(), String> {
+        self.end_sweep("the source was stopped");
         self.live
             .stop(COMMAND_TIMEOUT)
             .map_err(|e| format!("failed to stop source: {e}"))?;
@@ -874,6 +883,7 @@ impl ServeState {
             self.reject_recording("the gain")?;
         }
         if let Some(rate) = rate {
+            self.end_sweep("the sample rate was changed by a client");
             self.live
                 .set_sample_rate(rate, COMMAND_TIMEOUT)
                 .map_err(|e| format!("source set_sample_rate failed: {e}"))?;
@@ -946,6 +956,7 @@ impl ServeState {
     }
 
     fn start_recorder(&mut self) -> Result<RecordingInfo, String> {
+        self.reject_sweeping("recording")?;
         let path = self.output_path("audio", ".wav")?;
         self.live
             .start_audio_recording(&path)
@@ -982,6 +993,8 @@ impl ServeState {
 
     /// Save where the active receiver is tuned, for when it is selected again.
     fn remember_tuning(&mut self) {
+        // The tuning to remember is the one before a sweep.
+        self.end_sweep("another source was selected");
         self.sync_live();
         let (center, rate) = (self.center_freq_hz, self.sample_rate_hz);
         let known = &mut self.sources[self.active_source];
@@ -1043,6 +1056,7 @@ impl ServeState {
         if !enabled {
             return self.decoders.disable(id).map(|()| Vec::new());
         }
+        self.reject_sweeping("starting a decoder")?;
         let offset = self
             .vfos
             .iter()
@@ -1076,6 +1090,7 @@ impl ServeState {
         );
         let channel = self.live.channel_status();
         json!({
+            "sweep": self.sweep_brief(),
             "simulated": self.is_simulated(),
             "driver": status.device.driver,
             "deviceLabel": status.device.label,
@@ -1611,7 +1626,7 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
     response
 }
 
-/// Exhaustively matches all 45 `BridgeRpcCall` variants (no catch-all arm).
+/// Exhaustively matches all 49 `BridgeRpcCall` variants (no catch-all arm).
 #[allow(clippy::too_many_lines)]
 fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcResponse {
     let id = Some(req.id);
@@ -1803,7 +1818,8 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
             }
         }
         BridgeRpcCall::SigmfStart => {
-            let started = state.output_path("iq", "").and_then(|stem| {
+            let started = state.reject_sweeping("recording").and_then(|()| {
+                let stem = state.output_path("iq", "")?;
                 state
                     .live
                     .start_iq_recording(&stem)
@@ -2330,6 +2346,19 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
                 },
             )
         }
+        BridgeRpcCall::SweepStart(p) => match state.start_sweep(&p) {
+            Ok(status) => respond(id, status),
+            Err(msg) => BridgeRpcResponse::failure(id, msg),
+        },
+        BridgeRpcCall::SweepStop => match state.stop_sweep() {
+            Ok(status) => respond(id, status),
+            Err(msg) => BridgeRpcResponse::failure(id, msg),
+        },
+        BridgeRpcCall::SweepStatus => respond(id, state.sweep_status()),
+        BridgeRpcCall::WindowWatch(p) => match state.watch_window(&p) {
+            Ok(window) => respond(id, window),
+            Err(msg) => BridgeRpcResponse::failure(id, msg),
+        },
         BridgeRpcCall::HistoryQuery(p) => match state.history().query(&p) {
             Ok(answer) => respond(id, answer),
             Err(msg) => BridgeRpcResponse::failure(id, msg),
@@ -3371,6 +3400,9 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
             if let Ok(mut st) = state.lock() {
                 st.sync_live();
             }
+        }
+        if let Ok(mut st) = state.lock() {
+            st.sweep_tick();
         }
         match ws_listener.accept() {
             Ok((stream, _)) => {
