@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 use num_complex::Complex32;
 
 pub mod auto_id;
+pub mod blanker;
 pub mod channelizer;
 pub mod decimator;
 pub mod demod;
@@ -19,6 +20,7 @@ pub use auto_id::{
     classify_features, classify_signal, extract_features, identify_with_spectrum, AutoIdReport,
     ModeCandidate, SignalFeatures, SignalMode, AUTO_ID_MODE_COUNT,
 };
+pub use blanker::ImpulseBlanker;
 pub use channelizer::{Channelizer, Resampler, Rotator, MAX_CHUNK};
 pub use decimator::{design_half_band_taps, HalfBandCascade, HalfBandOrder, HalfBandStage};
 pub use demod::{

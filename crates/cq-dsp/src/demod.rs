@@ -1,4 +1,4 @@
-//! Zero-allocation analog demodulators: NFM (+ CTCSS, squelch, burst rejection),
+//! Zero-allocation analog demodulators: NFM (+ CTCSS, squelch),
 //! WFM (50/75 µs de-emphasis), AM/SAM (PLL synchronous AM), SSB (USB/LSB phasing), and CW.
 
 use std::f32::consts::{FRAC_1_SQRT_2, PI, TAU};
@@ -393,19 +393,10 @@ pub struct NfmConfig {
     pub audio_cutoff_hz: f32,
     pub squelch_threshold_dbfs: f32,
     pub squelch_hysteresis_db: f32,
-    /// Instantaneous deviation multiple above which wideband bursts are muted.
-    pub burst_reject_ratio: f32,
-    /// Hold duration (in samples) after a detected wideband burst.
-    pub burst_hold_samples: usize,
 }
 
 impl NfmConfig {
     pub fn standard(sample_rate_hz: f32) -> Self {
-        let sr = if sample_rate_hz.is_finite() && sample_rate_hz > 0.0 {
-            sample_rate_hz.min(1.0e7)
-        } else {
-            1.0
-        };
         Self {
             sample_rate_hz,
             max_deviation_hz: 5_000.0,
@@ -413,8 +404,6 @@ impl NfmConfig {
             audio_cutoff_hz: 3_000.0,
             squelch_threshold_dbfs: -50.0,
             squelch_hysteresis_db: 3.0,
-            burst_reject_ratio: 1.8,
-            burst_hold_samples: ((sr * 0.002) as usize).max(16),
         }
     }
 }
@@ -426,10 +415,12 @@ pub struct NfmStats {
     pub squelch_open: bool,
     pub ctcss_hz: Option<f32>,
     pub ctcss_snr_db: f32,
-    pub burst_rejected_samples: usize,
 }
 
-/// Narrowband FM demodulator with CTCSS detection, hysteresis squelch, and burst rejection.
+/// Narrowband FM demodulator with CTCSS detection and hysteresis squelch.
+///
+/// Impulse noise is not handled here: after the channel filter a pulse is as long as the filter.
+/// See [`crate::ImpulseBlanker`], which runs on the wideband input.
 pub struct NfmDemod {
     disc: FmDiscriminator,
     inv_max_dphi: f32,
@@ -438,11 +429,6 @@ pub struct NfmDemod {
     dc_block: DcBlocker,
     squelch: SimpleSquelch,
     ctcss: CtcssDetector,
-    burst_threshold_rad: f32,
-    burst_hold_samples: usize,
-    burst_hold_remaining: usize,
-    burst_rejected_total: u64,
-    prev_raw: f32,
 }
 
 impl NfmDemod {
@@ -463,11 +449,6 @@ impl NfmDemod {
         } else {
             0.0
         };
-        let ratio = if config.burst_reject_ratio.is_finite() {
-            config.burst_reject_ratio.max(1.1)
-        } else {
-            1.8
-        };
         Self {
             disc: FmDiscriminator::new(),
             inv_max_dphi,
@@ -479,11 +460,6 @@ impl NfmDemod {
                 config.squelch_hysteresis_db,
             ),
             ctcss: CtcssDetector::new(sr),
-            burst_threshold_rad: (max_dphi * ratio).min(PI * 0.95),
-            burst_hold_samples: config.burst_hold_samples,
-            burst_hold_remaining: 0,
-            burst_rejected_total: 0,
-            prev_raw: 0.0,
         }
     }
 
@@ -494,13 +470,6 @@ impl NfmDemod {
         self.dc_block.reset();
         self.squelch.reset();
         self.ctcss.reset();
-        self.burst_hold_remaining = 0;
-        self.burst_rejected_total = 0;
-        self.prev_raw = 0.0;
-    }
-
-    pub fn total_burst_rejected(&self) -> u64 {
-        self.burst_rejected_total
     }
 
     pub fn is_squelch_open(&self) -> bool {
@@ -519,33 +488,15 @@ impl NfmDemod {
                 squelch_open: self.squelch.is_open(),
                 ctcss_hz: self.ctcss.detected_tone_hz(),
                 ctcss_snr_db: self.ctcss.last_snr_db(),
-                burst_rejected_samples: 0,
             };
         }
         let rf_power_dbfs = mean_power_dbfs(input);
         let squelch_open = self.squelch.update(rf_power_dbfs);
         let n = input.len().min(output.len());
-        let mut burst_rejected = 0_usize;
 
         for i in 0..n {
             let dphi = self.disc.process_sample(input[i]);
             let norm = (dphi * self.inv_max_dphi).clamp(-4.0, 4.0);
-            let slew = (norm - self.prev_raw).abs();
-            self.prev_raw = norm;
-
-            // Detect impulsive wideband deviation spikes or extreme slew bursts.
-            if dphi.abs() > self.burst_threshold_rad || slew > 2.2 {
-                self.burst_hold_remaining = self.burst_hold_samples;
-            }
-
-            if self.burst_hold_remaining > 0 {
-                self.burst_hold_remaining -= 1;
-                burst_rejected += 1;
-                self.burst_rejected_total = self.burst_rejected_total.saturating_add(1);
-                output[i] = 0.0;
-                continue;
-            }
-
             // Feed raw pre-de-emphasis discriminator to CTCSS detector when squelch is open.
             if squelch_open {
                 self.ctcss.process_sample(norm);
@@ -563,7 +514,6 @@ impl NfmDemod {
             squelch_open,
             ctcss_hz: self.ctcss.detected_tone_hz(),
             ctcss_snr_db: self.ctcss.last_snr_db(),
-            burst_rejected_samples: burst_rejected,
         }
     }
 }
@@ -978,7 +928,7 @@ mod tests {
     }
 
     #[test]
-    fn nfm_detects_ctcss_tone_enforces_squelch_and_rejects_burst() {
+    fn nfm_detects_ctcss_tone_and_enforces_squelch() {
         let sr = 48_000.0_f32;
         let max_dev = 5_000.0_f32;
         let ctcss_hz = 123.0_f32;
@@ -1005,21 +955,74 @@ mod tests {
             phase += TAU * max_dev * mod_sig / sr;
             iq.push(Complex32::new(phase.cos(), phase.sin()));
         }
-        // Inject a sharp wideband deviation burst mid-stream.
-        for s in &mut iq[14_000..14_020] {
-            phase += PI * 0.85;
-            *s = Complex32::new(phase.cos(), phase.sin());
-        }
-
         let mut out = vec![0.0_f32; total];
         let stats = demod.process(&iq, &mut out);
         assert!(stats.squelch_open);
         assert_eq!(stats.ctcss_hz, Some(123.0), "stats={stats:?}");
-        assert!(
-            stats.burst_rejected_samples >= 20,
-            "expected burst rejection, got {}",
-            stats.burst_rejected_samples
-        );
+    }
+
+    /// Gaussian complex noise with unit power.
+    fn complex_noise(n: usize) -> Vec<Complex32> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut uniform = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            ((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as f32 + 1.0) / 16_777_217.0
+        };
+        (0..n)
+            .map(|_| {
+                let r = (-uniform().ln()).sqrt();
+                let (s, c) = (TAU * uniform()).sin_cos();
+                Complex32::new(r * c, r * s)
+            })
+            .collect()
+    }
+
+    fn nfm_squelch_off(sr: f32) -> NfmDemod {
+        NfmDemod::new(NfmConfig {
+            squelch_threshold_dbfs: -115.0,
+            ..NfmConfig::standard(sr)
+        })
+    }
+
+    #[test]
+    fn nfm_empty_channel_is_hiss_with_squelch_off() {
+        let sr = 48_000.0_f32;
+        let white = complex_noise(48_000);
+        // The same noise through a 12.5 kHz channel filter, as the receiver delivers it.
+        let mut re = [0, 1].map(|_| BiquadLpf::butterworth(6_250.0, sr));
+        let mut im = re.clone();
+        let channel: Vec<Complex32> = white
+            .iter()
+            .map(|s| {
+                Complex32::new(
+                    re.iter_mut().fold(s.re, |x, f| f.process_sample(x)),
+                    im.iter_mut().fold(s.im, |x, f| f.process_sample(x)),
+                )
+            })
+            .collect();
+        for (name, noise) in [("white", white), ("channel", channel)] {
+            let mut nfm = nfm_squelch_off(sr);
+            let mut audio = vec![0.0_f32; noise.len()];
+            for (i, o) in noise.chunks(480).zip(audio.chunks_mut(480)) {
+                assert!(nfm.process(i, o).squelch_open);
+            }
+            let settled = &audio[960..];
+            let silent = settled.iter().filter(|&&x| x == 0.0).count();
+            assert!(silent < settled.len() / 100, "{name}: {silent} muted");
+            for block in settled.chunks_exact(480) {
+                assert!(rms_f32(block) > 0.05, "{name}: silent 10 ms block");
+            }
+
+            // The squelch still silences it.
+            let mut closed = NfmDemod::new(NfmConfig {
+                squelch_threshold_dbfs: 20.0,
+                ..NfmConfig::standard(sr)
+            });
+            closed.process(&noise, &mut audio);
+            assert!(audio.iter().all(|&x| x == 0.0), "{name}: squelch leaks");
+        }
     }
 
     #[test]
@@ -1154,7 +1157,7 @@ mod tests {
         let mut cw = CwDemod::new(12_000.0, 700.0, 400.0);
 
         let mut empty_out = [];
-        assert_eq!(nfm.process(&[], &mut empty_out).burst_rejected_samples, 0);
+        assert!(!nfm.process(&[], &mut empty_out).squelch_open);
         assert_eq!(wfm.process(&[], &mut empty_out), 0);
         assert_eq!(am_env.process(&[], &mut empty_out), 0);
         assert_eq!(am_sam.process(&[], &mut empty_out), 0);
@@ -1226,7 +1229,6 @@ mod tests {
         let mut nfm = NfmDemod::new(NfmConfig {
             sample_rate_hz: f32::MAX,
             max_deviation_hz: 100.0,
-            burst_reject_ratio: f32::NAN,
             ..NfmConfig::standard(f32::INFINITY)
         });
         let mut wfm = WfmDemod::new(f32::MAX, 1_000.0, DeEmphasis::Eu50us);

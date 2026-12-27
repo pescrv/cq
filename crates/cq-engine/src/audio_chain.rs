@@ -3,8 +3,8 @@
 
 use cq_dsp::demod::{AmDemod, AmMode, NfmConfig, NfmDemod, WfmDemod};
 use cq_dsp::{
-    mean_power_dbfs, AudioDecimator, Channelizer, DeEmphasis, IqBlock, Resampler, Rotator,
-    SimpleSquelch,
+    mean_power_dbfs, AudioDecimator, Channelizer, DeEmphasis, ImpulseBlanker, IqBlock, Resampler,
+    Rotator, SimpleSquelch,
 };
 use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
@@ -301,6 +301,9 @@ impl Demod {
 /// Offset, channel filter, demodulator, squelch and audio filter of one VFO.
 pub struct AudioChain {
     settings: ChannelSettings,
+    /// NFM only, on the input rate, ahead of the channel filter.
+    blanker: Option<ImpulseBlanker>,
+    blanked: Vec<Complex32>,
     channelizer: Channelizer,
     demod: Demod,
     squelch: Option<SimpleSquelch>,
@@ -360,6 +363,8 @@ impl AudioChain {
         });
         Ok(Self {
             settings: *settings,
+            blanker: (settings.mode == LiveMode::Nfm).then(|| ImpulseBlanker::new(sample_rate_hz)),
+            blanked: Vec::new(),
             channelizer: Channelizer::with_transition(
                 sample_rate_hz,
                 settings.offset_hz + plan.center_hz,
@@ -384,6 +389,9 @@ impl AudioChain {
     /// Process one block and append its 48 kHz audio to `audio`.
     pub fn process(&mut self, block: &IqBlock, audio: &mut Vec<f32>) -> ChannelReading {
         if block.discontinuity {
+            if let Some(blanker) = self.blanker.as_mut() {
+                blanker.reset();
+            }
             self.channelizer.reset();
             self.demod = Demod::new(
                 &self.settings,
@@ -403,7 +411,15 @@ impl AudioChain {
         audio: &mut Vec<f32>,
     ) -> ChannelReading {
         self.iq.clear();
-        self.channelizer.process(samples, &mut self.iq);
+        let input = match self.blanker.as_mut() {
+            Some(blanker) => {
+                self.blanked.clear();
+                blanker.process(samples, &mut self.blanked);
+                &self.blanked
+            }
+            None => samples,
+        };
+        self.channelizer.process(input, &mut self.iq);
         let power_dbfs = mean_power_dbfs(&self.iq);
         let squelch_open = self
             .squelch
@@ -563,6 +579,61 @@ mod tests {
             purity(&audio, 1_000.0)
         );
         assert!((0.35..0.6).contains(&amplitude(&audio, 1_000.0)));
+    }
+
+    /// White Gaussian noise of power `power`, one sample per call.
+    fn noise(power: f64) -> impl FnMut() -> Complex32 {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut uniform = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 11) as f64 + 1.0) / (1_u64 << 53) as f64
+        };
+        move || {
+            let amplitude = (-power * uniform().ln()).sqrt();
+            cis(amplitude, TAU * uniform())
+        }
+    }
+
+    /// SINAD in dB of a 1 kHz tone received in noise at `cnr_db` in 12.5 kHz, with 21 µs
+    /// pulses of `pulse` times the carrier 100 times a second.
+    fn nfm_sinad_db(cnr_db: f64, pulse: f64) -> f64 {
+        let noise_power = 10.0_f64.powf(-cnr_db / 10.0) * f64::from(FS) / 12_500.0 * 0.04;
+        let noise = std::cell::RefCell::new(noise(noise_power));
+        let audio = demod(&settings(LiveMode::Nfm, 0.0), FS, 2.0, |t| {
+            let sample = (t * f64::from(FS)).round() as usize;
+            let impulse = if sample % (FS as usize / 100) < 22 {
+                cis(0.2 * pulse, 2.0)
+            } else {
+                Complex32::default()
+            };
+            fm(0.2, 0.0, 1_000.0, 3_000.0, t) + noise.borrow_mut()() + impulse
+        });
+        // Whole tone periods, so that tone and residual separate exactly.
+        let audio = &audio[..audio.len() / 48 * 48];
+        let mean = audio.iter().sum::<f32>() / audio.len() as f32;
+        let power = audio
+            .iter()
+            .map(|x| f64::from(x - mean).powi(2))
+            .sum::<f64>()
+            / audio.len() as f64;
+        let tone = amplitude(audio, 1_000.0).powi(2) / 2.0;
+        10.0 * (power / (power - tone)).log10()
+    }
+
+    #[test]
+    fn nfm_near_threshold_is_not_blanked() {
+        // The blanker this replaced muted noise clicks here and gave about 11 dB.
+        let sinad = nfm_sinad_db(9.0, 0.0);
+        assert!(sinad > 17.0, "{sinad} dB");
+    }
+
+    #[test]
+    fn nfm_removes_impulse_noise() {
+        // About 13 dB without blanking.
+        let sinad = nfm_sinad_db(60.0, 30.0);
+        assert!(sinad > 40.0, "{sinad} dB");
     }
 
     #[test]
