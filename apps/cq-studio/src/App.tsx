@@ -849,7 +849,7 @@ export default function App() {
           value={token}
           onChange={(e) => setToken(e.target.value)}
           placeholder="Token"
-          aria-label="Access token"
+          aria-label={t("app.accessToken")}
           autoComplete="off"
         />
       )}
