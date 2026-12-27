@@ -73,7 +73,7 @@ pub use spyserver::{
 };
 
 /// Hardware layer errors.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum HwError {
     #[error("TX blocked by regional interlock ({region:?}): {freq_hz} Hz is outside legal amateur allocations")]
     TxOutOfBand { region: ItuRegion, freq_hz: u64 },

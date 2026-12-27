@@ -623,3 +623,55 @@ fn fake_scan_target(fs: f64, carrier_hz: f64) -> (u16, Arc<Mutex<Vec<f64>>>) {
     });
     (port, tuned)
 }
+
+/// A packet a real SX1276 sent on the `LoRaWAN` sync word, see the fixture's README.
+#[test]
+fn lora_sync_word_is_selectable() {
+    let capture = include_bytes!("../../cq-decoders/tests/fixtures/lora/rn2483_sf7_cr48_1msps.cs8");
+    // The CLI reads unsigned 8-bit I/Q.
+    let cu8: Vec<u8> = capture.iter().map(|b| b.wrapping_add(128)).collect();
+    let file = TempFile::new("lora.cu8", &cu8);
+    let decode = |sync: &[&str]| {
+        let mut args = vec![
+            "decode",
+            "--decoder",
+            "lora",
+            "--input",
+            file.path(),
+            "--sample-rate",
+            "1000000",
+            "--center-freq",
+            "868000000",
+            "--freq",
+            "868100000",
+            "--json",
+        ];
+        args.extend_from_slice(sync);
+        run(&args)
+    };
+    for (sync, packets) in [
+        (&[][..], 0),
+        (&["--sync-word", "0x12"][..], 0),
+        (&["--sync-word", "0x34"][..], 1),
+        (&["--sync-word", "any"][..], 1),
+    ] {
+        let (ok, stdout, stderr) = decode(sync);
+        assert!(ok, "{sync:?}: {stderr}");
+        let report: Value = serde_json::from_str(stdout.trim()).expect("json");
+        assert_eq!(events(&report).len(), packets, "{sync:?}: {stdout}");
+        if packets == 1 {
+            assert!(stdout.to_uppercase().contains("DEADBEEF"), "{stdout}");
+        }
+    }
+    let (ok, _, _) = decode(&["--sync-word", "52"]);
+    assert!(!ok);
+    let (ok, _, _) = run(&[
+        "decode",
+        "--decoder",
+        "aprs",
+        "--sync-word",
+        "0x34",
+        "--json",
+    ]);
+    assert!(!ok);
+}

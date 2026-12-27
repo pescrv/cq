@@ -639,3 +639,76 @@ fn meteor_pictures_reach_every_client_as_simg() {
     assert_eq!(a.strips.len(), 0);
     drop(stuck);
 }
+
+/// The packet of `rn2483_sf7_cr48_1msps.cs8` at baseband and [`RATE`], followed by silence.
+fn lora_packet() -> Iq {
+    let raw = include_bytes!("../../cq-decoders/tests/fixtures/lora/rn2483_sf7_cr48_1msps.cs8");
+    let base: Iq = raw
+        .chunks_exact(2)
+        .enumerate()
+        .map(|(k, p)| {
+            let [re, im] = [p[0], p[1]].map(|b| f64::from(i8::from_le_bytes([b])) / 128.0);
+            // Recorded 100 kHz above the capture centre, at 1 MS/s.
+            let (s, c) = (-std::f64::consts::TAU * 0.1 * k as f64).sin_cos();
+            (re * c - im * s, re * s + im * c)
+        })
+        .collect();
+    let step = 1_000_000.0 / f64::from(RATE);
+    let samples = (base.len() as f64 / step) as usize - 1;
+    let mut out: Iq = (0..samples)
+        .map(|n| {
+            let at = n as f64 * step;
+            // Averaging four input samples keeps what folds back into the channel small.
+            (0..4).fold((0.0, 0.0), |(i, q), j| {
+                let t = at + f64::from(j);
+                let (k, frac) = (t as usize, t.fract());
+                let [a, b] = [k, k + 1].map(|k| base.get(k).copied().unwrap_or_default());
+                (
+                    i + 0.25 * (a.0 + (b.0 - a.0) * frac),
+                    q + 0.25 * (a.1 + (b.1 - a.1) * frac),
+                )
+            })
+        })
+        .collect();
+    out.extend(std::iter::repeat_n((0.0, 0.0), RATE as usize / 2));
+    out
+}
+
+#[test]
+fn lora_decoder_takes_the_sync_word_from_the_client() {
+    const LORA_HZ: u64 = 868_100_000;
+    let packet = lora_packet();
+    let seconds = packet.len() as f64 / f64::from(RATE);
+    let radio = Radio::start(vec![(LORA_HZ, packet)], seconds, false);
+    let server = Server::start(&radio, LORA_HZ);
+    let mut c = Client::connect(&server);
+    let heard = |events: &[Value]| {
+        events
+            .iter()
+            .any(|e| e["event"] == "decoder.frame" && e.to_string().contains("DEADBEEF"))
+    };
+
+    c.enable("lora", LORA_HZ).expect("lora");
+    assert!(
+        !c.collect_until(Duration::from_secs(4), heard),
+        "private sync word by default"
+    );
+
+    let with = |module: &str, sync: &str| json!({ "instance": module, "enabled": true, "freqHz": LORA_HZ, "syncWord": sync });
+    let refused = c
+        .rpc("decoders.setEnabled", with("lora", "34"))
+        .expect_err("format");
+    assert!(refused.contains("sync word"), "{refused}");
+    let refused = c
+        .rpc("decoders.setEnabled", with("cw", "0x34"))
+        .expect_err("cw");
+    assert!(refused.contains("no sync word"), "{refused}");
+
+    c.rpc("decoders.setEnabled", with("lora", "0x34"))
+        .expect("public sync word");
+    assert!(
+        c.collect_until(Duration::from_secs(10), heard),
+        "{:?}",
+        c.events
+    );
+}

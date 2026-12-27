@@ -21,9 +21,9 @@ use crate::serve_decoders::{Decoders, EventHub, Outbox};
 use cq_dsp::{CwModulator, DeEmphasis, WindowType};
 use cq_engine::{
     AudioChunk, ChannelSettings, DeviceArbiter, LiveError, LiveFrame, LiveHandle, LiveMode,
-    LivePipeline, LiveSource, ObserverLocation, RecordingInfo, SpectrumSettings, TxPipeline,
-    TxPipelineState, LIVE_AUDIO_RATE_HZ, MAX_REPLAY_DURATION_SECS, MIN_REPLAY_DURATION_SECS,
-    USABLE_PASSBAND_RATIO,
+    LivePipeline, LiveSource, LiveStatus, ObserverLocation, RecordingInfo, SpectrumSettings,
+    TxPipeline, TxPipelineState, LIVE_AUDIO_RATE_HZ, MAX_REPLAY_DURATION_SECS,
+    MIN_REPLAY_DURATION_SECS, USABLE_PASSBAND_RATIO,
 };
 use cq_hw::{HwError, SdrBackend, SigMfSource, SimDevice, TxSafetyInterlock};
 use cq_protocol::{
@@ -175,7 +175,7 @@ impl Default for ServeShutdownHandle {
 }
 
 /// Opens a source at a center frequency and sample rate. Recordings ignore both.
-type SourceFactory = Arc<dyn Fn(u64, u32) -> Result<LiveSource, HwError> + Send + Sync>;
+type SourceFactory = cq_engine::SourceReopener;
 
 /// A source `source.select` can switch to.
 struct KnownSource {
@@ -367,7 +367,7 @@ impl ServeState {
         )
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new_with_source(
         ws_port: u16,
         rigctl_host: String,
@@ -377,7 +377,25 @@ impl ServeState {
         center_freq_hz: u64,
         sample_rate_hz: u32,
     ) -> Self {
-        let dev_info = source.info().clone();
+        Self::new_with_live_source(
+            ws_port,
+            rigctl_host,
+            rigctl_port,
+            enable_rigctl,
+            LiveSource::new(source, center_freq_hz, sample_rate_hz),
+        )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn new_with_live_source(
+        ws_port: u16,
+        rigctl_host: String,
+        rigctl_port: u16,
+        enable_rigctl: bool,
+        source: LiveSource,
+    ) -> Self {
+        let (center_freq_hz, sample_rate_hz) = (source.center_freq_hz, source.sample_rate_hz);
+        let dev_info = source.backend.info().clone();
         let dev_id = dev_info.id.clone();
         let mut arbiter = DeviceArbiter::new();
         arbiter.register_device(dev_info);
@@ -405,11 +423,7 @@ impl ServeState {
             sample_rate_hz,
             recording: None,
         }];
-        let live = LivePipeline::spawn(
-            LiveSource::new(source, center_freq_hz, sample_rate_hz),
-            true,
-        )
-        .expect("spawning the live pipeline threads");
+        let live = LivePipeline::spawn(source, true).expect("spawning the live pipeline threads");
 
         let state = Self {
             started_at: Instant::now(),
@@ -505,6 +519,9 @@ impl ServeState {
         };
         state.apply_spectrum();
         state.apply_channel();
+        // A receiver that delivered nothing is not running, from the first answer on.
+        let mut state = state;
+        state.sync_live();
         state
     }
 
@@ -534,7 +551,7 @@ impl ServeState {
                 self.record_source_error(err);
             }
         }
-        if status.running {
+        if status.last_error.is_none() {
             self.last_source_error = None;
         }
         self.decoders.follow_source(&self.live);
@@ -695,12 +712,26 @@ impl ServeState {
             return Err(format!("source '{}' cannot be reopened", known.id));
         };
         let (center, rate) = (known.center_freq_hz, known.sample_rate_hz);
-        let opened =
-            self.live
-                .open_source(Box::new(move || factory(center, rate)), run, OPEN_TIMEOUT);
+        let reopen = known.recording.is_none().then(|| Arc::clone(&factory));
+        let connect = move || {
+            let source = factory(center, rate)?;
+            Ok(match reopen {
+                Some(reopen) => source.reopenable(reopen),
+                None => source,
+            })
+        };
+        let opened = self.live.open_source(Box::new(connect), run, OPEN_TIMEOUT);
         self.active_source = index;
+        // Decoders waiting for the previous source do not move to this one.
+        self.decoders.forget_suspended();
         self.sync_live();
-        opened.map_err(|e| format!("failed to open source: {e}"))?;
+        if let Err(err) = opened {
+            // A silent receiver is open and being reconnected: it is the selected one now.
+            if self.live.status().recovery.is_some() {
+                self.adopt_device();
+            }
+            return Err(format!("failed to open source: {err}"));
+        }
         self.adopt_device();
         // A fresh connection starts with device defaults, so restore the client's gain.
         if self.source().recording.is_none() {
@@ -745,6 +776,13 @@ impl ServeState {
         if status.running {
             return Ok(());
         }
+        if status.recovery.is_some() {
+            // Try the reconnection now; it keeps the settings the receiver had.
+            let started = self.live.start(OPEN_TIMEOUT);
+            self.sync_live();
+            return started
+                .map_err(|e| format!("failed to start source: {e}; reconnection continues"));
+        }
         if status.last_error.is_some() && self.source().factory.is_some() {
             // Reconnect where the receiver was, not where the server first opened it.
             self.remember_tuning();
@@ -762,6 +800,7 @@ impl ServeState {
         self.live
             .stop(COMMAND_TIMEOUT)
             .map_err(|e| format!("failed to stop source: {e}"))?;
+        self.decoders.forget_suspended();
         self.sync_live();
         Ok(())
     }
@@ -936,6 +975,7 @@ impl ServeState {
         id: &str,
         enabled: bool,
         freq_hz: Option<u64>,
+        sync_word: Option<&str>,
     ) -> Result<Vec<u64>, String> {
         if !enabled {
             return self.decoders.disable(id).map(|()| Vec::new());
@@ -946,7 +986,8 @@ impl ServeState {
             .find(|v| v.name == self.selected_vfo)
             .map_or(0.0, |v| v.offset);
         let vfo_hz = (self.center_freq_hz + offset).round().max(0.0) as u64;
-        self.decoders.enable(id, freq_hz, vfo_hz, &self.live)
+        self.decoders
+            .enable(id, freq_hz, sync_word, vfo_hz, &self.live)
     }
 
     /// Level of the selected VFO, waiting briefly right after a change.
@@ -993,6 +1034,9 @@ impl ServeState {
             "vfoSnrDb": channel.map(|c| c.snr_db),
             "squelchOpen": channel.map(|c| c.squelch_open),
             "sourceError": self.last_source_error,
+            "sourceRecovery": status.recovery.as_ref().map(recovery_json),
+            "sourceNoRecovery": status.no_recovery,
+            "sourceRecoveries": status.recoveries,
             "dataDir": self.data_dir.as_ref().map(|p| p.display().to_string()),
             "audioRecording": disk.audio.as_ref().map(recording_json),
             "lastAudioRecording": disk.last_audio.as_ref().map(recording_json),
@@ -1359,12 +1403,24 @@ fn source_error_kind(err: &HwError) -> &'static str {
     }
 }
 
-fn source_error_event(err: &HwError, simulated: bool) -> BridgeRpcEvent {
+fn recovery_json(recovery: &cq_engine::Recovery) -> Value {
+    json!({
+        "attempts": recovery.attempts,
+        "lastAttemptError": recovery.last_attempt_error.as_ref().map(ToString::to_string),
+    })
+}
+
+fn source_error_event(err: &HwError, status: &LiveStatus) -> BridgeRpcEvent {
+    let simulated = status.device.driver == "sim";
     let mut data = json!({
         "kind": source_error_kind(err),
         "message": err.to_string(),
         "running": false,
+        "recovering": status.recovery.is_some(),
     });
+    if let Some(why) = status.no_recovery {
+        data["noRecovery"] = json!(why);
+    }
     if simulated {
         data["simulated"] = json!(true);
     }
@@ -2165,7 +2221,8 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
         )
         .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
         BridgeRpcCall::DecodersSetEnabled(p) => {
-            let outcome = state.set_decoder(&p.instance, p.enabled, p.freq_hz);
+            let outcome =
+                state.set_decoder(&p.instance, p.enabled, p.freq_hz, p.sync_word.as_deref());
             respond_after(
                 id,
                 outcome.as_ref().map(|_| ()).map_err(Clone::clone),
@@ -2186,7 +2243,7 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
                 );
             }
             let enabled = p.enabled.unwrap_or(true);
-            let outcome = state.set_decoder(&p.module, enabled, p.freq_hz);
+            let outcome = state.set_decoder(&p.module, enabled, p.freq_hz, p.sync_word.as_deref());
             respond_after(
                 id,
                 outcome.as_ref().map(|_| ()).map_err(Clone::clone),
@@ -2489,6 +2546,8 @@ struct ClientLink {
     last_frame: Mutex<Option<u64>>,
     /// Source errors already reported to this client.
     errors_seen: AtomicU64,
+    /// Reconnections already reported to this client.
+    recoveries_seen: AtomicU64,
     audio: AtomicBool,
     closed: AtomicBool,
 }
@@ -2556,13 +2615,28 @@ impl ClientLink {
     /// Report a source failure this client has not heard about yet.
     fn send_new_source_error(&self) -> bool {
         let status = self.live.status();
-        if self.errors_seen.swap(status.error_count, Ordering::SeqCst) == status.error_count {
+        if self.errors_seen.swap(status.error_count, Ordering::SeqCst) != status.error_count {
+            if let Some(err) = status.last_error.as_ref() {
+                if !self.send_text(&source_error_event(err, &status)) {
+                    return false;
+                }
+            }
+        }
+        if self
+            .recoveries_seen
+            .swap(status.recoveries, Ordering::SeqCst)
+            == status.recoveries
+        {
             return true;
         }
-        let simulated = status.device.driver == "sim";
-        status
-            .last_error
-            .is_none_or(|err| self.send_text(&source_error_event(&err, simulated)))
+        self.send_text(&BridgeRpcEvent {
+            event: "source.recovered".to_string(),
+            data: json!({
+                "running": status.running,
+                "centerFreq": status.center_freq_hz,
+                "sampleRate": status.sample_rate_hz,
+            }),
+        })
     }
 
     /// Answer `SYNC` or `source.start` with the latest live frame, never an older tuning.
@@ -2573,8 +2647,7 @@ impl ClientLink {
             Err(LiveError::Source(err)) => {
                 let status = self.live.status();
                 self.errors_seen.store(status.error_count, Ordering::SeqCst);
-                let simulated = status.device.driver == "sim";
-                return self.send_text(&source_error_event(&err, simulated));
+                return self.send_text(&source_error_event(&err, &status));
             }
             Err(err) => {
                 let status = self.live.status();
@@ -2699,6 +2772,7 @@ fn handle_ws_client_with_timeouts(
             frame_seq: AtomicU32::new(0),
             last_frame: Mutex::new(None),
             errors_seen: AtomicU64::new(st.live.status().error_count),
+            recoveries_seen: AtomicU64::new(st.live.status().recoveries),
             audio: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         });
@@ -2976,11 +3050,18 @@ fn configured_source(uri: &DeviceUri, cfg: &ServeConfig) -> Result<KnownSource, 
         });
     }
     let device = cfg.device.clone();
+    // Without a gain on the command line, set one so that the reported AGC state is true.
+    let automatic_gain = initial_source_params(uri).is_empty();
     Ok(KnownSource {
         id: String::new(),
         factory: Some(Arc::new(move |center, rate| {
-            let backend =
+            let mut backend =
                 open_source(device.as_deref(), None, center, rate).map_err(HwError::Unavailable)?;
+            if automatic_gain {
+                if let Err(err) = backend.set_gain(None) {
+                    eprintln!("cq-sentinel serve: warning: cannot enable automatic gain: {err}");
+                }
+            }
             Ok(LiveSource::new(backend, center, rate))
         })),
         center_freq_hz: cfg.center_freq_hz.unwrap_or(DEFAULT_SERVE_FREQ_HZ),
@@ -3046,7 +3127,10 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         .ok_or_else(|| HwError::Unavailable("no source factory".to_string()))
         .and_then(|open| open(known.center_freq_hz, known.sample_rate_hz))
     {
-        Ok(src) => src,
+        Ok(src) => match known.factory.as_ref() {
+            Some(factory) if known.recording.is_none() => src.reopenable(Arc::clone(factory)),
+            _ => src,
+        },
         Err(err) => return emit_serve_err(&err.to_string(), cfg.json_ready),
     };
 
@@ -3087,27 +3171,18 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         .and_then(|l| l.local_addr().ok())
         .map(|a| a.port());
 
-    let mut state = ServeState::new_with_source(
+    let mut state = ServeState::new_with_live_source(
         bound_ws_port,
         cfg.rigctl_host.clone(),
         bound_rigctl_port.unwrap_or(0),
         cfg.enable_rigctl,
-        source.backend,
-        source.center_freq_hz,
-        source.sample_rate_hz,
+        source,
     );
-    let is_file = known.recording.is_some();
     state.sources = vec![KnownSource {
         id: state.selected_source.clone(),
         ..known
     }];
     state.source_params = initial_source_params(&uri);
-    if !is_file && state.source_params.is_empty() {
-        // Start from a known gain setting so that the reported AGC state is true.
-        if let Err(err) = state.live.set_gain(None, COMMAND_TIMEOUT) {
-            eprintln!("cq-sentinel serve: warning: cannot enable automatic gain: {err}");
-        }
-    }
     let is_simulated = state.is_simulated();
     if is_simulated {
         eprintln!(

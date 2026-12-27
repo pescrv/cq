@@ -455,6 +455,9 @@ pub struct DecoderSetEnabledParams {
     /// Frequency to decode; the selected VFO when absent.
     #[serde(default, alias = "freq", skip_serializing_if = "Option::is_none")]
     pub freq_hz: Option<u64>,
+    /// `lora` only: `0x12` (default), `0x34`, another `0xNN`, or `any`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_word: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,6 +471,9 @@ pub struct DecoderActivateParams {
     /// Frequency to decode; the selected VFO when absent.
     #[serde(default, alias = "freq", skip_serializing_if = "Option::is_none")]
     pub freq_hz: Option<u64>,
+    /// As in [`DecoderSetEnabledParams::sync_word`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_word: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1032,6 +1038,7 @@ mod tests {
                     instance: "aprs0".to_string(),
                     enabled: true,
                     freq_hz: Some(144_800_000),
+                    sync_word: None,
                 }),
             ),
             (
@@ -1041,6 +1048,7 @@ mod tests {
                     instance: Some("aprs0".to_string()),
                     enabled: Some(true),
                     freq_hz: None,
+                    sync_word: None,
                 }),
             ),
             ("aprs.igate.getStatus", BridgeRpcCall::AprsIgateGetStatus),

@@ -16,25 +16,26 @@ CQ aims to replace fragile chains of `rtl_sdr` + `ffmpeg` + `satdump` + Python g
 
 ## Current status
 
-State after Wave 35. Codes (A1–A14) refer to the [audit](docs/qa/WAVE_1_31_AUDIT.md) of commit `89fced2`.
+State on 2026-12-27; on-air results are from that day and the one before, scoped in [RF verification](docs/RF_VERIFICATION.md). Codes (A1–A14) refer to the [audit](docs/qa/WAVE_1_31_AUDIT.md) of commit `89fced2`.
 
 | Area | State | Evidence |
 | :--- | :--- | :--- |
 | `spectrum`, `scan` | **Works** | Read samples from the selected device. `scan` covers the whole range or fails with a message |
 | `record` | **Works** | IQ streamed to SigMF, up to 3600 s per run; Ctrl-C / SIGTERM finalizes the files (exit 130). A 900 s run is tested on the simulator at a low rate, not on a dongle |
 | `doctor` | **Works** | Run on Bazzite ([HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md)); `--fix` is a dry run |
-| ADS-B decoder | **Works** | Real 1090 MHz capture (HIL report) |
-| APRS, AIS, POCSAG decoders | **Works on generated signals** | Off-centre I/Q, checked with independent generators or readers; not yet with off-air recordings. POCSAG no longer pages on white noise |
+| ADS-B decoder | **Works on air** | 120 frames from a 5 s capture (HIL report); 406 messages received live through `serve` |
+| APRS, AIS, POCSAG decoders | **Works on generated signals** | Off-centre I/Q, checked with independent generators or readers; not yet with off-air recordings. On air, about 27 min each (and ACARS) heard no signal above the threshold and no messages, which says nothing about the decoders. POCSAG no longer pages on white noise |
 | FT8 | **Works on generated signals** | `ft8sim` files to -20 dB, see below. Free text and `CQ PJ4/K1ABC` are not decoded |
 | FT4 | **Partial** | I/Q and audio; not scored against an independent generator |
 | ACARS, CW, VOR, NOAA APT | **Partial** | Checked with our own generated I/Q. APT no longer emits lines from white noise; no real pass decoded yet |
 | DMR | **Partial** | Only tested with our own encoder |
-| LoRa | **Works on real capture (SF7/125 kHz)** | Matches EPFL `gr-lora_sdr` symbols (SF7–12, all CRs, 96/96) and decodes real CC0 Microchip RN2483 (SX1276) capture (5/5 valid CRC). Implicit headers, SF5/6, inverted IQ, and 250/500 kHz untested |
-| Meteor LRPT | **Works on a real pass (72k, one satellite)** | From 120 s of our own Meteor-M N2-4 recording to one picture per channel (`decode --image-dir`, `serve`): over 99.9% of the pixels that SatDump also received are within 2 grey levels, the rest are packets SatDump cut short. The pictures of the whole pass match within 1 when made from SatDump's frames; the whole pass has not been decoded from I/Q. 80k mode tested on synthetic IQ only. No geometric correction or calibration |
-| `decode` from I/Q or `--device` | **Works** | One front end tunes, filters and demodulates for each decoder; streams for the whole duration. Live path tested with a fake `rtl_tcp`, not yet on the dongle |
+| LoRa | **Works on real capture (SF7/125 kHz)** | Matches EPFL `gr-lora_sdr` symbols (SF7–12, all CRs, 96/96) and decodes real CC0 Microchip RN2483 (SX1276) capture (5/5 valid CRC). Sync word `0x12` by default; `--sync-word` (`serve`: `syncWord`) selects `0x34`, another value or `any`. Not tried on air; implicit headers, SF5/6, inverted IQ, and 250/500 kHz untested |
+| Meteor LRPT | **Works on a real pass (72k, one satellite)** | From 120 s of our own Meteor-M N2-4 recording to one picture per channel (`decode --image-dir`, `serve`): over 99.9% of the pixels that SatDump also received are within 2 grey levels, the rest are packets SatDump cut short. The pictures of the whole pass match within 1 when made from SatDump's frames. From I/Q, the full 15 min recording gives 3,860 RS-valid CADUs (orchestrator log); no whole-pass comparison with SatDump is published, and no picture has come from a live pass. 80k mode tested on synthetic IQ only. No geometric correction or calibration |
+| `decode` from I/Q or `--device` | **Works** | One front end tunes, filters and demodulates for each decoder; streams for the whole duration. Live path tested with a fake `rtl_tcp`; `decode --device` is not recorded as tested on the dongle |
 | `tune` | **Works on generated signals** | Bandwidth per mode, 48 kHz audio |
-| `serve` waterfall, meters, audio | **Works on generated signals** | One capture thread, 48 kHz audio of the selected VFO. A retune shows up in about 60 ms with a mock `rtl_tcp`; not yet run on the dongle |
+| `serve` waterfall, meters, audio | **Works on generated signals** | One capture thread, 48 kHz audio of the selected VFO. On the dongle (via `rtl_tcp`, 2.048 MSPS): a 4.5 h soak with no dropped blocks and no audio gap over 200 ms. The waterfall and meters are not recorded as checked on the dongle; a retune shows up in about 60 ms with a mock `rtl_tcp` |
 | `serve` decoders | **ADS-B works on air; the rest on generated signals** | Up to four on the live IQ, sent as `decoder.frame` events. A replayed off-air recording gives the same 83 ADS-B messages live and offline. Meteor pictures are sent as `SIMG` strips, tested by replaying a recording through a fake `rtl_tcp`, not yet on a live pass |
+| `serve` recovery of a dead source | **Works with a fake `rtl_tcp`** | A source that stops delivering is reported (after 5 s of silence with `rtl_tcp`, 2 s with `rtlsdr://`), never shown as running, and reconnected with backoff; frequency, rate, gain and enabled decoders are restored. Recordings in progress are closed, not resumed. Not tried with a real hung or unplugged dongle |
 | `serve` recording, replay, SigMF, source select | **Works on generated signals** | Real WAV and SigMF files in the data directory, finalized on SIGTERM / Ctrl-C; anything unsupported returns an error |
 | `rigctl` server | **Works on generated signals** | `f`/`F`/`m` exercised (HIL report); `STRENGTH` is the measured level |
 | `watch` | **Works on generated signals** | Runs decoders on the received IQ until SIGTERM / Ctrl-C; TOML or JSON `--config`. Scheduled satellite passes are not implemented |
@@ -105,7 +106,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design, [`docs/O
 | Device | State | Notes |
 | :--- | :--- | :--- |
 | Simulator | **Works** | `sim`; the default for one-shot commands only |
-| RTL-SDR Blog V4 via `rtl_tcp` | **Works** for spectrum, scan, record, ADS-B | [HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md) |
+| RTL-SDR Blog V4 via `rtl_tcp` | **Works** for spectrum, scan, record, `serve`, ADS-B | [HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md) |
 | RTL-SDR native USB (`rtlsdr://`) | **Untested on hardware** | Default build, detected automatically; no physical RTL-SDR test yet |
 | `sigmf://` replay | **Partial** | Local tests only |
 | PlutoSDR, SpyServer | **Partial** | Mock-server tests only, no physical hardware |

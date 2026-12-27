@@ -49,7 +49,7 @@ A single RTL-SDR has **one local oscillator (LO)** with roughly **2 MHz** usable
 
 - Native `rtlsdr://` on a physical dongle; HackRF, Airspy and SoapySDR from `cq-sentinel`.
 - Physical PlutoSDR or SpyServer tests; HIL CI runner.
-- Recovery from a hung USB device behind `rtl_tcp`: after a USB hub reset `serve` did not detect the dead handle; restart `rtl_tcp`.
+- Recovery from a hung USB device on real hardware. After a USB hub reset on 2026-12-27 `rtl_tcp` kept a dead handle; `serve` now reports that and reconnects (tested with a fake `rtl_tcp` only), but cannot revive `rtl_tcp` itself, which may need a restart.
 - Satellite pictures from a live pass (Meteor LRPT decodes off-air recordings, see [RFC 0001](../rfcs/0001-meteor-m2-lrpt.md)).
 - AIS, APRS, ACARS and POCSAG on air (no signal above threshold was received).
 - Published comparisons against reference tools beyond those in [RF verification](../RF_VERIFICATION.md).
