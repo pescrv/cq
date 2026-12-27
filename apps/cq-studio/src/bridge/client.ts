@@ -522,6 +522,10 @@ export class CqBridgeClient {
     return this.call("source.setParams", params);
   }
 
+  setVfoOffset(offset: number, vfo?: string): Promise<unknown> {
+    return this.call("vfo.setOffset", vfo === undefined ? { offset } : { offset, vfo });
+  }
+
   setRadioMode(mode: string, radioName?: string): Promise<unknown> {
     const params: Record<string, unknown> = { mode };
     if (radioName !== undefined) params.radioName = radioName;
