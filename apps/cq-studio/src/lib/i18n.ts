@@ -9,6 +9,8 @@ export const EN = {
 
   "app.simulated": "SIMULATED",
   "app.simulatedTitle": "Synthetic signal, not off the air",
+  "app.sweeping": "SWEEPING",
+  "app.sweepingTitle": "The receiver is hopping across a range: the frequency shown is not held. Tuning ends the sweep.",
   "app.wsUrl": "cq-sentinel WebSocket URL",
   "app.accessToken": "Access token",
   "app.connect": "Connect",
@@ -250,6 +252,8 @@ export const ES: Record<Key, string> = {
 
   "app.simulated": "SIMULADO",
   "app.simulatedTitle": "Señal sintética, no es del aire",
+  "app.sweeping": "BARRIENDO",
+  "app.sweepingTitle": "El receptor salta por un rango: la frecuencia mostrada no es fija. Sintonizar termina el barrido.",
   "app.wsUrl": "URL WebSocket de cq-sentinel",
   "app.accessToken": "Token de acceso",
   "app.connect": "Conectar",

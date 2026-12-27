@@ -732,6 +732,7 @@ impl McpServer {
                 ("rf_status_and_hardware", _) => daemon::status(&mut client),
                 ("rf_tune", _) => daemon::tune(&mut client, args),
                 ("rf_history", _) => daemon::history(&mut client, args),
+                ("rf_sentinel", _) => daemon::sentinel(&mut client, args),
                 ("rf_activity", _) => daemon_studio::activity(&mut client, args, &mut memory),
                 ("rf_record_replay", _) => daemon_studio::record(&mut client, args),
                 ("rf_listen", _) => daemon_rf::listen(&mut client, args),
@@ -2043,6 +2044,7 @@ impl McpServer {
                 | "rf_picture"
                 | "rf_activity"
                 | "rf_record_replay"
+                | "rf_sentinel"
         ) {
             if let Some(endpoint) = self.daemon_endpoint() {
                 let (mut payload, is_error) = self.daemon_tool(endpoint, name, &args);
@@ -2197,7 +2199,7 @@ impl McpServer {
             ),
             "rf_sentinel" => not_implemented(
                 "rf_sentinel",
-                "no watch was started and no events exist; use `cq-sentinel watch`",
+                "nothing was changed; it works through a running `cq-sentinel serve`",
                 &json!({ "action": args.get("action") }),
             ),
             "rf_panel" => {

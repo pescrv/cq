@@ -34,10 +34,10 @@ pub use rpc::{
     RadioSetModeParams, RadioSetSquelchParams, RadioState, RecorderControlParams, RecorderState,
     ReplayConfigureParams, ReplayDumpLastParams, ReplayDumpResult, ReplayState,
     RigctlSetEnabledParams, RigctlState, SatellitePassesParams, SigmfAnnotation, SigmfLoadParams,
-    SigmfState, SourceQueryParams, SourceSelectParams, SourceSetParams, TunerSetFrequencyParams,
-    TxBackend, TxConfigureParams, TxModMode, TxSendCwParams, TxSetArmedParams, TxSetPttParams,
-    TxState, VfoCreateParams, VfoRemoveParams, VfoSelectParams, VfoSetBandwidthParams,
-    VfoSetOffsetParams, VfoSummary,
+    SigmfState, SourceQueryParams, SourceSelectParams, SourceSetParams, SweepStartParams,
+    TunerSetFrequencyParams, TxBackend, TxConfigureParams, TxModMode, TxSendCwParams,
+    TxSetArmedParams, TxSetPttParams, TxState, VfoCreateParams, VfoRemoveParams, VfoSelectParams,
+    VfoSetBandwidthParams, VfoSetOffsetParams, VfoSummary, WindowWatchParams,
 };
 pub use thin_stream::{
     ThinStreamAudioCodec, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket,

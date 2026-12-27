@@ -22,7 +22,7 @@ pub const ON_DB: f64 = 10.0;
 pub const OFF_DB: f64 = 6.0;
 pub const STRONG_DB: f64 = 15.0;
 /// Half-width of the blind spot at the centre frequency.
-pub const DC_GUARD_HZ: f64 = 6_000.0;
+pub const DC_GUARD_HZ: f64 = cq_engine::DC_BLIND_HZ as f64;
 pub const HANG_MS: u64 = 2_000;
 /// Parts of one signal closer than this are joined.
 const MERGE_HZ: f64 = 8_000.0;
@@ -194,7 +194,7 @@ impl Detector {
         let n = self.power.len();
         let bin_hz = f64::from(self.rate_hz) / n as f64;
         let offset = |k: usize| (k as f64 - (n / 2) as f64) * bin_hz;
-        let edge = f64::from(self.rate_hz) * USABLE_PASSBAND_RATIO / 2.0;
+        let edge = f64::from(self.rate_hz) * USABLE_PASSBAND_RATIO;
         let usable: Vec<usize> = (0..n)
             .filter(|&k| offset(k).abs() > DC_GUARD_HZ && offset(k).abs() <= edge)
             .collect();
