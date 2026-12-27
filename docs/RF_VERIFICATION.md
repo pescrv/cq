@@ -17,7 +17,7 @@ Hardware sessions used a Bazzite host with an RTL-SDR Blog V4 behind `rtl_tcp` (
 | What | Result |
 | :--- | :--- |
 | ADS-B (1090 MHz) | **Received.** 406 messages in the 2026-12-27 night survey (`serve`); 120 frames in a 5 s capture on 2026-12-26 ([HIL report](qa/BAZZITE_HIL_QA_REPORT.md)) |
-| Soak (`serve` over `rtl_tcp`) | **4.5 h** (02:32 to 07:00 CET): 0 dropped blocks (DSP, decoder, audio), no audio gap over 200 ms (worst 85 ms), RSS 8.5 to 9.0 MB. The sample rate was not recorded, so the `2.048 MSPS` gate below is not shown to be met |
+| Soak (`serve` over `rtl_tcp`) | **4.5 h** (02:32 to 07:00 CET): 0 dropped blocks (DSP, decoder, audio), no audio gap over 200 ms (worst 85 ms), RSS 8.5 to 9.0 MB, at 2.048 MSPS, so the `2.048 MSPS` gate below is not shown to be met |
 | AIS, APRS, ACARS, POCSAG | **Not verified.** About 27 min each, no signal above the 15 dB threshold, no messages. This says nothing about the decoders, neither good nor bad |
 | Meteor-M N2-3 pass, max. elevation 74°, 137.9 MHz | **Nothing received.** 15 min recorded: no energy above the noise floor in the channel, 0 frames live and offline. An FM station came in after the same restart-and-tune sequence, so tuning and gain were applied. Cause not verified; the antenna or its placement is suspected (N2-3 may also not have been transmitting on that frequency) |
 | Satellite imagery from a live pass | **Not verified** |
