@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   activeModule,
+  centreFor,
   loadRadio,
   readRadio,
   restoreSteps,
@@ -78,9 +79,26 @@ describe("what each switch sends", () => {
     ]);
   });
 
-  it("decoding this signal only enables the decoder", () => {
+  it("tunes a quarter of the rate above the channel, off the dongle's DC spike", () => {
+    for (const rate of [1_024_000, 2_048_000, 2_400_000]) {
+      const state = makeState({ rate });
+      assert.deepEqual(switchSteps(state, { module: "aprs" }, readRadio(state)), [
+        { type: "tune", hz: 144_800_000 + rate / 4 },
+        { type: "decoder", instance: "aprs", enabled: true, freqHz: 144_800_000 },
+      ]);
+    }
+  });
+
+  it("stays on the channel when the rate leaves no room beside it", () => {
+    assert.equal(centreFor("meteor-lrpt", 137_900_000, 256_000), 137_900_000);
+    assert.equal(centreFor("meteor-lrpt", 137_900_000, 1_024_000), 138_156_000);
+    assert.equal(centreFor("adsb", 1_090_000_000, 2_048_000), 1_090_000_000);
+  });
+
+  it("decoding this signal keeps the station as the channel and moves the centre aside", () => {
     assert.deepEqual(switchSteps(makeState(), { module: "dmr", onVfo: true }, station), [
-      { type: "decoder", instance: "dmr", enabled: true },
+      { type: "tune", hz: 98_212_000 },
+      { type: "decoder", instance: "dmr", enabled: true, freqHz: 97_700_000 },
     ]);
   });
 
@@ -143,7 +161,7 @@ describe("switchActivity", () => {
     await switchActivity(p, { module: "aprs" }, null, (r) => (saved = r));
     assert.deepEqual(saved, station);
     assert.deepEqual(p.calls, [
-      ["tune", 144_800_000, "Radio"],
+      ["tune", 145_312_000, "Radio"],
       ["decoder", "aprs", true, 144_800_000],
     ]);
   });

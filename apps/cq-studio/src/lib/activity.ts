@@ -4,6 +4,7 @@
  * send to go from one to another and how to put the receiver back.
  */
 import type { BridgeRemoteState, DecoderStatus, DemodMode } from "../bridge/types";
+import { CHANNEL_WIDTH_HZ } from "./bandSignal";
 
 export type TabId = "radio" | "planes" | "ships" | "aprs" | "satellite" | "more";
 
@@ -121,6 +122,19 @@ export function restoreSteps(state: BridgeRemoteState, saved: RadioSettings | nu
   return [...steps, ...gainStep(state, saved.gain)];
 }
 
+/**
+ * Where to tune for one channel. A dongle puts its DC spike and low-frequency noise at the
+ * centre, so the channel goes a quarter of the sample rate below it when it fits there; the
+ * server mixes it down from `freqHz`. Same rule as `plan_lo_hz` in cq-sentinel.
+ */
+export function centreFor(module: string, channelHz: number, rateHz: number): number {
+  // The centre between the two AIS channels already carries neither.
+  if (module === "ais") return channelHz;
+  const half = (CHANNEL_WIDTH_HZ[module] ?? 12_500) / 2;
+  const shift = Math.round(rateHz / 4);
+  return half < shift && shift + half < 0.42 * rateHz ? channelHz + shift : channelHz;
+}
+
 export interface Target {
   module: string;
   /** Decode the frequency the radio is on instead of the service's own. */
@@ -145,17 +159,18 @@ export function switchSteps(
   const dec = decoders.find((d) => d.module === target.module);
   if (!dec) return [];
   const enable: Step = { type: "decoder", instance: dec.instance, enabled: true };
-  if (target.onVfo || isRecording(state) || dec.defaultFrequency === undefined) {
-    return [...stop, enable];
-  }
+  const channel = target.onVfo ? readRadio(state).stationHz : dec.defaultFrequency;
+  if (isRecording(state) || channel === undefined) return [...stop, enable];
 
   const steps = [...stop];
-  let rate = saved?.sampleRateHz || state.sampleRate;
+  let rate = target.onVfo ? state.sampleRate : saved?.sampleRateHz || state.sampleRate;
   if (dec.module === "adsb" && rate < ADSB_MIN_RATE_HZ) rate = ADSB_RATE_HZ;
   if (rate !== state.sampleRate) steps.push({ type: "sampleRate", hz: rate });
-  if (dec.defaultFrequency !== state.centerFreq) {
-    steps.push({ type: "tune", hz: dec.defaultFrequency });
-  }
+  const centre = centreFor(dec.module, channel, rate);
+  if (centre !== state.centerFreq) steps.push({ type: "tune", hz: centre });
+  // AIS uses two channels: the server picks both when none is named.
+  if (dec.module !== "ais") enable.freqHz = channel;
+  if (target.onVfo) return [...steps, enable];
   // Aircraft pulses are weak: a gain chosen for broadcast FM misses them.
   let gain = saved?.gain ?? null;
   if (dec.module === "adsb") {
@@ -164,8 +179,6 @@ export function switchSteps(
     else if (manual?.max !== undefined) gain = { key: manual.key, value: manual.max };
   }
   steps.push(...gainStep(state, gain));
-  // AIS uses two channels: the server picks both when none is named.
-  if (dec.module !== "ais") enable.freqHz = dec.defaultFrequency;
   return [...steps, enable];
 }
 
