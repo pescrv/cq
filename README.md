@@ -74,7 +74,7 @@ cq-sentinel decode --list
 cq-sentinel sat --tle current.txt --hours 24 --json
 cq-sentinel watch --config /etc/cq/sentinel.toml   # example: crates/cq-sentinel/sentinel.example.toml
 cq-sentinel watch --device sim --ticks 10 --json  # 10 s of simulated signal
-cq-sentinel mcp # stdio only; uses the running `serve`
+cq-sentinel mcp # stdio (--http: authenticated HTTP); uses the running `serve`
 cq-sentinel serve --port 5259 --device rtl_tcp://127.0.0.1:1234 --freq 100000000
 ```
 
@@ -84,7 +84,7 @@ With `--device sim`, `serve` receives nothing at its default tuning: the simulat
 
 `serve` needs `curl` on the `PATH` at run time to fetch satellite orbital elements (preinstalled on macOS and Windows 10 or later; the `.deb` and `.rpm` packages depend on it). Without it, satellite passes report that error and everything else works.
 
-Planned, not implemented: `scan --band`, `sat predict`, positional ranges or decoder names, `bench`, MCP over HTTP, OGG/Opus output.
+Planned, not implemented: `scan --band`, `sat predict`, positional ranges or decoder names, `bench`, TLS for `mcp --http`, OGG/Opus output.
 
 ## Architecture
 

@@ -22,7 +22,7 @@ Modeled on `mpv` / `dockerd`:
 | **`cq-hw`** | `AGPL-3.0-or-later` | `SdrBackend` trait, `SimDevice`, `SigMF` source/sink, `rtl_tcp`, SpyServer and PlutoSDR (`iiod` over TCP, embedded AD9361 FIR profiles) clients in Rust, `TxSafetyInterlock`. Native USB RTL-SDR through `rtlsdr-nusb` (`hw-rtlsdr`, on by default in `cq-sentinel`). Optional FFI to system C libraries for USB radios (`hw-rtlsdr-c`, `hw-hackrf`, `hw-airspy`, `hw-airspyhf`) and a `dlopen` scaffold for `libSoapySDR` (`hw-soapy-dlopen`). Only the RTL-SDR one is reachable from `cq-sentinel`. |
 | **`cq-decoders`** | `AGPL-3.0-or-later` | Clean-room Rust decoders under declarative `DecoderSpec` registry: streaming (`adsb`, `ais`, `aprs`+iGate, `acars`, `cw`, `pocsag`, `noaa-apt`, `meteor-lrpt`; plus **Experimental** Wave 5 decoders `dmr`, `lora`, `vor` — synthetic RF tests only, pending `B-03`) and UTC-windowed (`ft8`, `ft4`). Verified against golden oracle (`0.0 dB` regression gate). |
 | **`cq-engine`** | `AGPL-3.0-or-later` | Control plane and DSP on OS threads (`std::thread`, no async runtime). `DeviceArbiter` (`HardwareLease` P0–P4 + shared `VfoSlice` + multi-dongle roles), SGP4 (`sgp4` crate) + TLE cache + Doppler, SigMF recording + pre-trigger Instant Replay, WAV writer (OGG-Opus is only a stub that returns an error), JSONL event log, `TxPipeline`. |
-| **`cq-sentinel`** | `AGPL-3.0-or-later` | Single native binary entrypoint (`clap`): `doctor`, `spectrum`, `tune`, `scan`, `decode`, `sat`, `record`, `watch`, `sentinel`, `mcp` (stdio, auto-attaches via `$XDG_RUNTIME_DIR/cq-sentinel/session.json`), and `serve`. |
+| **`cq-sentinel`** | `AGPL-3.0-or-later` | Single native binary entrypoint (`clap`): `doctor`, `spectrum`, `tune`, `scan`, `decode`, `sat`, `record`, `watch`, `sentinel`, `mcp` (stdio, or HTTP with a token via `--http`; auto-attaches via `$XDG_RUNTIME_DIR/cq-sentinel/session.json`), and `serve`. |
 
 ---
 
@@ -65,7 +65,7 @@ A single RTL-SDR has **one local oscillator (LO)** (~2 MHz usable bandwidth). CQ
 - **Written in this repository** instead of taken from a crate: the decoders and their error correction, the WebSocket server (`cq-sentinel/src/ws.rs`), PNG output (uncompressed greyscale), WAV and SigMF files.
 - **C libraries, not vendored and not in the default build:** `cargo` features link the installed `librtlsdr`, `libhackrf`, `libairspy` or `libairspyhf`, plus `libusb-1.0`. `CQ_<DRIVER>_STATIC=1` links them statically. `libSoapySDR` would be loaded at run time.
 - **External programs at run time:** `curl`, used by `serve` to fetch orbital elements; `rtl_tcp`, only for `rtl_tcp://` devices.
-- **Not implemented:** OGG-Opus (no `libopus`), SQLite, MCP over HTTP.
+- **Not implemented:** OGG-Opus (no `libopus`), SQLite, TLS for MCP over HTTP.
 
 ---
 
