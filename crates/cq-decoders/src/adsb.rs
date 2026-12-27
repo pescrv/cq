@@ -276,13 +276,23 @@ impl AdsbDecoder {
 
         let sr = f64::from(sample_rate_hz);
         let step = sr / 8_000_000.0;
+        // One magnitude per input sample: the 8 MSPS grid visits each of them several times.
+        // Samples are within full scale, so `sqrt` needs none of `hypot`'s overflow care.
+        let magnitudes: Vec<f32> = iq
+            .chunks_exact(2)
+            .map(|s| {
+                let m = (s[0] * s[0] + s[1] * s[1]).sqrt();
+                if m.is_finite() {
+                    m
+                } else {
+                    0.0
+                }
+            })
+            .collect();
         while self.resample_phase < (count - 1) as f64 {
             let i0 = self.resample_phase as usize;
             let frac = (self.resample_phase - i0 as f64) as f32;
-            let m0 = iq[i0 * 2].hypot(iq[i0 * 2 + 1]);
-            let m0 = if m0.is_finite() { m0 } else { 0.0 };
-            let m1 = iq[(i0 + 1) * 2].hypot(iq[(i0 + 1) * 2 + 1]);
-            let m1 = if m1.is_finite() { m1 } else { 0.0 };
+            let (m0, m1) = (magnitudes[i0], magnitudes[i0 + 1]);
             let mag = m0 + frac * (m1 - m0);
             self.mag_buf.push(if mag.is_finite() { mag } else { 0.0 });
             self.resample_phase += step;
