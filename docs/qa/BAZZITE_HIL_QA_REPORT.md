@@ -31,7 +31,7 @@
 | 2 | `spectrum` | LIVE `rtl_tcp://127.0.0.1:1234`, `100 MHz FM` | Noise floor `-37.29 dBFS`, `8` peaks, top peak **`99.904 MHz`** @ `-12.08 dBFS`, `+25.21 dB` SNR |
 | 3 | `scan` | LIVE `rtl_tcp://127.0.0.1:1234`, `98–102 MHz` | Auto-ID **`WFM`** @ `98.18%` confidence (`37.39 dB` SNR, `1.898 MHz` OBW) |
 | 4 | `tune` | LIVE `rtl_tcp://127.0.0.1:1234`, `99.9 MHz WFM`, `1.0s` | Wrote `126K` real WAV (`64,000` frames @ `64 kHz`) |
-| 5 | `decode --decoder adsb` | Real 5s OTA `1090 MHz @ 2.000 MSPS` | **`120` valid frames**, `87` DF11/4/5, `5` CPR positions over Valencia (`39.359°N, 0.032°E` / `39.581°N, -0.183°E`), **`RYR85UZ`** (`4D22B4`, `471 kt`, heading `227°`) |
+| 5 | `decode --decoder adsb` | Real 5s OTA `1090 MHz @ 2.000 MSPS` | **`120` valid frames**, `87` DF11/4/5, `5` CPR positions (positions removed), **`RYR85UZ`** (`4D22B4`, `471 kt`, heading `227°`) |
 | 6 | `sat --json` | SGP4 + Doppler | `NOAA 19`, `21` points |
 | 7 | `record` | Local capture | SigMF v1.0.0 (`4.0M` `.sigmf-data` + `264B` `.sigmf-meta`) |
 | 8 | `watch` | 3 ticks | JSONL log (`started` / `stopped`) |
