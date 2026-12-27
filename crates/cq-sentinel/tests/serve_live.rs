@@ -24,6 +24,8 @@ struct Air {
     marker_high: AtomicBool,
     /// Hang up on the client.
     kick: AtomicBool,
+    /// Accept and greet, then send no samples: `rtl_tcp` with a dead dongle handle.
+    mute: AtomicBool,
     stop: AtomicBool,
     commands: Mutex<Vec<(u8, u32)>>,
 }
@@ -74,19 +76,30 @@ impl MockRtlTcp {
         conn.write_all(&hdr).expect("header");
         let mut commands = conn.try_clone().expect("clone");
         let log = Arc::clone(air);
+        let gone = Arc::new(AtomicBool::new(false));
+        let hung_up = Arc::clone(&gone);
         thread::spawn(move || {
             let mut cmd = [0u8; 5];
             while commands.read_exact(&mut cmd).is_ok() {
                 let arg = u32::from_be_bytes([cmd[1], cmd[2], cmd[3], cmd[4]]);
                 log.commands.lock().unwrap().push((cmd[0], arg));
             }
+            hung_up.store(true, Ordering::Relaxed);
         });
         let blocks: Vec<Vec<u8>> = (0..4)
             .map(|i| millisecond(i & 1 != 0, i & 2 != 0))
             .collect();
-        let start = Instant::now();
+        let mut start = Instant::now();
         let mut sent_ms = 0;
-        while !air.stop.load(Ordering::Relaxed) && !air.kick.swap(false, Ordering::Relaxed) {
+        while !air.stop.load(Ordering::Relaxed)
+            && !air.kick.swap(false, Ordering::Relaxed)
+            && !gone.load(Ordering::Relaxed)
+        {
+            if air.mute.load(Ordering::Relaxed) {
+                (start, sent_ms) = (Instant::now(), 0);
+                thread::sleep(Duration::from_millis(4));
+                continue;
+            }
             // Everything due by the wall clock goes out, whether or not the reader keeps up.
             while sent_ms < start.elapsed().as_millis() {
                 let i = usize::from(air.station.load(Ordering::Relaxed))
@@ -175,7 +188,8 @@ struct Client {
 impl Client {
     fn connect(server: &Server) -> Self {
         let mut tx = TcpStream::connect(("127.0.0.1", server.ws_port)).expect("connect");
-        tx.set_read_timeout(Some(Duration::from_secs(5)))
+        // Longer than the 5 s after which a silent rtl_tcp counts as gone.
+        tx.set_read_timeout(Some(Duration::from_secs(25)))
             .expect("timeout");
         write!(
             tx,
@@ -468,6 +482,144 @@ fn recordings_gain_and_reconnection_work_over_the_wire() {
     let stopped = c.rpc("source.stop", Value::Null).expect("stop");
     assert_eq!(stopped["running"], false);
     assert!(c.rpc("recorder.start", Value::Null).is_err());
+}
+
+/// The next text event called `name`, skipping binary frames and other events.
+fn wait_for_event(c: &mut Client, name: &str) -> Value {
+    let since = Instant::now();
+    loop {
+        let event: Value = serde_json::from_slice(&c.read_tagged(b"{")).expect("event");
+        if event["event"] == name {
+            return event["data"].clone();
+        }
+        assert!(since.elapsed() < Duration::from_secs(30), "no {name} event");
+    }
+}
+
+/// Polls `engine.getState` until `done` accepts it.
+fn wait_for_state(c: &mut Client, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let since = Instant::now();
+    loop {
+        let state = c.rpc("engine.getState", Value::Null).expect("state");
+        if done(&state) {
+            return state;
+        }
+        assert!(since.elapsed() < Duration::from_secs(30), "{what}: {state}");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn enabled(state: &Value, decoder: &str) -> bool {
+    state["decoders"]
+        .as_array()
+        .expect("decoders")
+        .iter()
+        .any(|d| d["module"] == decoder && d["enabled"] == true)
+}
+
+#[test]
+fn a_dead_dongle_behind_rtl_tcp_is_never_reported_as_running_and_recovers() {
+    let radio = MockRtlTcp::start();
+    radio.air.mute.store(true, Ordering::Relaxed);
+    let server = Server::start(&radio);
+    let mut c = Client::connect(&server);
+
+    let state = c.rpc("engine.getState", Value::Null).expect("state");
+    assert_eq!(state["running"], false, "{state}");
+    let error = state["live"]["sourceError"].as_str().expect("error");
+    assert!(error.contains("rtl_tcp"), "{error}");
+    assert!(state["live"]["sourceRecovery"].is_object(), "{state}");
+    let refused = c.rpc("source.start", Value::Null).expect_err("no samples");
+    assert!(refused.contains("reconnection continues"), "{refused}");
+    let refused = c
+        .rpc(
+            "decoders.setEnabled",
+            json!({"instance": "cw", "enabled": true}),
+        )
+        .expect_err("no source");
+    assert!(refused.contains("source error"), "{refused}");
+    assert_eq!(server.rigctl("\\get_powerstat"), "0");
+
+    // The dongle comes back: nobody has to ask.
+    radio.air.mute.store(false, Ordering::Relaxed);
+    let recovered = wait_for_event(&mut c, "source.recovered");
+    assert_eq!(recovered["running"], true);
+    let (sfft, smtr) = c.sync();
+    assert_eq!(sfft.center_freq_hz, 100_000_000.0);
+    assert!(smtr.peak_mag > 0.3, "{}", smtr.peak_mag);
+    let state = c.rpc("engine.getState", Value::Null).expect("state");
+    assert_eq!(state["running"], true);
+    assert_eq!(state["live"]["sourceError"], Value::Null);
+    assert_eq!(state["live"]["sourceRecovery"], Value::Null);
+}
+
+#[test]
+fn a_stream_that_stops_is_reconnected_with_its_settings_and_decoders() {
+    let radio = MockRtlTcp::start();
+    let server = Server::start(&radio);
+    let mut c = Client::connect(&server);
+    c.rpc("source.setParams", json!({"key": "gain", "value": 28.0}))
+        .expect("gain");
+    c.rpc("tuner.setFrequency", json!({"freq": 101_000_000.0}))
+        .expect("tune");
+    c.rpc(
+        "decoders.setEnabled",
+        json!({"instance": "cw", "enabled": true}),
+    )
+    .expect("decoder");
+
+    // The connection stays open and nothing arrives any more.
+    radio.air.mute.store(true, Ordering::Relaxed);
+    let error = wait_for_event(&mut c, "source.error");
+    assert_eq!(error["running"], false);
+    assert_eq!(error["recovering"], true);
+    let state = c.rpc("engine.getState", Value::Null).expect("state");
+    assert_eq!(state["running"], false);
+    assert!(!enabled(&state, "cw"), "{state}");
+    let refused = c
+        .rpc("tuner.setFrequency", json!({"freq": 102_000_000.0}))
+        .expect_err("source is down");
+    assert!(refused.contains("being reconnected"), "{refused}");
+
+    radio.air.commands.lock().unwrap().clear();
+    radio.air.mute.store(false, Ordering::Relaxed);
+    wait_for_event(&mut c, "source.recovered");
+    let state = wait_for_state(&mut c, "cw again", |s| enabled(s, "cw"));
+    assert_eq!(state["running"], true);
+    assert_eq!(state["centerFreq"], json!(101_000_000.0));
+    assert_eq!(state["sampleRate"], json!(2_048_000.0));
+    let commands = radio.air.commands.lock().unwrap().clone();
+    for expected in [(2, 2_048_000), (1, 101_000_000), (3, 1), (4, 280)] {
+        assert!(commands.contains(&expected), "{expected:?} in {commands:?}");
+    }
+    assert_eq!(c.sync().0.center_freq_hz, 101_000_000.0);
+}
+
+#[test]
+fn a_source_stopped_by_the_user_is_reconnected_but_not_started() {
+    let radio = MockRtlTcp::start();
+    let server = Server::start(&radio);
+    let mut c = Client::connect(&server);
+    c.rpc(
+        "decoders.setEnabled",
+        json!({"instance": "cw", "enabled": true}),
+    )
+    .expect("decoder");
+
+    radio.air.mute.store(true, Ordering::Relaxed);
+    radio.air.kick.store(true, Ordering::Relaxed);
+    wait_for_event(&mut c, "source.error");
+    c.rpc("source.stop", Value::Null).expect("stop");
+
+    radio.air.mute.store(false, Ordering::Relaxed);
+    let recovered = wait_for_event(&mut c, "source.recovered");
+    assert_eq!(recovered["running"], false);
+    let state = c.rpc("engine.getState", Value::Null).expect("state");
+    assert_eq!(state["running"], false);
+    assert_eq!(state["live"]["sourceError"], Value::Null);
+    assert!(!enabled(&state, "cw"), "{state}");
+    c.rpc("source.start", Value::Null).expect("start");
+    assert_eq!(c.sync().0.center_freq_hz, 100_000_000.0);
 }
 
 /// Sends a signal the way systemd (`TERM`) or a terminal's Ctrl-C (`INT`) does.

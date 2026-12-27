@@ -71,12 +71,12 @@ Reported SNR is within about 0.4 dB of the generated value (mean). Reproduce wit
 | AIS, POCSAG | **Generated only** | Nothing received on air |
 | ACARS, CW, VOR, NOAA APT | **Partial** | Our own generated I/Q; no real signal decoded |
 | DMR | **Partial** | Our own encoder only |
-| LoRa | **Works on an off-air recording (SF7/125 kHz)** | Not tried on air; implicit headers, SF5/6, inverted IQ, 250/500 kHz untested. The CLI accepts only sync word `0x12` |
+| LoRa | **Works on an off-air recording (SF7/125 kHz)** | Not tried on air; implicit headers, SF5/6, inverted IQ, 250/500 kHz untested. Sync word `0x12` by default, `0x34`, others or `any` on request |
 | Meteor LRPT | **Works on off-air recordings (72k)** | No picture from a live pass; 80k mode and weak signals synthetic only; no geometric correction or calibration |
 | `decode` on I/Q, `tune` | **Works on generated signals** | One channelizer and audio chain for every receiver (`cq-dsp::Channelizer`, `cq_engine::AudioChain`) |
 | NFM impulse blanker | **Works on generated signals** | Runs on the input rate, ahead of the channel filter. Without impulses, SINAD is the same with and without it from -3 dB CNR to a clean signal; with 21 µs pulses it recovers up to 39 dB (`cargo run --release -p cq-dsp --example nfm_sinad`). Not tried against real impulse noise on air |
-| USB hang in `rtl_tcp` | **Known issue** | On 2026-12-27 a USB hub reset left `rtl_tcp` with a dead device handle; `serve` did not detect it. `rtl_tcp` had to be restarted |
-| Physical RTL-SDR with native `rtlsdr://` | **Not verified** | Wired behind `hw-rtlsdr-c`; never run on a dongle |
+| USB hang in `rtl_tcp` | **Handled on generated signals** | On 2026-12-27 a USB hub reset left `rtl_tcp` with a dead device handle; `serve` did not detect it. `serve` now reports a source that delivers nothing and reconnects (fake `rtl_tcp` tests). Not repeated on hardware; `rtl_tcp` itself may still need a restart |
+| Physical RTL-SDR with native `rtlsdr://` | **Not verified** | Rust driver in the default build (`hw-rtlsdr-c` selects `librtlsdr`); never run on a dongle |
 | Hot-path zero allocation | **Works** | `cq-dsp` `zero_alloc` test, run locally |
 | Comparisons vs `jt9`, `direwolf`, `readsb`, `satdump` | **Partial** | Only the results above (Dire Wolf on audio, SatDump on Meteor recordings); the `benchmarks/` scripts have no published measurements |
 | CI | **Not running** | GitHub Actions disabled (billing); checks run locally |

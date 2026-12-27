@@ -65,6 +65,16 @@ const MAX_RECORDING_BYTES: u64 = 4_000_000_000;
 /// Interval between header/metadata refreshes of files being recorded.
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
 
+/// First and longest wait between two attempts to reconnect a receiver.
+const RECONNECT_FIRST: Duration = Duration::from_millis(500);
+const RECONNECT_MAX: Duration = Duration::from_secs(15);
+
+/// A receiver that ran this long before failing starts again at [`RECONNECT_FIRST`].
+const STABLE_AFTER: Duration = Duration::from_secs(10);
+
+/// How often the capture thread looks after a reconnection in progress.
+const RECOVERY_POLL: Duration = Duration::from_millis(20);
+
 /// Errors reported by [`LiveHandle`].
 #[derive(Debug, Clone, Error)]
 pub enum LiveError {
@@ -102,7 +112,12 @@ pub struct LiveSource {
     pub center_freq_hz: u64,
     pub sample_rate_hz: u32,
     pub clock: SourceClock,
+    /// Opens the same receiver again at a frequency and rate after it failed.
+    pub reopen: Option<SourceReopener>,
 }
+
+/// Opens a receiver again after it failed, as often as needed.
+pub type SourceReopener = Arc<dyn Fn(u64, u32) -> Result<LiveSource, HwError> + Send + Sync>;
 
 impl LiveSource {
     /// Wrap `backend`, pacing recordings and the simulator to real time.
@@ -116,7 +131,15 @@ impl LiveSource {
             center_freq_hz,
             sample_rate_hz,
             clock,
+            reopen: None,
         }
+    }
+
+    /// Reconnect with `reopen` when this receiver stops delivering samples.
+    #[must_use]
+    pub fn reopenable(mut self, reopen: SourceReopener) -> Self {
+        self.reopen = Some(reopen);
+        self
     }
 }
 
@@ -202,9 +225,19 @@ pub struct LiveStats {
     pub measured_rate_hz: u32,
 }
 
+/// Progress of the reconnection of a failed receiver.
+#[derive(Debug, Clone, Default)]
+pub struct Recovery {
+    /// Attempts that have failed so far.
+    pub attempts: u32,
+    /// Why the latest of them failed.
+    pub last_attempt_error: Option<Arc<HwError>>,
+}
+
 /// State of the capture side.
 #[derive(Debug, Clone)]
 pub struct LiveStatus {
+    /// Set only while the source is wanted and has delivered samples since it was (re)started.
     pub running: bool,
     pub center_freq_hz: u64,
     pub sample_rate_hz: u32,
@@ -213,6 +246,12 @@ pub struct LiveStatus {
     pub last_error: Option<Arc<HwError>>,
     /// Increases with every source error, so clients can report each one once.
     pub error_count: u64,
+    /// Present while the pipeline is reconnecting the receiver after `last_error`.
+    pub recovery: Option<Recovery>,
+    /// Why the pipeline will not reconnect after `last_error`.
+    pub no_recovery: Option<&'static str>,
+    /// Increases every time a failed receiver was reconnected.
+    pub recoveries: u64,
 }
 
 /// Description of a finished or running recording.
@@ -351,6 +390,8 @@ impl Shared {
             let mut status = lock(&self.status);
             status.running = false;
             if let Some(err) = error {
+                status.recovery = None;
+                status.no_recovery = None;
                 status.last_error = Some(Arc::new(err));
                 status.error_count += 1;
             }
@@ -717,15 +758,28 @@ pub struct LivePipeline {
 
 impl LivePipeline {
     /// Take ownership of `source` and start receiving when `run` is set.
-    pub fn spawn(source: LiveSource, run: bool) -> std::io::Result<Self> {
+    ///
+    /// A receiver must deliver a first block before it counts as running; this reads it.
+    pub fn spawn(mut source: LiveSource, run: bool) -> std::io::Result<Self> {
+        let first_read = if run && source.clock == SourceClock::Device {
+            probe(
+                source.backend.as_mut(),
+                block_samples(source.sample_rate_hz, SpectrumSettings::default().fft_size),
+            )
+        } else {
+            Ok(())
+        };
         let shared = Arc::new(Shared {
             status: Mutex::new(LiveStatus {
-                running: run,
+                running: run && first_read.is_ok(),
                 center_freq_hz: source.center_freq_hz,
                 sample_rate_hz: source.sample_rate_hz,
                 device: source.backend.info().clone(),
                 last_error: None,
                 error_count: 0,
+                recovery: None,
+                no_recovery: None,
+                recoveries: 0,
             }),
             generation: AtomicU64::new(0),
             slot: Mutex::new(Slot::default()),
@@ -753,7 +807,7 @@ impl LivePipeline {
         std::thread::Builder::new()
             .name("cq-dsp".to_string())
             .spawn(move || dsp_worker.run(&dsp_rx))?;
-        let capture_worker = CaptureWorker {
+        let mut capture_worker = CaptureWorker {
             shared: Arc::clone(&shared),
             simulated: source.backend.info().driver == "sim",
             dsp_lost: false,
@@ -761,8 +815,14 @@ impl LivePipeline {
             clock: source.clock,
             center_freq_hz: source.center_freq_hz,
             sample_rate_hz: source.sample_rate_hz,
-            running: run,
+            running: run && first_read.is_ok(),
+            want_run: run,
             failed: false,
+            reopen: source.reopen,
+            recovering: None,
+            backoff: RECONNECT_FIRST,
+            running_since: Instant::now(),
+            gain: None,
             seq: 0,
             lost_block: true,
             settle_samples: 0,
@@ -771,6 +831,9 @@ impl LivePipeline {
             dsp: dsp_tx,
             disk: disk_tx.clone(),
         };
+        if let Err(err) = first_read {
+            capture_worker.fail(err);
+        }
         let capture = std::thread::Builder::new()
             .name("cq-capture".to_string())
             .spawn(move || capture_worker.run(&capture_rx))?;
@@ -829,9 +892,20 @@ struct CaptureWorker {
     clock: SourceClock,
     center_freq_hz: u64,
     sample_rate_hz: u32,
+    /// Samples are wanted and arriving.
     running: bool,
+    /// Samples are wanted, whether or not the source can deliver them now.
+    want_run: bool,
     /// The source returned an error and must not be read until it is restarted.
     failed: bool,
+    reopen: Option<SourceReopener>,
+    recovering: Option<Reconnect>,
+    /// Wait before the next reconnection attempt.
+    backoff: Duration,
+    running_since: Instant,
+    /// Last gain the source accepted (inner `None` is automatic), restored after reconnecting.
+    #[allow(clippy::option_option)] // never set, automatic and manual differ
+    gain: Option<Option<f32>>,
     seq: u64,
     /// The next delivered block does not continue the previous one.
     lost_block: bool,
@@ -845,13 +919,45 @@ struct CaptureWorker {
     disk: SyncSender<DiskMessage>,
 }
 
+/// A reconnection in progress. The source is closed in the meantime.
+struct Reconnect {
+    next_attempt: Instant,
+    /// Result of the attempt running on its own thread, so that commands are still answered.
+    pending: Option<Receiver<Result<LiveSource, HwError>>>,
+}
+
+/// ~10 ms of samples, but never less than one FFT frame.
+fn block_samples(sample_rate_hz: u32, fft_size: usize) -> usize {
+    (sample_rate_hz as usize / 100)
+        .next_multiple_of(512)
+        .clamp(1024, 65_536)
+        .max(fft_size)
+}
+
+/// Check that a receiver really delivers samples: connecting to it proves nothing.
+fn probe(backend: &mut dyn SdrBackend, samples: usize) -> Result<(), HwError> {
+    if backend.read_block(samples)?.samples.is_empty() {
+        return Err(HwError::DeviceError(
+            "the source delivers no samples".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 impl CaptureWorker {
     fn run(mut self, requests: &Receiver<CaptureMessage>) {
         loop {
+            self.poll_recovery();
             let readable = self.source.is_some()
                 && !self.failed
                 && (self.running || self.clock == SourceClock::Device);
-            let message = if !readable {
+            let message = if self.recovering.is_some() {
+                match requests.recv_timeout(RECOVERY_POLL) {
+                    Ok(message) => Ok(message),
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => Err(TryRecvError::Disconnected),
+                }
+            } else if !readable {
                 requests.recv().map_err(|_| TryRecvError::Disconnected)
             } else if self.clock == SourceClock::Paced {
                 let wait = self.next_due.saturating_duration_since(Instant::now());
@@ -865,7 +971,7 @@ impl CaptureWorker {
             match message {
                 Ok(CaptureMessage::Request(req)) => {
                     if Instant::now() <= req.deadline {
-                        let result = self.apply(req.command);
+                        let result = self.apply(req.command, req.deadline);
                         let _ = req.reply.send(result);
                     }
                 }
@@ -873,6 +979,162 @@ impl CaptureWorker {
                 Err(TryRecvError::Empty) => self.read_one(),
             }
         }
+    }
+
+    /// Stop on a source error and, for a receiver that can be reopened, start reconnecting.
+    fn fail(&mut self, err: HwError) {
+        if self.running && self.running_since.elapsed() >= STABLE_AFTER {
+            self.backoff = RECONNECT_FIRST;
+        }
+        self.running = false;
+        self.failed = true;
+        self.shared.stop_with(Some(err));
+        if self.reopen.is_some() && self.clock == SourceClock::Device {
+            // Close it now: a network receiver serves one client, a USB handle is dead.
+            self.source = None;
+            self.schedule_reconnect();
+        } else {
+            lock(&self.shared.status).no_recovery = Some(if self.clock == SourceClock::Device {
+                "this source cannot be reopened"
+            } else {
+                "a recording or generator is not reconnected"
+            });
+        }
+    }
+
+    fn schedule_reconnect(&mut self) {
+        self.recovering = Some(Reconnect {
+            next_attempt: Instant::now() + self.backoff,
+            pending: None,
+        });
+        self.backoff = (self.backoff * 2).min(RECONNECT_MAX);
+        let mut status = lock(&self.shared.status);
+        status.recovery.get_or_insert_with(Recovery::default);
+    }
+
+    /// Open the receiver again on its own thread, restore its settings and read from it.
+    fn attempt_reconnect(&self) -> Receiver<Result<LiveSource, HwError>> {
+        let (done, result) = channel();
+        let Some(reopen) = self.reopen.clone() else {
+            return result;
+        };
+        let (center, rate, gain) = (self.center_freq_hz, self.sample_rate_hz, self.gain);
+        let samples = self.block_samples();
+        let attempt = move || {
+            let opened = reopen(center, rate).and_then(|mut source| {
+                if let Some(gain) = gain {
+                    source.backend.set_gain(gain)?;
+                }
+                probe(source.backend.as_mut(), samples)?;
+                Ok(source)
+            });
+            // Nobody listens any more when another source was opened meanwhile.
+            let _ = done.send(opened);
+        };
+        // A failed spawn drops `done`, which the capture thread reads as a failed attempt.
+        let _ = std::thread::Builder::new()
+            .name("cq-reconnect".to_string())
+            .spawn(attempt);
+        result
+    }
+
+    fn poll_recovery(&mut self) {
+        let Some(recovering) = self.recovering.as_ref() else {
+            return;
+        };
+        match recovering.pending.as_ref().map(Receiver::try_recv) {
+            None if Instant::now() >= recovering.next_attempt => {
+                let pending = self.attempt_reconnect();
+                if let Some(recovering) = self.recovering.as_mut() {
+                    recovering.pending = Some(pending);
+                }
+            }
+            None | Some(Err(TryRecvError::Empty)) => {}
+            Some(Ok(result)) => {
+                let _ = self.finish_attempt(result);
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                let _ = self.finish_attempt(Err(reconnect_thread_died()));
+            }
+        }
+    }
+
+    fn finish_attempt(&mut self, result: Result<LiveSource, HwError>) -> Result<(), LiveError> {
+        match result {
+            Ok(source) => {
+                self.recovering = None;
+                self.failed = false;
+                self.running = self.want_run;
+                self.running_since = Instant::now();
+                self.install(source);
+                lock(&self.shared.status).recoveries += 1;
+                Ok(())
+            }
+            Err(err) => {
+                let err = Arc::new(err);
+                {
+                    let mut status = lock(&self.shared.status);
+                    let recovery = status.recovery.get_or_insert_with(Recovery::default);
+                    recovery.attempts = recovery.attempts.saturating_add(1);
+                    recovery.last_attempt_error = Some(Arc::clone(&err));
+                }
+                self.schedule_reconnect();
+                Err(LiveError::Source(err))
+            }
+        }
+    }
+
+    /// Reconnect now because a client asked to start, instead of waiting for the backoff.
+    fn reconnect_now(&mut self, deadline: Instant) -> Result<(), LiveError> {
+        let pending = self
+            .recovering
+            .as_mut()
+            .and_then(|r| r.pending.take())
+            .unwrap_or_else(|| self.attempt_reconnect());
+        match pending.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(result) => self.finish_attempt(result),
+            Err(RecvTimeoutError::Disconnected) => {
+                self.finish_attempt(Err(reconnect_thread_died()))
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(recovering) = self.recovering.as_mut() {
+                    recovering.pending = Some(pending);
+                }
+                Err(LiveError::Timeout)
+            }
+        }
+    }
+
+    /// Publish a newly opened source. `running` must already be set.
+    fn install(&mut self, opened: LiveSource) {
+        self.clock = opened.clock;
+        self.center_freq_hz = opened.center_freq_hz;
+        self.sample_rate_hz = opened.sample_rate_hz;
+        {
+            let mut status = lock(&self.shared.status);
+            status.device = opened.backend.info().clone();
+            status.center_freq_hz = self.center_freq_hz;
+            status.sample_rate_hz = self.sample_rate_hz;
+            status.running = self.running;
+            status.last_error = None;
+            status.recovery = None;
+            status.no_recovery = None;
+        }
+        self.simulated = opened.backend.info().driver == "sim";
+        self.reopen = opened.reopen;
+        self.source = Some(opened.backend);
+        self.settle();
+    }
+
+    /// Why a setting cannot be changed: there is no open source.
+    fn missing(&self) -> HwError {
+        let status = lock(&self.shared.status);
+        HwError::Unavailable(match (&self.recovering, &status.last_error) {
+            (Some(_), Some(err)) => {
+                format!("the source is down ({err}) and is being reconnected")
+            }
+            _ => "no source is open".to_string(),
+        })
     }
 
     fn restart_clock(&mut self) {
@@ -891,91 +1153,112 @@ impl CaptureWorker {
         self.shared.invalidate();
     }
 
-    fn apply(&mut self, command: SourceCommand) -> Result<(), LiveError> {
-        let missing = || HwError::Unavailable("no source is open".to_string());
+    fn apply(&mut self, command: SourceCommand, deadline: Instant) -> Result<(), LiveError> {
         match command {
             SourceCommand::Start => {
+                self.want_run = true;
+                if self.recovering.is_some() {
+                    return self.reconnect_now(deadline);
+                }
                 if self.source.is_none() {
-                    return Err(missing().into());
+                    return Err(self.missing().into());
                 }
                 if !self.running || self.failed {
+                    let samples = self.block_samples();
+                    // A receiver that failed, or was never read, has to prove itself first.
+                    if self.failed && self.clock == SourceClock::Device {
+                        if let Some(source) = self.source.as_mut() {
+                            if let Err(err) = probe(source.as_mut(), samples) {
+                                let shown = LiveError::from(err.clone());
+                                self.fail(err);
+                                return Err(shown);
+                            }
+                        }
+                    }
                     self.failed = false;
                     self.running = true;
+                    self.running_since = Instant::now();
                     self.restart_clock();
                     {
                         let mut status = lock(&self.shared.status);
                         status.running = true;
                         status.last_error = None;
+                        status.no_recovery = None;
                     }
                     self.shared.invalidate();
                 }
             }
             SourceCommand::Stop => {
+                self.want_run = false;
                 if self.running {
                     self.running = false;
                     self.shared.stop_with(None);
                 }
             }
             SourceCommand::Tune(hz) => {
-                let source = self.source.as_mut().ok_or_else(missing)?;
-                source.tune(hz)?;
+                let missing = self.missing();
+                self.source.as_mut().ok_or(missing)?.tune(hz)?;
                 self.center_freq_hz = hz;
                 lock(&self.shared.status).center_freq_hz = hz;
                 self.settle();
             }
             SourceCommand::SampleRate(rate) => {
-                let source = self.source.as_mut().ok_or_else(missing)?;
-                source.set_sample_rate(rate)?;
+                let missing = self.missing();
+                self.source.as_mut().ok_or(missing)?.set_sample_rate(rate)?;
                 self.sample_rate_hz = rate;
                 lock(&self.shared.status).sample_rate_hz = rate;
                 self.settle();
             }
             SourceCommand::Gain(gain) => {
-                self.source.as_mut().ok_or_else(missing)?.set_gain(gain)?;
+                let missing = self.missing();
+                self.source.as_mut().ok_or(missing)?.set_gain(gain)?;
+                self.gain = Some(gain);
             }
-            SourceCommand::Open { opener, run } => {
-                // Network receivers accept a single client: close before reconnecting.
-                self.source = None;
-                self.running = false;
-                self.shared.stop_with(None);
-                let opened = match opener() {
-                    Ok(opened) => opened,
-                    Err(err) => {
-                        let shown = Arc::new(err);
-                        let mut status = lock(&self.shared.status);
-                        status.last_error = Some(Arc::clone(&shown));
-                        status.error_count += 1;
-                        return Err(LiveError::Source(shown));
-                    }
-                };
-                self.clock = opened.clock;
-                self.center_freq_hz = opened.center_freq_hz;
-                self.sample_rate_hz = opened.sample_rate_hz;
-                self.failed = false;
-                self.running = run;
-                {
-                    let mut status = lock(&self.shared.status);
-                    status.device = opened.backend.info().clone();
-                    status.center_freq_hz = self.center_freq_hz;
-                    status.sample_rate_hz = self.sample_rate_hz;
-                    status.running = run;
-                    status.last_error = None;
-                }
-                self.simulated = opened.backend.info().driver == "sim";
-                self.source = Some(opened.backend);
-                self.settle();
-            }
+            SourceCommand::Open { opener, run } => return self.open(opener, run),
         }
         Ok(())
     }
 
-    /// ~10 ms of samples, but never less than one FFT frame.
+    fn open(&mut self, open_new: SourceOpener, run: bool) -> Result<(), LiveError> {
+        // Network receivers accept a single client: close before reconnecting.
+        self.source = None;
+        self.reopen = None;
+        self.recovering = None;
+        self.running = false;
+        self.want_run = run;
+        self.backoff = RECONNECT_FIRST;
+        self.shared.stop_with(None);
+        let mut opened = match open_new() {
+            Ok(opened) => opened,
+            Err(err) => {
+                let shown = Arc::new(err);
+                let mut status = lock(&self.shared.status);
+                status.last_error = Some(Arc::clone(&shown));
+                status.error_count += 1;
+                status.recovery = None;
+                status.no_recovery = Some("the source could not be opened; start it again");
+                return Err(LiveError::Source(shown));
+            }
+        };
+        self.failed = false;
+        if run && opened.clock == SourceClock::Device {
+            let samples =
+                block_samples(opened.sample_rate_hz, lock(&self.shared.spectrum).fft_size);
+            if let Err(err) = probe(opened.backend.as_mut(), samples) {
+                let shown = LiveError::from(err.clone());
+                self.install(opened);
+                self.fail(err);
+                return Err(shown);
+            }
+        }
+        self.running = run;
+        self.running_since = Instant::now();
+        self.install(opened);
+        Ok(())
+    }
+
     fn block_samples(&self) -> usize {
-        let fft_size = lock(&self.shared.spectrum).fft_size;
-        (self.sample_rate_hz as usize / 100)
-            .next_multiple_of(512)
-            .clamp(1024, 65_536)
-            .max(fft_size)
+        block_samples(self.sample_rate_hz, lock(&self.shared.spectrum).fft_size)
     }
 
     fn read_one(&mut self) {
@@ -986,9 +1269,7 @@ impl CaptureWorker {
         let iq = match source.read_block(wanted) {
             Ok(block) => block,
             Err(err) => {
-                self.failed = true;
-                self.running = false;
-                self.shared.stop_with(Some(err));
+                self.fail(err);
                 return;
             }
         };
@@ -1084,6 +1365,10 @@ impl CaptureWorker {
             Err(TrySendError::Disconnected(_)) => true,
         };
     }
+}
+
+fn reconnect_thread_died() -> HwError {
+    HwError::Unavailable("the reconnection thread stopped unexpectedly".to_string())
 }
 
 fn send_to_disk(disk: &SyncSender<DiskMessage>, message: DiskMessage, counters: &Counters) {

@@ -261,6 +261,8 @@ pub trait StreamingDecoder: Send {
     }
     /// Tells decoders whose output depends on the RF channel which one they are listening to.
     fn set_channel_freq_hz(&mut self, _freq_hz: u64) {}
+    /// Which `LoRa` sync word to accept (`None`: any). Does nothing in other decoders.
+    fn set_sync_word(&mut self, _sync_word: Option<u8>) {}
     /// Lines of pictures completed since the last call.
     fn take_image(&mut self) -> Vec<meteor_lrpt::MsuMrOutput> {
         Vec::new()

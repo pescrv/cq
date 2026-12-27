@@ -61,6 +61,8 @@ pub struct DecodeArgs<'a> {
     pub input: Option<&'a str>,
     pub sample_rate: Option<u32>,
     pub freq_hz: Option<u64>,
+    /// `LoRa` sync word, as given on the command line.
+    pub sync_word: Option<&'a str>,
     pub center_freq_hz: Option<u64>,
     pub start_utc: Option<&'a str>,
     pub duration_ms: Option<u64>,
@@ -1048,10 +1050,12 @@ fn run_decode_audio(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_decode_iq(
     spec: &DecoderSpec,
     opened: OpenedChannel,
     target_freq_hz: Option<u64>,
+    sync_word: Option<&str>,
     file_time: TimeBase,
     duration_s: Option<f64>,
     image_dir: Option<&Path>,
@@ -1059,8 +1063,16 @@ fn run_decode_iq(
 ) -> Result<DecodeRun, String> {
     let fs = opened.sample_rate_hz;
     let center = opened.center_freq_hz;
+    let sync_word = sync_word
+        .map(cq_decoders::lora::parse_sync_word)
+        .transpose()?;
     let open_session = |time| {
-        DecodeSession::for_iq(spec, fs, center, target_freq_hz, time).map_err(|e| e.to_string())
+        let mut session = DecodeSession::for_iq(spec, fs, center, target_freq_hz, time)
+            .map_err(|e| e.to_string())?;
+        if let Some(sync_word) = sync_word {
+            session.set_sync_word(sync_word);
+        }
+        Ok::<_, String>(session)
     };
     // Reject bad tuning before capturing; the live session is rebuilt once its start is known.
     let mut session = open_session(file_time)?;
@@ -1167,6 +1179,7 @@ fn missing_metadata_warnings(args: &DecodeArgs<'_>, reader: &IqFileReader) -> Ve
     warnings
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_decode(
     spec: &DecoderSpec,
     args: &DecodeArgs<'_>,
@@ -1238,6 +1251,7 @@ fn run_decode(
                 spec,
                 opened,
                 target,
+                args.sync_word,
                 TimeBase::Relative,
                 Some(duration),
                 args.image_dir,
@@ -1267,6 +1281,7 @@ fn run_decode(
         spec,
         opened,
         args.freq_hz,
+        args.sync_word,
         time,
         duration_s,
         args.image_dir,
@@ -1494,6 +1509,7 @@ fn print_decoder_list(reg: &DecoderRegistry, json_out: bool) -> StdoutStatus {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
     let reg = DecoderRegistry;
     if args.list {
@@ -1507,6 +1523,14 @@ pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
             args.json_out,
         );
     };
+
+    if args.sync_word.is_some() && spec.id != "lora" {
+        return emit_err(
+            "decode",
+            "--sync-word only applies to the lora decoder",
+            args.json_out,
+        );
+    }
 
     if spec.status == DecoderStatus::Planned {
         let msg = format!(
@@ -2248,6 +2272,7 @@ mod tests {
                 input: Some("/tmp/no-existe-señal-ñ-β.wav"),
                 sample_rate: None,
                 freq_hz: None,
+                sync_word: None,
                 center_freq_hz: None,
                 start_utc: None,
                 duration_ms: None,
@@ -2269,6 +2294,7 @@ mod tests {
             input: Some(trunc_wav.to_str().expect("utf8")),
             sample_rate: None,
             freq_hz: None,
+            sync_word: None,
             center_freq_hz: None,
             start_utc: None,
             duration_ms: None,

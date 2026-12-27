@@ -733,6 +733,13 @@ impl DecodeSession {
         })
     }
 
+    /// Which `LoRa` sync word to accept (`None`: any); only the `lora` decoder has one.
+    pub fn set_sync_word(&mut self, sync_word: Option<u8>) {
+        for decoder in self.stream_decoders() {
+            decoder.set_sync_word(sync_word);
+        }
+    }
+
     /// Decodes audio that some other receiver already demodulated from `freq_hz`.
     pub fn for_audio(
         spec: &DecoderSpec,

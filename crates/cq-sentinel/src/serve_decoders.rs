@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use cq_decoders::lora::parse_sync_word;
 use cq_decoders::meteor_lrpt::{MsuMrImager, SimgComposer};
 use cq_decoders::{DecodedEvent, DecoderRegistry, DecoderSpec};
 use cq_engine::{IqChunk, IqSubscription, LiveHandle};
@@ -164,6 +165,9 @@ struct Status {
     run: Option<Arc<Run>>,
     /// Frequency the client asked for or the VFO had; `None` selects the AIS channel pair.
     target_hz: Option<u64>,
+    /// `LoRa` sync word the client chose; the outer `None` is the decoder's default.
+    #[allow(clippy::option_option)]
+    sync_word: Option<Option<u8>>,
     frequencies: Vec<u64>,
     messages: u64,
     dropped: u64,
@@ -225,12 +229,22 @@ fn open_session(
 
 // --- The set of decoders ---
 
+/// What it takes to start a decoder again.
+struct Suspended {
+    id: &'static str,
+    target_hz: Option<u64>,
+    #[allow(clippy::option_option)]
+    sync_word: Option<Option<u8>>,
+}
+
 /// Every registered decoder and whether it is running.
 pub struct Decoders {
     all: Vec<Arc<Decoder>>,
     pub hub: Arc<EventHub>,
     /// Centre and rate the running decoders were last checked against.
     checked: Option<(u64, u32)>,
+    /// Decoders stopped by a source that is being reconnected, to be started again.
+    suspended: Vec<Suspended>,
 }
 
 impl Decoders {
@@ -248,6 +262,7 @@ impl Decoders {
                 .collect(),
             hub: Arc::default(),
             checked: None,
+            suspended: Vec::new(),
         }
     }
 
@@ -289,11 +304,12 @@ impl Decoders {
     /// Start decoder `id`; `freq_hz` falls back to `vfo_hz`, except for AIS.
     ///
     /// Returns the channels being decoded. Asking again for a running decoder on the same
-    /// frequency (or without one) changes nothing.
+    /// frequency and sync word (or without them) changes nothing.
     pub fn enable(
         &mut self,
         id: &str,
         freq_hz: Option<u64>,
+        sync_word: Option<&str>,
         vfo_hz: u64,
         live: &LiveHandle,
     ) -> Result<Vec<u64>, String> {
@@ -302,15 +318,31 @@ impl Decoders {
             lock(&decoder.status).last_error = Some(why.clone());
             Err(why)
         };
-        {
+        let sync_word = match sync_word.map(parse_sync_word).transpose() {
+            Ok(Some(_)) if id != "lora" => {
+                return refuse(format!("cannot enable {id}: it has no sync word"))
+            }
+            Ok(parsed) => parsed,
+            Err(why) => return refuse(format!("cannot enable {id}: {why}")),
+        };
+        let sync_word = {
             let status = lock(&decoder.status);
-            if status.run.is_some() && freq_hz.is_none_or(|f| status.frequencies == [f]) {
+            if status.run.is_some()
+                && freq_hz.is_none_or(|f| status.frequencies == [f])
+                && sync_word.is_none_or(|w| status.sync_word == Some(w))
+            {
                 return Ok(status.frequencies.clone());
             }
-        }
+            // Changing only the frequency keeps the sync word of the running decoder.
+            sync_word.or(status.run.as_ref().and(status.sync_word))
+        };
         let source = live.status();
         if !source.running {
-            return refuse(format!("cannot enable {id}: the source is stopped"));
+            let why = source
+                .last_error
+                .as_ref()
+                .map_or_else(String::new, |e| format!(" (source error: {e})"));
+            return refuse(format!("cannot enable {id}: the source is stopped{why}"));
         }
         let others = self
             .all
@@ -337,6 +369,7 @@ impl Decoders {
             hub: Arc::clone(&self.hub),
             blocks: live.subscribe_iq(IQ_QUEUE_BLOCKS),
             target_hz: target,
+            sync_word,
             session: None,
             imager: MsuMrImager::default(),
             composer: SimgComposer::default(),
@@ -357,6 +390,7 @@ impl Decoders {
         *status = Status {
             run: Some(run),
             target_hz: target,
+            sync_word,
             frequencies: frequencies.clone(),
             ..Status::default()
         };
@@ -366,6 +400,7 @@ impl Decoders {
 
     /// Stop decoder `id` at a client's request. No message of it is published afterwards.
     pub fn disable(&mut self, id: &str) -> Result<(), String> {
+        self.suspended.retain(|s| s.id != id);
         let mut status = lock(&self.get(id)?.status);
         if let Some(run) = status.run.take() {
             run.cancel.store(true, Ordering::SeqCst);
@@ -383,10 +418,35 @@ impl Decoders {
                 |e| format!("source error: {e}"),
             );
             for decoder in &self.all {
-                stop_draining(&mut lock(&decoder.status), &reason);
+                let mut status = lock(&decoder.status);
+                if status.run.is_some() && source.recovery.is_some() {
+                    self.suspended.push(Suspended {
+                        id: decoder.spec.id,
+                        target_hz: status.target_hz,
+                        sync_word: status.sync_word,
+                    });
+                }
+                stop_draining(&mut status, &reason);
+            }
+            // Nothing is coming back, or somebody stopped the source meanwhile.
+            if source.recovery.is_none() {
+                self.forget_suspended();
             }
             self.checked = None;
             return;
+        }
+        for old in std::mem::take(&mut self.suspended) {
+            let sync_word = old
+                .sync_word
+                .map(|w| w.map_or_else(|| "any".to_string(), |byte| format!("0x{byte:02X}")));
+            // A refusal is kept in that decoder's `lastError`.
+            let _ = self.enable(
+                old.id,
+                old.target_hz,
+                sync_word.as_deref(),
+                source.center_freq_hz,
+                live,
+            );
         }
         let now = (source.center_freq_hz, source.sample_rate_hz);
         if self.checked == Some(now) {
@@ -409,6 +469,11 @@ impl Decoders {
                 Err(why) => stop_draining(&mut status, &why),
             }
         }
+    }
+
+    /// Do not restart the decoders that were waiting for the source.
+    pub fn forget_suspended(&mut self) {
+        self.suspended.clear();
     }
 
     pub fn shutdown(&mut self) {
@@ -445,6 +510,8 @@ struct Worker {
     hub: Arc<EventHub>,
     blocks: IqSubscription,
     target_hz: Option<u64>,
+    #[allow(clippy::option_option)]
+    sync_word: Option<Option<u8>>,
     session: Option<Stretch>,
     /// The unfinished picture while there is no session: it outlives lost blocks and retunes.
     imager: MsuMrImager,
@@ -533,6 +600,9 @@ impl Worker {
             }
             drop(status);
             session.swap_imager(&mut self.imager);
+            if let Some(sync_word) = self.sync_word {
+                session.set_sync_word(sync_word);
+            }
             self.session = Some(Stretch {
                 session,
                 generation: block.generation,

@@ -164,6 +164,10 @@ enum Commands {
         /// standard frequency, recordings to their centre.
         #[arg(long)]
         freq: Option<u64>,
+        /// `LoRa` sync word to accept: 0x12 (private networks, the default), 0x34 (`LoRaWAN`),
+        /// another 0xNN, or `any`.
+        #[arg(long)]
+        sync_word: Option<String>,
         /// Centre frequency of the IQ recording in Hz, when its metadata does not say.
         #[arg(long)]
         center_freq: Option<u64>,
@@ -449,6 +453,7 @@ fn main() -> ExitCode {
             input,
             sample_rate,
             freq,
+            sync_word,
             center_freq,
             start_utc,
             duration_ms,
@@ -462,6 +467,7 @@ fn main() -> ExitCode {
             input: input.as_deref(),
             sample_rate,
             freq_hz: freq,
+            sync_word: sync_word.as_deref(),
             center_freq_hz: center_freq,
             start_utc: start_utc.as_deref(),
             duration_ms,

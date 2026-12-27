@@ -29,7 +29,7 @@ pub use bandplan::{
 pub use live::{
     AudioChunk, AudioSubscription, ChannelStatus, DiskStatus, IqChunk, IqSubscription, LiveError,
     LiveFrame, LiveHandle, LivePipeline, LiveSource, LiveStats, LiveStatus, RecordingInfo,
-    SourceClock, SourceOpener, SpectrumSettings, AUDIO_CHUNK_SAMPLES,
+    Recovery, SourceClock, SourceOpener, SourceReopener, SpectrumSettings, AUDIO_CHUNK_SAMPLES,
 };
 pub use recorder::{
     AudioFormat, AudioRecorder, OpusEncoder, OpusEncoderStub, RecorderError, WavWriter,
