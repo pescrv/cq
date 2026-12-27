@@ -30,10 +30,20 @@ Full table: [README](README.md#current-status). Evidence: [audit](docs/qa/WAVE_1
 - **Gate**: 60 minutes continuous at `2.048 MSPS` on real RTL-SDR Blog V4 with **0 dropped blocks**, fully replacing legacy Python/SSH/Podman cron scripts.
 
 ### `v0.2` — Autonomous Watch, Core Decoders & Native MCP (Phase 2)
+- **Goal (comes before the closed beta)**: a 24/7 sentinel on a Raspberry Pi that you can ask through Claude ("is any ham on the air right now?", "show me the last Meteor picture") and, optionally, open in CQ Studio from a Mac or iPhone browser with nothing else to install. MCP covers both the sentinel and Studio.
+  1. `serve` is the only owner of the receiver. Studio and MCP are its clients; `mcp` queries the running daemon instead of opening the device itself.
+  2. Events and short history: decoded messages, detected signals (frequency, strength, duration) and pictures are emitted as events; CQ keeps a short history and the last picture with their time.
+  3. Two levels of watching with one dongle: a continuous sweep that maps activity over a chosen range (short transmissions can be missed), and a fixed ~2.4 MHz window that reports every signal on any of its channels. Retuning between them, including for satellite passes, is a primitive that the caller drives.
+  - **Scope**: CQ provides the primitives (tune, detect, decode, expose by CLI, API and MCP). Alert rules, summaries and notifications (Telegram, Home Assistant and the like) are built on top, outside CQ.
+  4. MCP, sentinel: recent activity, latest picture, status. Answers state what was being listened to and when; silence on a band that was not monitored is not reported as no activity.
+  5. MCP, Studio: tune, change mode and settings, switch activity, start and stop recordings. The open UI reflects each change. Receive only.
+  6. Secure remote access (see the `serve` access-control backlog item). The Claude iOS app needs the MCP server reachable over authenticated HTTPS from the internet; a Tailscale-only address is not enough.
+  - **Done when**: both example questions, plus a retune of an open Studio, work from a phone and are answered correctly for one week.
 - `cq-protocol` Bridge WS compatibility (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`, `41` RPCs), Thin-Stream (80–300 KB/s LAN/Tailscale), and `rigctl` TCP (:4532).
 - SigMF v1.0.0 streaming + pre-trigger Instant Replay (15–60 s).
 - `cq-sentinel mcp` native stdio/HTTP server (12 curated RX-only tools, async `JobId`, ~4 KB response cap).
 - First wave of clean-room decoders verified against golden oracle (ADS-B, APRS, CW, FT8/FT4, POCSAG, AIS, ACARS).
+- **Backlog (before the closed beta)**: access control for `serve`. The WebSocket upgrade (`crates/cq-sentinel/src/ws.rs`) checks neither `Origin` nor any credential, so a web page open in the operator's browser can drive a local receiver, and `--host 0.0.0.0` exposes it to the whole network. Add an `Origin` allowlist and require a token for non-loopback binds.
 - **Gate**: Closed beta with 10–20 real hams across Linux/RPi/macOS/Windows; reproducible `benchmarks/` published vs `WSJT-X`, `Dire Wolf` (WA8LMF TNC Test CD), and `readsb`/`dump1090`.
 
 ### `v0.3` — CQ Studio Desktop Drop-In (Phase 3)
