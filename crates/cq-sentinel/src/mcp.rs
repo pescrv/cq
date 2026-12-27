@@ -28,7 +28,7 @@ use crate::frontend::{
     format_utc, parse_utc, plan_lo_hz, AudioReceiver, DecodeSession, ReceiveMode, TimeBase,
     AUDIO_RATE_HZ,
 };
-use crate::input::{open_decode_input, open_device, DecodedInput, DeviceUri};
+use crate::input::{autodetected_device, open_decode_input, open_device, DecodedInput, DeviceUri};
 use crate::satellites::SATELLITES;
 
 /// Discovery record written by `cq-sentinel serve` and auto-attached by `cq-sentinel mcp`.
@@ -2059,7 +2059,22 @@ pub fn run_mcp_stdio(
     } else {
         McpSafetyMode::RxOnly
     };
-    let mut server = match McpServer::with_device(safety, session_path, device, sample_rate_hz) {
+    let detected = match device {
+        Some(_) => None,
+        None => autodetected_device(),
+    };
+    let mut opened = McpServer::with_device(
+        safety,
+        session_path.clone(),
+        device.or(detected.as_deref()),
+        sample_rate_hz,
+    );
+    // A dongle nobody asked for must not stop the server, e.g. while `serve` is using it.
+    if let (Some(_), Err(err)) = (&detected, &opened) {
+        eprintln!("cq-sentinel mcp: RF tools disabled: {err}");
+        opened = McpServer::with_device(safety, session_path, None, sample_rate_hz);
+    }
+    let mut server = match opened {
         Ok(s) => s,
         Err(err) => {
             eprintln!("cq-sentinel mcp: {err}");

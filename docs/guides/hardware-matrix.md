@@ -19,7 +19,7 @@ cq-sentinel serve --device rtl_tcp://127.0.0.1:1234 --freq 100000000
 | SigMF v1.0.0 files | **Partial** | `sigmf://path` | Local round-trip tests |
 | ADALM-Pluto | **Partial** | `pluto://host:port` | Mock `iiod` server only |
 | SpyServer | **Partial** | `spyserver://host:port` | Mock server only |
-| RTL-SDR native USB (`hw-rtlsdr-c`) | **Not yet** | none | Not reachable from `cq-sentinel` (audit A11) |
+| RTL-SDR native USB (`hw-rtlsdr`, default) | **Untested** | none | Rust driver `rtlsdr-nusb`, detected automatically; `hw-rtlsdr-c` selects `librtlsdr` |
 | HackRF One, Airspy R2/Mini/HF+ | **Not yet** | none | Feature-gated scaffolding in `cq-hw` (compile only) |
 | LimeSDR, BladeRF, USRP, SDRplay | **Not yet** | none | Planned via runtime `libSoapySDR`; untested |
 
@@ -29,7 +29,7 @@ cq-sentinel serve --device rtl_tcp://127.0.0.1:1234 --freq 100000000
 
 - **Tier 1 (first-party static C or pure Rust):** Vendored behind Cargo feature flags and the `SdrBackend` trait (`libusb-1.0`, `rtl-sdr-blog`, `libhackrf`, `libairspy`, `libairspyhf`). Pure-Rust PlutoSDR avoids `libiio` and `libxml2`.
 - **Tier 2 (`hw-soapy-dlopen`):** Loads an already-installed system `libSoapySDR` (`BSL-1.0`) at runtime using `libloading`. CQ never bundles, links, or directly `dlopen`s proprietary vendor SDKs (such as SDRplay's API).
-- **Future optionality:** Because `rtl-sdr-blog` is isolated behind `SdrBackend` and `hw-rtlsdr-c`, a future pure-Rust USB stack (`nusb` + clean-room R828D) can be added without changing callers.
+- **Native USB:** the default is the Rust driver `rtlsdr-nusb` (`nusb`); `rtl-sdr-blog` stays optional behind `hw-rtlsdr-c`.
 
 ---
 

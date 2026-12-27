@@ -1,0 +1,4 @@
+# Tests and `cargo run` must not pick up a dongle that happens to be plugged in.
+# `CQ_AUTODETECT=1 cargo run ...` turns detection back on.
+[env]
+CQ_AUTODETECT = "0"

@@ -10,6 +10,9 @@ pub mod sigmf;
 pub mod sim;
 pub mod spyserver;
 
+#[cfg(feature = "hw-rtlsdr")]
+pub mod rtlsdr;
+
 #[cfg(feature = "hw-rtlsdr-c")]
 pub mod rtlsdr_c;
 

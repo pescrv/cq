@@ -40,7 +40,7 @@ use serde_json::{json, Value};
 
 use crate::access::{self, AccessPolicy, Token, TOKEN_ENV_VAR};
 use crate::cli_ops::open_source;
-use crate::input::{resolve_device_uri, DeviceUri};
+use crate::input::{autodetected_device, resolve_device_uri, DeviceUri};
 use crate::mcp::{default_session_path, SessionInfo};
 use crate::satellites::TleStore;
 use crate::ws::{self, WsMessage};
@@ -3018,9 +3018,13 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         return emit_serve_err("--sample-rate must be greater than 0", cfg.json_ready);
     }
 
+    let mut cfg = cfg;
+    if cfg.device.is_none() {
+        cfg.device = autodetected_device();
+    }
     let Some(device_arg) = cfg.device.as_deref() else {
         return emit_serve_err(
-            "missing required --device (e.g. --device rtl_tcp://127.0.0.1:1234, --device sigmf:///path/to/capture.sigmf-meta, or --device sim for synthetic test data)",
+            "no RTL-SDR dongle found and no --device given (e.g. --device rtl_tcp://127.0.0.1:1234, --device sigmf:///path/to/capture.sigmf-meta, or --device sim for synthetic test data)",
             cfg.json_ready,
         );
     };

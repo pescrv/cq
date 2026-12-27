@@ -87,7 +87,7 @@ enum Commands {
         /// Number of top peaks to emit.
         #[arg(long, default_value_t = 8)]
         top_k: usize,
-        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (needs `--features hw-rtlsdr-c`), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
         #[arg(long)]
         device: Option<String>,
         /// Optional `SigMF` recording to replay instead of `SimDevice`.
@@ -114,7 +114,7 @@ enum Commands {
         /// Optional output WAV path.
         #[arg(long)]
         output: Option<String>,
-        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (needs `--features hw-rtlsdr-c`), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
         #[arg(long)]
         device: Option<String>,
         /// Optional `SigMF` recording to replay instead of `SimDevice`.
@@ -138,7 +138,7 @@ enum Commands {
         /// Detection threshold above noise floor in dB.
         #[arg(long, default_value_t = 6.0)]
         threshold_db: f32,
-        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (needs `--features hw-rtlsdr-c`), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
         #[arg(long)]
         device: Option<String>,
         /// Optional `SigMF` recording to replay instead of `SimDevice`.
@@ -179,7 +179,7 @@ enum Commands {
         /// List available decoders and their implementation status.
         #[arg(long)]
         list: bool,
-        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (needs `--features hw-rtlsdr-c`), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
         #[arg(long)]
         device: Option<String>,
         /// Optional `SigMF` recording to replay instead of `SimDevice`.
@@ -246,7 +246,7 @@ enum Commands {
         /// Optional pre-trigger replay window (15..=60 s).
         #[arg(long)]
         replay_secs: Option<u32>,
-        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (needs `--features hw-rtlsdr-c`), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
         #[arg(long)]
         device: Option<String>,
         /// Optional `SigMF` recording to replay instead of `SimDevice`.
@@ -270,7 +270,7 @@ enum Commands {
         /// Stop after this many seconds of received signal (default: run until stopped).
         #[arg(long)]
         ticks: Option<u32>,
-        /// Required here or in the config: `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (needs `--features hw-rtlsdr-c`), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`, or `sim` for synthetic test data.
+        /// Set here or in the config; defaults to a plugged-in RTL-SDR. `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`, or `sim` for synthetic test data.
         #[arg(long)]
         device: Option<String>,
         /// Optional JSONL event log output path.
@@ -282,7 +282,7 @@ enum Commands {
     },
     /// Start native RX-only MCP server over stdio JSON-RPC 2.0.
     Mcp {
-        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (needs `--features hw-rtlsdr-c`), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
         /// Required for RF tools; omitting it leaves RF tools disabled instead of defaulting to `sim`.
         #[arg(long)]
         device: Option<String>,
@@ -334,7 +334,7 @@ enum Commands {
         /// Wrap binary frames in `ThinStreamPacket` envelopes.
         #[arg(long)]
         thin_stream: bool,
-        /// Required SDR backend URI (`rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (needs `--features hw-rtlsdr-c`), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`, or `sim` for synthetic test data).
+        /// SDR backend URI; defaults to a plugged-in RTL-SDR (`rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`, or `sim` for synthetic test data).
         #[arg(long)]
         device: Option<String>,
         /// Initial center frequency in Hz.

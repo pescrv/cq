@@ -52,12 +52,12 @@ Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") c
 
 ## CLI
 
-**`spectrum`, `scan`, `tune`, `record` and `decode` use the built-in simulator when `--device` is omitted** (and `decode` without `--input`). Their output then says so (`"simulated": true`, or a `SIMULATED` / "simulator" notice). `serve` and `watch` require `--device` (`sim` must be asked for); `mcp` without it leaves the RF tools disabled.
+**Without `--device`, every command uses a plugged-in RTL-SDR dongle.** With none, `spectrum`, `scan`, `tune`, `record` and `decode` (without `--input`) use the built-in simulator, and their output says so (`"simulated": true`, or a `SIMULATED` / "simulator" notice); `serve` and `watch` stop with an error (`sim` must be asked for), and `mcp` leaves the RF tools disabled.
 
 Device URIs:
 
 - `rtl_tcp://127.0.0.1:1234`: RTL-SDR through a running `rtl_tcp`.
-- `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]`: native USB. Build with `cargo build --release -p cq-sentinel --features hw-rtlsdr-c` (needs librtlsdr and libusb-1.0). Without the feature it fails with that advice. **Not yet tested on a physical dongle.**
+- `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]`: native USB in Rust ([`rtlsdr-nusb`](https://github.com/bastibl/rtlsdr-nusb)), in the default build, no `librtlsdr` or `libusb`. **A plugged-in dongle is used automatically when `--device` is omitted** (`CQ_AUTODETECT=0` turns that off). Linux needs the udev rules in `packaging/linux/`, Windows a WinUSB driver (Zadig). Build with `--features hw-rtlsdr-c` to use `librtlsdr` instead. **Not yet tested on a physical dongle.**
 - `sim`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`.
 
 ```bash
@@ -106,7 +106,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design, [`docs/O
 | :--- | :--- | :--- |
 | Simulator | **Works** | `sim`; the default for one-shot commands only |
 | RTL-SDR Blog V4 via `rtl_tcp` | **Works** for spectrum, scan, record, ADS-B | [HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md) |
-| RTL-SDR native USB (`rtlsdr://`, feature `hw-rtlsdr-c`) | **Untested on hardware** | Wired into every command that takes `--device`; no physical RTL-SDR test yet |
+| RTL-SDR native USB (`rtlsdr://`) | **Untested on hardware** | Default build, detected automatically; no physical RTL-SDR test yet |
 | `sigmf://` replay | **Partial** | Local tests only |
 | PlutoSDR, SpyServer | **Partial** | Mock-server tests only, no physical hardware |
 | HackRF, Airspy, SoapySDR devices | **Not yet** | Scaffolding in `cq-hw`; not reachable from `cq-sentinel` |

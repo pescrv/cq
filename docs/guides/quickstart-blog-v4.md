@@ -2,7 +2,7 @@
 
 This guide prepares a host for the **RTL-SDR Blog V4** (R828D tuner + integrated HF upconverter) and runs `cq-sentinel doctor --json` to verify host readiness and engine self-tests.
 
-> **Current state (`89fced2`):** `cq-sentinel` reaches the dongle only through `rtl_tcp`. Native USB (`hw-rtlsdr-c`) is not available. **Without `--device`, every command uses the simulator.** Full status: [README](../../README.md#current-status).
+> **Current state:** `cq-sentinel` opens the dongle over native USB or through `rtl_tcp`, and uses a plugged-in dongle when `--device` is omitted. Native USB is **not yet tested on a physical dongle**. Full status: [README](../../README.md#current-status).
 
 ---
 
@@ -10,7 +10,7 @@ This guide prepares a host for the **RTL-SDR Blog V4** (R828D tuner + integrated
 
 The RTL-SDR Blog V4 uses an **R828D** tuner and built-in upconverter for HF reception. Older system packages of `librtlsdr` (Osmocom) do not include the V4 R828D initialization sequences or HF bias-tee/upconverter switching.
 
-The plan is to link `rtl-sdr-blog` statically behind `hw-rtlsdr-c`; that is not implemented in `cq-sentinel` yet. For now, use the `rtl_tcp` from a V4-capable `rtl-sdr-blog` install.
+The default Rust driver handles the V4. It has not been validated on a V4 yet: if it misbehaves, use the `rtl_tcp` from a V4-capable `rtl-sdr-blog` install, or build with `--features hw-rtlsdr-c`.
 
 ---
 

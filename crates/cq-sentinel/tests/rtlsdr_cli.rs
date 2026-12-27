@@ -7,8 +7,10 @@ const MISSING: &str = "rtlsdr://4294967295";
 fn expected_reason() -> &'static str {
     if cfg!(feature = "hw-rtlsdr-c") {
         "no RTL-SDR dongle"
+    } else if cfg!(feature = "hw-rtlsdr") {
+        "cannot open RTL-SDR"
     } else {
-        "--features hw-rtlsdr-c"
+        "`hw-rtlsdr` feature"
     }
 }
 
