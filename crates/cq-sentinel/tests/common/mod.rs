@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::f64::consts::TAU;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub type Iq = Vec<(f64, f64)>;
 
@@ -110,4 +110,43 @@ pub fn cu8(iq: &[(f64, f64)], amplitude: f64, noise_rms: f64) -> Vec<u8> {
         })
         .map(|x| (x * 127.5 + 127.5).round().clamp(0.0, 255.0) as u8)
         .collect()
+}
+
+/// A `SigMF` recording of the `gen_packets` APRS audio, FM modulated at `aprs_hz`, centred
+/// 40 kHz above it.
+pub fn write_aprs_sigmf(dir: &Path, rate: u32, aprs_hz: u64) -> (PathBuf, u64) {
+    let center_hz = aprs_hz + 40_000;
+    let (audio, audio_sr) = fixture("aprs_gen_packets.wav");
+    let fs = f64::from(rate);
+    // Pad with brief silence before/after so the filter settles cleanly.
+    let mut padded = vec![0.0_f64; (audio_sr * 0.1) as usize];
+    padded.extend_from_slice(&audio);
+    padded.extend(std::iter::repeat_n(0.0, (audio_sr * 0.1) as usize));
+    let stretched = stretch(&padded, audio_sr, fs);
+    let baseband = fm(&stretched, fs, 3_000.0);
+    let shifted = shift(&baseband, fs, aprs_hz as f64 - center_hz as f64);
+
+    let data_path = dir.join("aprs.sigmf-data");
+    let meta_path = dir.join("aprs.sigmf-meta");
+    let mut raw = Vec::with_capacity(shifted.len() * 8);
+    for (i, q) in shifted {
+        raw.extend_from_slice(&(i as f32 * 0.5).to_le_bytes());
+        raw.extend_from_slice(&(q as f32 * 0.5).to_le_bytes());
+    }
+    std::fs::write(&data_path, &raw).expect("write sigmf-data");
+    let meta = serde_json::json!({
+        "global": {
+            "core:datatype": "cf32_le",
+            "core:sample_rate": rate,
+            "core:version": "1.0.0"
+        },
+        "captures": [{
+            "core:sample_start": 0,
+            "core:frequency": center_hz
+        }],
+        "annotations": []
+    });
+    std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap())
+        .expect("write sigmf-meta");
+    (meta_path, center_hz)
 }

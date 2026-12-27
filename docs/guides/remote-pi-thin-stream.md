@@ -20,7 +20,7 @@ Run **CQ Studio** (Tauri v2) on a single workstation with the SDR connected dire
 How it works:
 
 - **Auto-spawn (desktop bundle pending):** CQ Studio spawns its `cq-sentinel` sidecar on `127.0.0.1:5259` when no session is active. It passes no `--device`, so that sidecar uses the simulator. For real RF, start `serve --device ...` yourself first.
-- **`session.json` discovery:** The daemon writes `$XDG_RUNTIME_DIR/cq-sentinel/session.json` with the active WebSocket endpoint, `rigctl` port, and `thin_stream` flag. CQ Studio reads this file to attach to the running daemon. `cq-sentinel mcp` reads it too, but its RF tools still use the simulator.
+- **`session.json` discovery:** The daemon writes `$XDG_RUNTIME_DIR/cq-sentinel/session.json` with the active WebSocket endpoint, `rigctl` port, and `thin_stream` flag. CQ Studio reads this file to attach to the running daemon. `cq-sentinel mcp` reads it too and runs its RF tools through that daemon ([details](mcp-safety.md)).
 - **Survives window close:** Closing the CQ Studio window leaves the `cq-sentinel` daemon alive. Recording, watch rules and satellite passes are not implemented in `serve` yet. Reopening CQ Studio reattaches via `session.json`.
 
 ---
@@ -96,7 +96,7 @@ rigctl -m 2 -r 127.0.0.1:4532 f
 
 ### Run the MCP server (stdio auto-attach)
 
-`cq-sentinel mcp` runs in RX-only safety mode over stdio JSON-RPC 2.0 and reads `session.json` to find a running daemon. Its RF tools use the simulator regardless:
+`cq-sentinel mcp` runs in RX-only safety mode over stdio JSON-RPC 2.0 and is a client of the running daemon (set `CQ_SERVE_TOKEN` if it has a token; on another machine add `--server ws://<pi>:5259`). Without a daemon or `--device`, its RF tools return an error. See [`mcp-safety.md`](mcp-safety.md).
 
 ```bash
 cq-sentinel mcp

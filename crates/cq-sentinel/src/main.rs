@@ -2,6 +2,7 @@
 
 mod access;
 mod cli_ops;
+mod daemon;
 mod doctor;
 mod frontend;
 mod input;
@@ -282,17 +283,21 @@ enum Commands {
     },
     /// Start native RX-only MCP server over stdio JSON-RPC 2.0.
     Mcp {
-        /// SDR backend URI (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
-        /// Required for RF tools; omitting it leaves RF tools disabled instead of defaulting to `sim`.
+        /// Run standalone on this SDR backend (`sim`, `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`).
+        /// Without it, RF tools use the running `cq-sentinel serve` daemon, which owns the receiver.
         #[arg(long)]
         device: Option<String>,
+        /// Use the daemon at this `ws://host:port` instead of the one in `session.json`.
+        /// Its token, if it has one, is read from `CQ_SERVE_TOKEN`.
+        #[arg(long, conflicts_with = "device")]
+        server: Option<String>,
         /// Initial sample rate in Hz (used when opening live SDR backends or `sim`).
         #[arg(long, alias = "rate", default_value_t = 2_048_000)]
         sample_rate: u32,
         /// Allow loopback-only TX actions (real RF TX remains strictly blocked).
         #[arg(long)]
         allow_loopback_tx: bool,
-        /// Optional override path for `session.json` auto-attach discovery.
+        /// Optional override path for the daemon's `session.json`.
         #[arg(long)]
         session: Option<PathBuf>,
         /// Compatibility flag (stdio output is always JSON-RPC).
@@ -531,11 +536,18 @@ fn main() -> ExitCode {
         }),
         Commands::Mcp {
             device,
+            server,
             sample_rate,
             allow_loopback_tx,
             session,
             json: _,
-        } => mcp::run_mcp_stdio(allow_loopback_tx, session, device.as_deref(), sample_rate),
+        } => mcp::run_mcp_stdio(
+            allow_loopback_tx,
+            session,
+            server.as_deref(),
+            device.as_deref(),
+            sample_rate,
+        ),
         Commands::Serve {
             allow_origin,
             allow_host,

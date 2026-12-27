@@ -45,6 +45,11 @@ pub fn token_from_env() -> Result<Option<Token>, String> {
 pub struct Token(String);
 
 impl Token {
+    /// The value itself, only for presenting it to a daemon.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
     /// Accept a token that is long enough and legal inside `Sec-WebSocket-Protocol`.
     /// The error never quotes the value.
     pub fn parse(raw: &str) -> Result<Self, String> {

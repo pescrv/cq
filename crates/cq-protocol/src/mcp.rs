@@ -107,7 +107,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
     vec![
         McpToolDefinition {
             name: "rf_status_and_hardware".to_string(),
-            description: "Inspect the configured --device backend (if any), active DeviceArbiter lease, safety mode, active ITU region, attached serve session, and optional host USB/driver health.".to_string(),
+            description: "Report the receiver: from the running `cq-sentinel serve` daemon, its frequency, mode, running state, decoders and live counters; with --device, that standalone backend. Also safety mode, ITU region and optional host USB/driver health. No event history is kept.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -118,7 +118,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_survey_band".to_string(),
-            description: "Sweep a frequency range on the configured --device (multi-hop on live/sim, single capture window on SigMF), estimate noise floor, and return top-K peaks with bandplan labels and deterministic Auto-ID. Errors if no --device is configured.".to_string(),
+            description: "Sweep a frequency range on the configured --device (multi-hop on live/sim, single capture window on SigMF), estimate noise floor, and return top-K peaks with bandplan labels and deterministic Auto-ID. Standalone (--device) only: not available through the serve daemon yet.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -133,7 +133,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_identify_signal".to_string(),
-            description: "Measure OBW, PAPR, spectral flatness, envelope/carrier/FSK features, SNR, and run deterministic Auto-ID with candidate decoder suggestions on the configured --device. Errors if no --device is configured.".to_string(),
+            description: "Measure OBW, PAPR, spectral flatness, envelope/carrier/FSK features, SNR, and run deterministic Auto-ID with candidate decoder suggestions on the configured --device. Standalone (--device) only: not available through the serve daemon yet.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -147,7 +147,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_decode".to_string(),
-            description: "Decode IQ from the configured --device through the native front end and return deduplicated frames (<=4 KB). meteor-lrpt is not yet working and returns an explicit error. Errors if no --device is configured.".to_string(),
+            description: "Listen for a window and return deduplicated frames (<=4 KB). Through the serve daemon it uses the daemon's decoder (enabled for the window if nobody else had) within the captured spectrum, and does not retune; with --device it decodes that backend. Only what arrives during the window is reported. meteor-lrpt is not yet working.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -161,7 +161,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_listen".to_string(),
-            description: "Demodulate a frequency on the configured --device to a local 48 kHz mono PCM16 WAV clip with measured in-channel power, noise floor, SNR, audio RMS/peak, and NFM CTCSS. Only WAV is implemented (no Opus or RDS). Errors if no --device is configured.".to_string(),
+            description: "Demodulate a frequency on the configured --device to a local 48 kHz mono PCM16 WAV clip with measured in-channel power, noise floor, SNR, audio RMS/peak, and NFM CTCSS. Only WAV is implemented (no Opus or RDS). Standalone (--device) only: not available through the serve daemon yet.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -218,7 +218,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_tune".to_string(),
-            description: "Tune the configured live --device center frequency and update session mode/bandwidth. hardwareTuned is true only when a live SDR was tuned; SigMF recordings cannot be retuned outside their passband. Errors if no --device is configured.".to_string(),
+            description: "Tune, and set mode and bandwidth. Through the serve daemon this changes the shared receiver (every client, including an open Studio, sees it) and puts the selected VFO on freqHz. With --device it tunes that backend. SigMF recordings cannot be retuned outside their passband. Receive only.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -233,7 +233,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_vfo".to_string(),
-            description: "List DeviceArbiter VFO slices on the configured --device (action='list'). Slice creation/selection/update/removal are not yet implemented over MCP.".to_string(),
+            description: "List the VFOs of the serve daemon, or the DeviceArbiter slices of --device (action='list'). Slice creation/selection/update/removal are not yet implemented over MCP.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
