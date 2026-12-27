@@ -28,6 +28,8 @@ use crate::cli_ops::{
     parse_itu_region_value, passes_to_json, select_tle,
 };
 use crate::daemon::{self, Client, Endpoint};
+use crate::daemon_rf::{self, Window};
+use crate::daemon_studio::{self, RadioMemory};
 use crate::frontend::{
     format_utc, parse_utc, plan_lo_hz, AudioReceiver, DecodeSession, ReceiveMode, TimeBase,
     AUDIO_RATE_HZ,
@@ -83,6 +85,9 @@ const MAX_IDENTIFY_SAMPLES: usize = 131_072;
 
 /// Maximum duration capped for a `SigMF` `rf_decode` call when `durationMs` is omitted.
 const MAX_SIGMF_DECODE_MS: u64 = 60_000;
+
+/// Where `rf_picture` hands its image to the response.
+const IMAGE_KEY: &str = "_image";
 
 /// Attached to every result computed from the built-in simulator.
 pub(crate) const SIMULATED_WARNING: &str =
@@ -532,6 +537,8 @@ pub struct McpServer {
     mode: String,
     bandwidth_hz: u32,
     region: ItuRegion,
+    /// What the daemon's receiver was doing before `rf_activity` gave it to a decoder.
+    radio_memory: Option<RadioMemory>,
 }
 
 impl McpServer {
@@ -654,6 +661,7 @@ impl McpServer {
             mode: "nfm".to_string(),
             bandwidth_hz: 16_000,
             region: ItuRegion::ItuR1Es,
+            radio_memory: None,
         })
     }
 
@@ -687,7 +695,7 @@ impl McpServer {
 
     /// Answer a receiver tool from the daemon. Nothing here opens a device.
     fn daemon_tool(
-        &self,
+        &mut self,
         endpoint: Result<Endpoint, String>,
         name: &str,
         args: &Value,
@@ -695,13 +703,11 @@ impl McpServer {
         // Arguments that need no daemon are checked first.
         let mut decode = None;
         match name {
-            "rf_survey_band" | "rf_identify_signal" | "rf_listen" => {
-                return not_implemented(
-                    name,
-                    "`cq-sentinel serve` does not offer this yet and owns the receiver; \
-                     nothing was tuned",
-                    &json!({ "backend": "serve" }),
-                );
+            "rf_survey_band" | "rf_identify_signal" => {
+                return match self.daemon_analysis(endpoint, name, args) {
+                    Ok(out) => (out, false),
+                    Err(err) => (json!({ "error": err, "backend": "serve" }), true),
+                };
             }
             "rf_vfo" => {
                 if let Some(action) = args.get("action").and_then(Value::as_str) {
@@ -720,11 +726,19 @@ impl McpServer {
             },
             _ => {}
         }
+        let mut memory = self.radio_memory.take();
         let outcome = self.connect(endpoint).and_then(|(endpoint, mut client)| {
             let mut out = match (name, decode) {
                 ("rf_status_and_hardware", _) => daemon::status(&mut client),
                 ("rf_tune", _) => daemon::tune(&mut client, args),
                 ("rf_history", _) => daemon::history(&mut client, args),
+                ("rf_activity", _) => daemon_studio::activity(&mut client, args, &mut memory),
+                ("rf_record_replay", _) => daemon_studio::record(&mut client, args),
+                ("rf_listen", _) => daemon_rf::listen(&mut client, args),
+                ("rf_picture", _) => daemon_rf::picture(&mut client).map(|(mut out, png)| {
+                    out.insert(IMAGE_KEY.to_string(), json!(png));
+                    out
+                }),
                 (_, Some(request)) => daemon::decode(
                     &mut client,
                     request.spec.id,
@@ -739,6 +753,7 @@ impl McpServer {
             out.insert("daemon".to_string(), json!(endpoint.url()));
             Ok(out)
         });
+        self.radio_memory = memory;
         match outcome {
             Ok(mut out) => {
                 if name == "rf_status_and_hardware" {
@@ -754,6 +769,79 @@ impl McpServer {
             }
             Err(err) => (json!({ "error": err, "backend": "serve" }), true),
         }
+    }
+
+    /// Survey and identify through the daemon: it records IQ, and the same analysis as with
+    /// `--device` reads the file, which is then deleted.
+    fn daemon_analysis(
+        &self,
+        endpoint: Result<Endpoint, String>,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let survey = name == "rf_survey_band";
+        let required = |field: &str| {
+            optional_freq_arg(args, field)?
+                .map(|f| f.round() as u64)
+                .ok_or_else(|| format!("{name} needs {field}"))
+        };
+        let (window, dwell_ms) = if survey {
+            let (start, end) = (required("startHz")?, required("endHz")?);
+            if end <= start {
+                return Err("invalid band range: endHz must be greater than startHz".to_string());
+            }
+            (Window::Range(start, end), 200.0)
+        } else {
+            let dwell = match args.get("dwellMs") {
+                None | Some(Value::Null) => 200.0,
+                Some(v) => v
+                    .as_f64()
+                    .filter(|d| (200.0..=10_000.0).contains(d))
+                    .ok_or("invalid dwellMs: expected number in 200..=10000")?,
+            };
+            (Window::Centred(required("freqHz")?), dwell)
+        };
+        let (endpoint, mut client) = self.connect(endpoint)?;
+        let capture = daemon_rf::capture(
+            &mut client,
+            &endpoint,
+            &window,
+            Duration::from_secs_f64(dwell_ms / 1_000.0),
+        )?;
+        let analysed = Self::with_device(
+            self.safety_mode,
+            Some(self.session_path.clone()),
+            Some(&format!("sigmf://{}", capture.meta_path)),
+            capture.sample_rate_hz,
+        )
+        .and_then(|mut file| {
+            file.region = self.region;
+            if survey {
+                file.handle_survey_band(args)
+            } else {
+                file.handle_identify_signal(args)
+            }
+        });
+        capture.delete();
+        let mut out = analysed?;
+        if let Some(obj) = out.as_object_mut() {
+            // The file is only how the samples travelled: label them as the daemon does.
+            obj.remove("warning");
+            for key in [
+                "backend",
+                "source",
+                "simulated",
+                "warning",
+                "tuningNotRestored",
+            ] {
+                if let Some(value) = capture.labels.get(key) {
+                    obj.insert(key.to_string(), value.clone());
+                }
+            }
+            obj.insert("retuned".to_string(), json!(capture.retuned));
+            obj.insert("daemon".to_string(), json!(endpoint.url()));
+        }
+        Ok(out)
     }
 
     fn require_device(&self) -> Result<(), String> {
@@ -1952,10 +2040,21 @@ impl McpServer {
                 | "rf_tune"
                 | "rf_vfo"
                 | "rf_history"
+                | "rf_picture"
+                | "rf_activity"
+                | "rf_record_replay"
         ) {
             if let Some(endpoint) = self.daemon_endpoint() {
-                let (payload, is_error) = self.daemon_tool(endpoint, name, &args);
-                return Self::wrap_tool_result(id, &payload, is_error);
+                let (mut payload, is_error) = self.daemon_tool(endpoint, name, &args);
+                // The image travels in its own content block, outside the text budget.
+                let image = payload.as_object_mut().and_then(|o| o.remove(IMAGE_KEY));
+                let mut response = Self::wrap_tool_result(id, &payload, is_error);
+                if let (Some(data), Some(content)) =
+                    (image, response["result"]["content"].as_array_mut())
+                {
+                    content.push(json!({ "type": "image", "mimeType": "image/png", "data": data }));
+                }
+                return response;
             }
         }
 
@@ -1963,6 +2062,10 @@ impl McpServer {
             // Without a daemon there is nobody who has been listening.
             "rf_history" => (
                 json!({ "error": "no history: it is kept by a running `cq-sentinel serve` daemon, and none was found" }),
+                true,
+            ),
+            "rf_picture" | "rf_activity" => (
+                json!({ "error": format!("{name} needs a running `cq-sentinel serve` daemon, and none is in use") }),
                 true,
             ),
             "rf_status_and_hardware" => {
@@ -2089,7 +2192,7 @@ impl McpServer {
             },
             "rf_record_replay" => not_implemented(
                 "rf_record_replay",
-                "nothing was recorded or replayed; use `cq-sentinel record` or `cq-sentinel serve`",
+                "nothing was recorded or replayed; it works through a running `cq-sentinel serve`",
                 &json!({ "action": args.get("action") }),
             ),
             "rf_sentinel" => not_implemented(

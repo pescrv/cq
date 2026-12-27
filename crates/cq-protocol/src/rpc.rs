@@ -97,6 +97,9 @@ pub enum BridgeRpcCall {
     SigmfStop,
     #[serde(rename = "sigmf.load")]
     SigmfLoad(SigmfLoadParams),
+    /// The recordings and replay dumps in the daemon's data directory.
+    #[serde(rename = "recordings.list")]
+    RecordingsList,
 
     // Transmitter (TX)
     #[serde(rename = "tx.getStatus")]
@@ -1051,6 +1054,7 @@ mod tests {
                     mode: Some("audio".to_string()),
                 }),
             ),
+            ("recordings.list", BridgeRpcCall::RecordingsList),
             (
                 "recorder.stop",
                 BridgeRpcCall::RecorderStop(RecorderControlParams::default()),
@@ -1098,12 +1102,12 @@ mod tests {
     }
 
     #[test]
-    fn rpc_all_41_variants_round_trip_with_exact_method_names() {
+    fn rpc_variants_round_trip_with_exact_method_names() {
         let mut cases = rpc_core_and_source_cases();
         cases.extend(rpc_tx_rigctl_and_vfo_cases());
         cases.extend(rpc_radio_decoder_and_aprs_cases());
 
-        assert_eq!(cases.len(), 41);
+        assert_eq!(cases.len(), 42);
         for (idx, (expected_method, call)) in cases.into_iter().enumerate() {
             let value = serde_json::to_value(&call).expect("serialize call to value");
             assert_eq!(
