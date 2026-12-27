@@ -131,7 +131,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_survey_band".to_string(),
-            description: "Sweep a frequency range on the configured --device (multi-hop on live/sim, single capture window on SigMF), estimate noise floor, and return top-K peaks with bandplan labels and deterministic Auto-ID. Standalone (--device) only: not available through the serve daemon yet.".to_string(),
+            description: "Sweep a frequency range on the configured --device (multi-hop on live/sim, single capture window on SigMF), estimate noise floor, and return top-K peaks with bandplan labels and deterministic Auto-ID. Through the serve daemon it covers one window (at most 80% of the sample rate) per call and retunes only if the range is outside the current one, refusing while something is decoding or recording; needs mcp on serve's machine.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -146,7 +146,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_identify_signal".to_string(),
-            description: "Measure OBW, PAPR, spectral flatness, envelope/carrier/FSK features, SNR, and run deterministic Auto-ID with candidate decoder suggestions on the configured --device. Standalone (--device) only: not available through the serve daemon yet.".to_string(),
+            description: "Measure OBW, PAPR, spectral flatness, envelope/carrier/FSK features, SNR, and run deterministic Auto-ID with candidate decoder suggestions of the receiver centred on freqHz. The whole captured window is analysed, so the strongest signal wins: centerOffsetHz says where it is, which may not be freqHz. Through the serve daemon it retunes there and back if needed (refused while something is decoding or recording) and needs mcp on serve's machine.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -174,7 +174,7 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_listen".to_string(),
-            description: "Demodulate a frequency on the configured --device to a local 48 kHz mono PCM16 WAV clip with measured in-channel power, noise floor, SNR, audio RMS/peak, and NFM CTCSS. Only WAV is implemented (no Opus or RDS). Standalone (--device) only: not available through the serve daemon yet.".to_string(),
+            description: "Demodulate a frequency on the configured --device to a local 48 kHz mono PCM16 WAV clip with measured in-channel power, noise floor, SNR, audio RMS/peak, and NFM CTCSS. Only WAV is implemented (no Opus or RDS). Through the serve daemon the clip is its demodulated audio, saved in its data directory, without CTCSS; the receiver (which an open Studio shows) moves to freqHz for that long and is then put back.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -231,16 +231,19 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_tune".to_string(),
-            description: "Tune, and set mode and bandwidth. Through the serve daemon this changes the shared receiver (every client, including an open Studio, sees it) and puts the selected VFO on freqHz. With --device it tunes that backend. SigMF recordings cannot be retuned outside their passband. Receive only.".to_string(),
+            description: "Tune, and set mode and bandwidth; through the serve daemon also squelch and gain. Through the daemon this changes the shared receiver (every client, including an open Studio, sees it) and puts the selected VFO on freqHz. With --device it tunes that backend. SigMF recordings cannot be retuned outside their passband. Receive only.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "freqHz": { "type": "number", "description": "Target frequency in Hz." },
                     "mode": { "type": "string", "enum": ["wfm", "wfm_us", "nfm", "am", "sam", "usb", "lsb", "cw", "raw"] },
                     "bandwidthHz": { "type": "number", "description": "Channel filter bandwidth in Hz." },
-                    "vfo": { "type": "string", "description": "Optional VFO slice name." }
-                },
-                "required": ["freqHz"]
+                    "vfo": { "type": "string", "description": "Optional VFO slice name." },
+                    "squelch": { "type": "boolean", "description": "Squelch on or off (daemon only)." },
+                    "squelchDb": { "type": "number", "minimum": -160, "maximum": 0, "description": "Squelch threshold in dBFS (daemon only)." },
+                    "gainDb": { "type": "number", "minimum": 0, "maximum": 60, "description": "Manual RF gain; turns AGC off (daemon only)." },
+                    "agc": { "type": "boolean", "description": "Automatic gain (daemon only)." }
+                }
             }),
             meta: None,
         },
@@ -262,15 +265,35 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_record_replay".to_string(),
-            description: "Not yet implemented over MCP; always returns an explicit error. Use `cq-sentinel record` or `cq-sentinel serve`.".to_string(),
+            description: "The serve daemon's recordings (an open Studio shows that it is recording): status, list the files, start/stop IQ (SigMF) or audio (WAV), and the instant-replay buffer (replay_start, replay_dump the last seconds, replay_stop). Files stay in the daemon's data directory; nothing is deleted. Needs serve.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["sigmf_start", "sigmf_stop", "replay_dump"] },
-                    "seconds": { "type": "integer", "minimum": 1, "maximum": 60 }
+                    "action": { "type": "string", "enum": ["status", "list", "sigmf_start", "sigmf_stop", "audio_start", "audio_stop", "replay_start", "replay_stop", "replay_dump"] },
+                    "seconds": { "type": "integer", "minimum": 1, "maximum": 60, "description": "Replay buffer length, or how much of it to dump." }
                 },
                 "required": ["action"]
             }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_activity".to_string(),
+            description: "What the receiver is on, as CQ Studio shows it: \"radio\" or a decoder. action 'get' also returns that activity's recent messages. action 'set' switches it (stopping other decoders and tuning to the decoder's channel, or back to radio), which an open Studio follows. Needs serve.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "set"] },
+                    "activity": { "type": "string", "enum": ["radio", "adsb", "ais", "aprs", "meteor-lrpt", "acars", "pocsag", "vor", "lora", "dmr", "ft8", "ft4", "cw"] },
+                    "freqHz": { "type": "number", "description": "Channel to decode instead of the service's own." },
+                    "sinceMinutes": { "type": "number", "exclusiveMinimum": 0, "maximum": 1440, "description": "How far back the messages go (default 10)." }
+                }
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_picture".to_string(),
+            description: "The last picture the serve daemon received (weather satellite), as a PNG image with its time, shrunk to fit. Needs serve.".to_string(),
+            input_schema: json!({ "type": "object", "properties": {} }),
             meta: None,
         },
         McpToolDefinition {
@@ -454,6 +477,9 @@ mod tests {
             "rf_sentinel",
             "rf_panel",
             "rf_tx_loopback",
+            "rf_history",
+            "rf_activity",
+            "rf_picture",
         ] {
             assert!(names.contains(&expected), "missing MCP tool {expected}");
         }

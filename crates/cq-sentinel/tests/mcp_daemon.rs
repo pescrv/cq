@@ -297,14 +297,129 @@ fn mcp_and_a_second_client_share_one_daemon() {
     assert_eq!(heard["decoderWasAlreadyEnabled"], true);
     assert!(studio.decoder_enabled("aprs"));
 
-    // What the daemon cannot do is refused, not done on a second receiver.
-    let (listen, is_err) = mcp.tool("rf_listen", &json!({ "freqHz": 145_500_000 }));
-    assert!(is_err);
-    assert_eq!(listen["backend"], "serve");
-
     drop(serve);
     let (gone, is_err) = mcp.tool("rf_tune", &json!({ "freqHz": START_HZ }));
     assert!(is_err, "{gone}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one session, step by step
+fn mcp_drives_what_studio_shows_and_analyses_through_the_daemon() {
+    let dir = scratch("studio");
+    let session = dir.join("session.json");
+    let serve = Serve::start(&session, None);
+    let mut studio = Studio::connect(serve.port, None);
+    let mut mcp = Mcp::start(&["--session", session.to_str().expect("utf-8")], None);
+
+    // Settings.
+    let set = mcp.ok("rf_tune", &json!({ "squelchDb": -55, "squelch": true }));
+    assert_eq!(set["squelch"], true);
+    let state = studio.state();
+    assert_eq!(state["radio"]["squelchEnabled"], true);
+    assert_eq!(state["radio"]["squelchLevel"], -55.0);
+    mcp.ok("rf_tune", &json!({ "squelch": false, "gainDb": 20 }));
+    assert_eq!(studio.state()["radio"]["squelchEnabled"], false);
+
+    // Listening to the simulator's carrier gives sound, and the receiver is put back.
+    let heard = mcp.ok(
+        "rf_listen",
+        &json!({ "freqHz": START_HZ + 12_500, "mode": "nfm", "durationSec": 1 }),
+    );
+    assert_eq!(heard["simulated"], true);
+    assert!(heard["samples"].as_u64().unwrap() > 24_000, "{heard}");
+    assert!(heard["audioRmsDbfs"].as_f64().unwrap() > -30.0, "{heard}");
+    assert!(Path::new(heard["audioPath"].as_str().unwrap()).is_file());
+    let state = studio.state();
+    assert_eq!(state["centerFreq"], START_HZ as f64);
+    assert_eq!(state["vfos"][0]["offset"], 0.0);
+    assert_eq!(state["recorder"]["active"], false);
+
+    // Activity: a decoder takes the receiver, and Radio gets it back as it was.
+    let planes = mcp.ok(
+        "rf_activity",
+        &json!({ "action": "set", "activity": "adsb" }),
+    );
+    assert_eq!(planes["activity"], "adsb", "{planes}");
+    assert!(studio.decoder_enabled("adsb"));
+    assert_eq!(studio.state()["sampleRate"], 2_048_000.0);
+    let back = mcp.ok(
+        "rf_activity",
+        &json!({ "action": "set", "activity": "radio" }),
+    );
+    assert_eq!(back["activity"], "radio");
+    assert_eq!(back["previousTuningRestored"], true);
+    assert!(!studio.decoder_enabled("adsb"));
+    assert_eq!(studio.state()["centerFreq"], START_HZ as f64);
+    let (bad, is_err) = mcp.tool("rf_activity", &json!({ "action": "set", "activity": "x" }));
+    assert!(is_err, "{bad}");
+
+    // Survey and identify record on the daemon and leave no file behind.
+    let data = dir.join("data");
+    let iq_files = || {
+        std::fs::read_dir(&data)
+            .expect("data dir")
+            .filter(|e| {
+                let name = e.as_ref().expect("entry").file_name();
+                name.to_string_lossy().starts_with("cq-iq-")
+            })
+            .count()
+    };
+    let survey = mcp.ok(
+        "rf_survey_band",
+        &json!({ "startHz": START_HZ - 100_000, "endHz": START_HZ + 100_000 }),
+    );
+    assert_eq!(survey["retuned"], false, "{survey}");
+    assert_eq!(survey["simulated"], true);
+    assert_ne!(survey["peaks"], json!([]));
+    let found = mcp.ok("rf_identify_signal", &json!({ "freqHz": 145_000_000 }));
+    assert_eq!(found["retuned"], true, "{found}");
+    assert!(found["samplesProcessed"].as_u64().unwrap() > 0);
+    assert_eq!(studio.state()["centerFreq"], START_HZ as f64);
+    assert_eq!(iq_files(), 0);
+
+    // While something decodes, nothing may take the receiver elsewhere.
+    mcp.ok(
+        "rf_activity",
+        &json!({ "action": "set", "activity": "aprs" }),
+    );
+    let before = studio.state()["centerFreq"].clone();
+    let (refused, is_err) = mcp.tool("rf_identify_signal", &json!({ "freqHz": 100_000_000 }));
+    assert!(is_err, "{refused}");
+    assert_eq!(studio.state()["centerFreq"], before);
+    mcp.ok(
+        "rf_activity",
+        &json!({ "action": "set", "activity": "radio" }),
+    );
+
+    // Recordings.
+    let started = mcp.ok("rf_record_replay", &json!({ "action": "sigmf_start" }));
+    assert_eq!(started["recording"]["iq"], true);
+    assert_eq!(studio.state()["sigmf"]["active"], true);
+    let (busy, is_err) = mcp.tool(
+        "rf_activity",
+        &json!({ "action": "set", "activity": "adsb" }),
+    );
+    assert!(is_err, "{busy}");
+    std::thread::sleep(Duration::from_millis(500));
+    let stopped = mcp.ok("rf_record_replay", &json!({ "action": "sigmf_stop" }));
+    assert_eq!(stopped["recording"]["iq"], false);
+    assert!(stopped["result"]["samples"].as_u64().unwrap() > 0);
+    let path = stopped["result"]["dataPath"].as_str().unwrap();
+    assert!(Path::new(path).is_file());
+    let list = mcp.ok("rf_record_replay", &json!({ "action": "list" }));
+    let name = Path::new(path).file_name().unwrap().to_str().unwrap();
+    assert!(list["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["name"] == name));
+
+    // No picture was received: an error, not an empty image.
+    let (none, is_err) = mcp.tool("rf_picture", &json!({}));
+    assert!(is_err, "{none}");
+
+    drop(serve);
     let _ = std::fs::remove_dir_all(dir);
 }
 
