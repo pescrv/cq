@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 use crate::cli_ops::{describe_event, now_unix_s, open_channel, stream_iq, OpenedChannel};
 use crate::frontend::{DecodeSession, TimeBase};
-use crate::input::DeviceUri;
+use crate::input::{autodetected_device, DeviceUri};
 use crate::{signals, stdout_writeln, StdoutStatus};
 
 /// Exit status for a configuration that cannot work (`EX_CONFIG`). The systemd unit does not
@@ -113,9 +113,18 @@ impl Settings {
         if !(status_interval_secs.is_finite() && status_interval_secs > 0.0) {
             return Err("status_interval_secs must be greater than 0".to_string());
         }
-        let Some(device) = args.device.as_deref().or(file.device.as_deref()) else {
+        let detected = match args.device.as_deref().or(file.device.as_deref()) {
+            Some(_) => None,
+            None => autodetected_device(),
+        };
+        let Some(device) = args
+            .device
+            .as_deref()
+            .or(file.device.as_deref())
+            .or(detected.as_deref())
+        else {
             return Err(
-                "no device: pass --device or set `device` in the config (use `sim` only for synthetic test data)"
+                "no device: plug in an RTL-SDR, pass --device or set `device` in the config (use `sim` only for synthetic test data)"
                     .to_string(),
             );
         };

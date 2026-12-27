@@ -166,6 +166,9 @@ pub fn check_backend_capabilities() -> DoctorCheck {
     if cfg!(feature = "sim") {
         backends.push("sim");
     }
+    if cfg!(feature = "hw-rtlsdr") {
+        backends.push("hw-rtlsdr");
+    }
     if cfg!(feature = "hw-rtlsdr-c") {
         backends.push("hw-rtlsdr-c");
     }
@@ -254,7 +257,12 @@ pub fn check_linux_dvb_modules() -> DoctorCheck {
     if !loaded.is_empty() {
         return DoctorCheck {
             id: "linux_dvb_blacklist".to_string(),
-            status: CheckStatus::Warn,
+            // The Rust driver detaches the kernel module itself.
+            status: if cfg!(feature = "hw-rtlsdr") {
+                CheckStatus::Info
+            } else {
+                CheckStatus::Warn
+            },
             summary: format!(
                 "Conflicting kernel DVB module(s) loaded: {}",
                 loaded.join(", ")
@@ -335,21 +343,21 @@ pub fn check_usb_sdr_devices(devices: &[UsbSdrDevice]) -> Vec<DoctorCheck> {
 
     let has_blog_v4 = devices.iter().any(|d| d.kind == UsbSdrKind::RtlSdrBlogV4);
     if has_blog_v4 {
-        let (status, remediation) = if cfg!(feature = "hw-rtlsdr-c") {
+        let (status, remediation) = if cfg!(any(feature = "hw-rtlsdr", feature = "hw-rtlsdr-c")) {
             (CheckStatus::Pass, None)
         } else {
             (
                 CheckStatus::Warn,
                 Some(
-                    "Rebuild with `--features hw-rtlsdr-c` linked against `rtl-sdr-blog` for native R828D + HF upconverter tuning.".to_string(),
+                    "Rebuild with the `hw-rtlsdr` feature (on by default) for native USB."
+                        .to_string(),
                 ),
             )
         };
         checks.push(DoctorCheck {
             id: "rtlsdr_blog_v4".to_string(),
             status,
-            summary: "RTL-SDR Blog V4 detected (requires rtl-sdr-blog fork for HF upconverter)"
-                .to_string(),
+            summary: "RTL-SDR Blog V4 detected (R828D with HF upconverter)".to_string(),
             remediation,
         });
     }
@@ -375,7 +383,7 @@ pub fn check_macos_host() -> Vec<DoctorCheck> {
         remediation: if has_soapy {
             None
         } else {
-            Some("Optional: install `brew install soapysdr` for runtime Tier-2 SDR support, or use `hw-rtlsdr-c` with `rtl-sdr-blog`.".to_string())
+            Some("Optional: install `brew install soapysdr` for runtime Tier-2 SDR support. RTL-SDR over USB needs no library.".to_string())
         },
     }]
 }
@@ -411,6 +419,32 @@ pub fn check_windows_host() -> Vec<DoctorCheck> {
     ]
 }
 
+/// Open the first dongle, so that a failure is reported with the step that fixes it.
+#[cfg(feature = "hw-rtlsdr")]
+fn check_rtlsdr_open() -> Option<DoctorCheck> {
+    if crate::rtlsdr::device_count() == 0 {
+        return None;
+    }
+    let options = crate::rtlsdr::RtlSdrOptions {
+        index: 0,
+        center_freq_hz: 100_000_000,
+        sample_rate_hz: 2_048_000,
+        gain_db: None,
+        ppm: 0,
+        bias_tee: false,
+    };
+    let (status, summary) = match crate::rtlsdr::RtlSdrDevice::open(options) {
+        Ok(_) => (CheckStatus::Pass, "RTL-SDR #0 opens".to_string()),
+        Err(err) => (CheckStatus::Warn, err.to_string()),
+    };
+    Some(DoctorCheck {
+        id: "rtlsdr_open".to_string(),
+        status,
+        summary,
+        remediation: None,
+    })
+}
+
 /// Run the full cross-platform hardware diagnostic suite for `cq-sentinel doctor`.
 pub fn run_host_diagnostics() -> Vec<DoctorCheck> {
     let mut checks = vec![check_backend_capabilities()];
@@ -435,6 +469,9 @@ pub fn run_host_diagnostics() -> Vec<DoctorCheck> {
             remediation: None,
         });
     }
+
+    #[cfg(feature = "hw-rtlsdr")]
+    checks.extend(check_rtlsdr_open());
 
     checks
 }

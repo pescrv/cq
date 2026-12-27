@@ -14,7 +14,10 @@ name = "cq-sentinel"
 path = "src/main.rs"
 
 [features]
-# Native USB RTL-SDR (`rtlsdr://`). Links against librtlsdr + libusb-1.0 at build time.
+default = ["hw-rtlsdr"]
+# Native USB RTL-SDR (`rtlsdr://`) in Rust, no C libraries.
+hw-rtlsdr = ["cq-hw/hw-rtlsdr"]
+# The same through librtlsdr + libusb-1.0, linked at build time. Takes precedence when enabled.
 hw-rtlsdr-c = ["cq-hw/hw-rtlsdr-c"]
 
 [lints]

@@ -147,7 +147,7 @@ Without a token the proxy is the only gate: it must authenticate users and check
 
 - **Meteor-M2 LRPT is Experimental:** Live LRPT decoding still requires validation across **≥ 5 real satellite passes** against SatDump under `B-03` before being marked stable.
 - **No audio codec:** there is no Opus encoding or decoding yet.
-- **No native USB:** `hw-rtlsdr-c` is not reachable; use `rtl_tcp`.
+- **Native USB:** `rtlsdr://` is in the default build and not yet tested on a dongle; `rtl_tcp` is the tested route.
 - **TX safety:** `cq-sentinel serve` enforces RX-only safety mode and rejects RF TX requests.
 
 ---

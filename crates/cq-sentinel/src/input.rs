@@ -285,7 +285,7 @@ fn parse_host_port(authority: &str, default_port: u16, scheme: &str) -> Result<S
 }
 
 /// Resolve the effective [`DeviceUri`] from optional `--device` and legacy `--sigmf` flags.
-/// Defaults to [`DeviceUri::Sim`] when both are omitted.
+/// When both are omitted it is the dongle of [`autodetected_device`], else [`DeviceUri::Sim`].
 pub fn resolve_device_uri(device: Option<&str>, sigmf: Option<&str>) -> Result<DeviceUri, String> {
     match (device, sigmf) {
         (Some(_), Some(_)) => Err("cannot specify both --device and --sigmf".to_string()),
@@ -296,8 +296,38 @@ pub fn resolve_device_uri(device: Option<&str>, sigmf: Option<&str>) -> Result<D
                 path: path.to_string(),
             })
         }
-        (None, None) => Ok(DeviceUri::Sim),
+        (None, None) => Ok(autodetected_device()
+            .map_or(DeviceUri::Sim, |_| DeviceUri::RtlSdr(RtlSdrSpec::default()))),
     }
+}
+
+/// The `--device` URI to use when none is given: the first RTL-SDR dongle, if one is plugged in.
+///
+/// `CQ_AUTODETECT=0` turns this off.
+pub fn autodetected_device() -> Option<String> {
+    if cfg!(test) || std::env::var_os("CQ_AUTODETECT").is_some_and(|v| v == "0") {
+        return None;
+    }
+    if rtlsdr_count() == 0 {
+        return None;
+    }
+    eprintln!("cq-sentinel: found an RTL-SDR dongle, using rtlsdr://0 (set --device to override)");
+    Some("rtlsdr://0".to_string())
+}
+
+#[cfg(feature = "hw-rtlsdr-c")]
+fn rtlsdr_count() -> usize {
+    cq_hw::rtlsdr_c::enumerate_devices().len()
+}
+
+#[cfg(all(feature = "hw-rtlsdr", not(feature = "hw-rtlsdr-c")))]
+fn rtlsdr_count() -> usize {
+    cq_hw::rtlsdr::device_count()
+}
+
+#[cfg(not(any(feature = "hw-rtlsdr", feature = "hw-rtlsdr-c")))]
+fn rtlsdr_count() -> usize {
+    0
 }
 
 /// Instantiate and configure an [`SdrBackend`] for the parsed [`DeviceUri`].
@@ -373,14 +403,33 @@ fn open_rtlsdr(
     Ok(Box::new(dev))
 }
 
-#[cfg(not(feature = "hw-rtlsdr-c"))]
+#[cfg(all(feature = "hw-rtlsdr", not(feature = "hw-rtlsdr-c")))]
+fn open_rtlsdr(
+    spec: &RtlSdrSpec,
+    center_freq_hz: u64,
+    sample_rate_hz: u32,
+) -> Result<Box<dyn SdrBackend>, String> {
+    let options = cq_hw::rtlsdr::RtlSdrOptions {
+        index: spec.index,
+        center_freq_hz,
+        sample_rate_hz,
+        gain_db: spec.gain_db(),
+        ppm: spec.ppm,
+        bias_tee: spec.bias_tee.unwrap_or(false),
+    };
+    let dev = cq_hw::rtlsdr::RtlSdrDevice::open(options)
+        .map_err(|e: HwError| format!("{spec} open failed: {e}"))?;
+    Ok(Box::new(dev))
+}
+
+#[cfg(not(any(feature = "hw-rtlsdr", feature = "hw-rtlsdr-c")))]
 fn open_rtlsdr(
     spec: &RtlSdrSpec,
     _center_freq_hz: u64,
     _sample_rate_hz: u32,
 ) -> Result<Box<dyn SdrBackend>, String> {
     Err(format!(
-        "{spec}: this cq-sentinel was built without native RTL-SDR support. Rebuild with `cargo build --release -p cq-sentinel --features hw-rtlsdr-c` (needs librtlsdr-dev and libusb-1.0-0-dev), or run `rtl_tcp` and use --device rtl_tcp://127.0.0.1:1234"
+        "{spec}: this cq-sentinel was built without native RTL-SDR support. Rebuild with the `hw-rtlsdr` feature (on by default), or run `rtl_tcp` and use --device rtl_tcp://127.0.0.1:1234"
     ))
 }
 
