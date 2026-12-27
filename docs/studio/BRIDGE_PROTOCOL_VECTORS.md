@@ -325,6 +325,19 @@ Envelope types (`crates/cq-protocol/src/rpc.rs`):
 
 ---
 
+## History (receive-only)
+
+`history.query` takes optional `sinceMs`, `untilMs`, `kind` (`messages`, `signals`, `pictures`, `coverage`) and `limit` (50, at most 500) and answers with `monitored`, `monitoredDecoders`, the lists (newest first) and `lastPicture`. Messages have the fields of a `decoder.frame` event plus `context`.
+
+```json
+{"id": 12, "method": "history.query", "params": {"kind": "messages", "limit": 100}}
+{"id": 13, "method": "history.picture"}
+```
+
+`history.picture` answers `{"frames": N, "picture": {...}}` and then sends the `N` kept `SIMG` frames, byte for byte as they were first sent, to that client only.
+
+---
+
 ## 5. `rigctl` TCP `:4532` Smoke Commands
 
 Default bind: `127.0.0.1:4532` (`--rigctl-host`, `--rigctl-port`, disable with `--no-rigctl`). Line-delimited ASCII protocol (`crates/cq-protocol/src/rigctl.rs`).

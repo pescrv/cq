@@ -3,9 +3,11 @@
 mod access;
 mod cli_ops;
 mod daemon;
+mod detect;
 mod doctor;
 mod frontend;
 mod georef;
+mod history;
 mod input;
 mod mcp;
 mod pictures;

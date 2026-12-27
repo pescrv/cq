@@ -107,11 +107,24 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
     vec![
         McpToolDefinition {
             name: "rf_status_and_hardware".to_string(),
-            description: "Report the receiver: from the running `cq-sentinel serve` daemon, its frequency, mode, running state, decoders and live counters; with --device, that standalone backend. Also safety mode, ITU region and optional host USB/driver health. No event history is kept.".to_string(),
+            description: "Report the receiver: from the running `cq-sentinel serve` daemon, its frequency, mode, running state, decoders and live counters; with --device, that standalone backend. Also safety mode, ITU region and optional host USB/driver health. See rf_history for what was heard before now.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "includeHealth": { "type": "boolean", "description": "Include detailed USB/driver health checks." }
+                }
+            }),
+            meta: None,
+        },
+        McpToolDefinition {
+            name: "rf_history".to_string(),
+            description: "What the running `cq-sentinel serve` daemon heard recently (up to 24 h): decoded messages, detected signals (frequency, strength, start, duration) and the last picture's details, newest first. `monitored` lists the only frequency ranges received in the period and `monitoredDecoders` the only channels decoded: silence anywhere else is unknown, not quiet. Needs serve.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "sinceMinutes": { "type": "number", "exclusiveMinimum": 0, "maximum": 1440, "description": "How far back to look (default 60)." },
+                    "kind": { "type": "string", "enum": ["messages", "signals", "pictures", "coverage"], "description": "Only this list (default: messages, signals and picture)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Entries per list (default 8)." }
                 }
             }),
             meta: None,

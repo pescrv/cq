@@ -228,6 +228,8 @@ export interface BridgeLiveState {
   sourceDiscontinuities?: number;
   clientDroppedEvents?: number;
   clientDroppedStrips?: number;
+  /** Present while the server is reconnecting a receiver that failed. */
+  sourceRecovery?: { attempts: number; lastAttemptError?: string | null } | null;
 }
 
 /** Full snapshot returned by `engine.getState`. */
