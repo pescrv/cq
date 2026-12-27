@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::history;
 use crate::serve_decoders::{Decoders, EventHub, Outbox};
 use cq_dsp::{CwModulator, DeEmphasis, WindowType};
 use cq_engine::{
@@ -62,6 +63,9 @@ const SAUD_BITRATE_KBPS: u16 = 800;
 
 /// Maximum number of VFOs a client may create.
 const MAX_VFOS: usize = 32;
+
+/// IQ blocks queued for the signal detector, about 2.5 s.
+const HISTORY_IQ_BLOCKS: usize = 256;
 
 /// Overrides the directory for recordings and replay dumps.
 const DATA_DIR_ENV: &str = "CQ_SENTINEL_DATA_DIR";
@@ -519,6 +523,12 @@ impl ServeState {
         };
         state.apply_spectrum();
         state.apply_channel();
+        state.history().set_replaying(state.driver() == "sigmf");
+        if let Err(err) =
+            history::watch(state.live.subscribe_iq(HISTORY_IQ_BLOCKS), state.history())
+        {
+            eprintln!("cq-sentinel serve: warning: no signal history: {err}");
+        }
         // A receiver that delivered nothing is not running, from the first answer on.
         let mut state = state;
         state.sync_live();
@@ -555,6 +565,13 @@ impl ServeState {
             self.last_source_error = None;
         }
         self.decoders.follow_source(&self.live);
+        self.history().set_listening(self.decoders.listening());
+        self.history()
+            .set_replaying(status.device.driver == "sigmf");
+    }
+
+    fn history(&self) -> &Arc<history::History> {
+        &self.decoders.hub.history
     }
 
     fn apply_spectrum(&self) {
@@ -705,6 +722,10 @@ impl ServeState {
 
     /// Open the known source at `index`, replacing the current one.
     fn open_known(&mut self, index: usize, run: bool) -> Result<(), String> {
+        // Before the first sample of the new source can reach the history.
+        if self.sources[index].recording.is_some() {
+            self.history().set_replaying(true);
+        }
         let Some(known) = self.sources.get(index) else {
             return Err("unknown source".to_string());
         };
@@ -1068,6 +1089,7 @@ impl ServeState {
     /// any active device lease held by the server. Safe to call multiple times.
     pub fn graceful_teardown(&mut self) {
         self.decoders.shutdown();
+        self.history().save_reporting();
         self.tx_pipeline.stop(Some(&mut self.arbiter));
         self.tx.armed = false;
         self.tx.transmitting = false;
@@ -1530,8 +1552,14 @@ fn respond_after(
 /// Results are labelled `"simulated": true` while the source synthesizes its samples.
 pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcResponse {
     state.sync_live();
-    // Orbits are computed from real elements whatever the source is.
-    let real = matches!(req.call, BridgeRpcCall::SatellitePasses(_));
+    // Orbits are computed from real elements whatever the source is, and the history labels
+    // what was simulated itself.
+    let real = matches!(
+        req.call,
+        BridgeRpcCall::SatellitePasses(_)
+            | BridgeRpcCall::HistoryQuery(_)
+            | BridgeRpcCall::HistoryPicture
+    );
     let mut response = dispatch_rpc(state, req);
     if state.is_simulated() && !real {
         if let Some(result) = response.result.as_mut().and_then(Value::as_object_mut) {
@@ -1541,7 +1569,7 @@ pub fn handle_bridge_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> Bridg
     response
 }
 
-/// Exhaustively matches all 42 `BridgeRpcCall` variants (no catch-all arm).
+/// Exhaustively matches all 44 `BridgeRpcCall` variants (no catch-all arm).
 #[allow(clippy::too_many_lines)]
 fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcResponse {
     let id = Some(req.id);
@@ -2256,6 +2284,12 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
                 },
             )
         }
+        BridgeRpcCall::HistoryQuery(p) => match state.history().query(&p) {
+            Ok(answer) => respond(id, answer),
+            Err(msg) => BridgeRpcResponse::failure(id, msg),
+        },
+        // The frames follow the answer, on connections that can carry them.
+        BridgeRpcCall::HistoryPicture => respond(id, state.history().picture_summary()),
         BridgeRpcCall::SatellitePasses(p) => {
             satellite_passes(id, &state.satellites, state.data_dir.as_deref(), &p)
         }
@@ -2459,6 +2493,8 @@ enum FollowUp {
     Burst,
     /// `audio.configure`: start or stop pushing `SAUD` to this client.
     Audio(bool),
+    /// Send the kept picture.
+    Picture,
 }
 
 /// Parse a request; `params` may be omitted or `{}` when no parameter is required.
@@ -2502,6 +2538,7 @@ fn handle_ws_text(
     let follow_up = match &rpc.call {
         BridgeRpcCall::SourceStart => FollowUp::Burst,
         BridgeRpcCall::AudioConfigure(p) => FollowUp::Audio(p.enabled),
+        BridgeRpcCall::HistoryPicture => FollowUp::Picture,
         _ => FollowUp::None,
     };
     let Ok(mut st) = state.lock() else {
@@ -2590,6 +2627,20 @@ impl ClientLink {
         frame.is_none_or(|f| self.write(|s| ws::write_binary(s, &f)))
     }
 
+    /// Send a frame the client asked for: it is not live data, so none of it is dropped.
+    fn send_asked_frame(&self, tag: BinaryFrameTag, raw: Vec<u8>) -> bool {
+        let frame = if self.thin.is_none() {
+            raw
+        } else {
+            let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed);
+            let Ok(packet) = ThinStreamPacket::new(tag, seq, raw) else {
+                return false;
+            };
+            packet.encode()
+        };
+        self.write(|s| ws::write_binary(s, &frame))
+    }
+
     fn dropped_by_budget(&self) -> u64 {
         self.thin
             .as_ref()
@@ -2601,6 +2652,11 @@ impl ClientLink {
     fn send_events(&self) -> bool {
         while let Some(text) = self.events.pop_event() {
             if !self.write(|s| ws::write_text(s, &text)) {
+                return false;
+            }
+        }
+        while let Some(strip) = self.events.pop_replay() {
+            if !self.send_asked_frame(BinaryFrameTag::SatelliteImage, strip.to_vec()) {
                 return false;
             }
         }
@@ -2857,6 +2913,10 @@ fn serve_ws_requests(
                     link.send_text(&resp)
                         && match follow_up {
                             FollowUp::Burst => send_frame(true),
+                            FollowUp::Picture => {
+                                link.hub.replay_picture(&link.events);
+                                true
+                            }
                             FollowUp::Audio(true) => {
                                 set_client_audio(state, link, true);
                                 pusher.unpark();
@@ -3183,6 +3243,9 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         ..known
     }];
     state.source_params = initial_source_params(&uri);
+    if let Some(dir) = state.data_dir.clone() {
+        state.decoders.hub.persist_history_in(dir);
+    }
     let is_simulated = state.is_simulated();
     if is_simulated {
         eprintln!(

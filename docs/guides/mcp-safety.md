@@ -29,9 +29,18 @@ A daemon with a token: set `CQ_SERVE_TOKEN` in the environment of `mcp` (there i
 | `rf_tune` | Tunes the shared receiver and puts the selected VFO on `freqHz` (a VFO offset is reset and reported). `bandwidthHz` and the frequency range are checked by `serve`. |
 | `rf_decode` | Listens for `durationMs` to the daemon's decoder, inside the captured spectrum, without retuning. A decoder nobody had enabled is enabled for the window and disabled afterwards. |
 | `rf_vfo` (`list`) | The daemon's VFOs. |
+| `rf_history` | What the daemon heard in the last `sinceMinutes` (default 60, up to 24 h): messages, signals, the last picture's details (not the image), and the ranges and channels that were monitored. |
 | `rf_survey_band`, `rf_identify_signal`, `rf_listen` | Not available yet: explicit error, nothing is tuned. |
 
-**There is no history.** `serve` stores no events, so MCP can only report what arrives while `rf_decode` is listening. An empty result says nothing about other times or frequencies. If `mcp` is killed during `rf_decode`, a decoder it enabled stays enabled until a client disables it.
+If `mcp` is killed during `rf_decode`, a decoder it enabled stays enabled until a client disables it.
+
+### History
+
+`serve` keeps what it received, for `rf_history`, the `history.query` and `history.picture` RPCs, and Studio clients that connect later.
+
+- **Kept:** up to 2000 decoded messages, 2000 signals and 1000 coverage spans from the last 24 h, and the last picture (at most 32 MiB). It is written every 5 minutes and on shutdown to `history.json` and `history-picture.bin` in the data directory (`$CQ_SENTINEL_DATA_DIR`, else `~/.local/share/cq-sentinel`), readable by the owner only. Simulated entries are not written, and nothing is kept while the source is a replayed recording. No token, source address or observer location is stored; decoded messages are kept as received. Delete the two files, with `serve` stopped, to forget it.
+- **Absence:** every answer lists the frequency ranges (`monitored`) and decoder channels (`monitoredDecoders`) received in the period asked about. Silence anywhere else is unknown, not quiet. Messages exist only for decoders that were enabled.
+- **Signals:** detected in the captured window whatever the decoders. One 1 ms (at 2.048 MSPS) FFT every 10 ms, averaged over 160 ms; a signal needs 10 dB over the noise floor in a ~1 kHz bin and lasts while it stays 6 dB over it, with gaps under 2 s joined. Not seen: anything within 6 kHz of the centre (DC spike), outside the usable 80 % of the sample rate, weaker than that, or bursts shorter than about 10 ms. Signals closer than 8 kHz are one record. A narrow carrier of constant level is one record marked `steady`: it may be a receiver spur.
 
 MCP sends the daemon only receive-side requests (read state, tune, mode, bandwidth, VFO offset, enable a decoder); never `tx.*`, recording or source changes.
 
@@ -91,6 +100,7 @@ Shipped in `curated_mcp_tools()` (`crates/cq-protocol/src/mcp.rs`) and handled b
 
 | Tool | Purpose |
 | :--- | :--- |
+| `rf_history` | What `serve` heard recently: messages, signals, last picture, and what was monitored. |
 | `rf_status_and_hardware` | Devices, active leases, Blog V4/USB health, ITU region. |
 | `rf_survey_band` | Range sweep, noise floor, top-K peaks, bandplan labels, deterministic Auto-ID. |
 | `rf_identify_signal` | OBW, PAPR, CTCSS/RDS, Auto-ID, candidate decoders. |

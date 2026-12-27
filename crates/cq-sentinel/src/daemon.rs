@@ -2,13 +2,14 @@
 //! WebSocket client, and the MCP tools answered from the daemon's own state.
 //!
 //! `serve` owns the receiver. Nothing here opens a device, and only the receive-side methods
-//! in [`RX_METHODS`] are ever sent. `serve` keeps no event history, so nothing here reports one.
+//! in [`RX_METHODS`] are ever sent. What was heard earlier comes from `serve`'s history.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cq_engine::LiveMode;
+use cq_protocol::MCP_RESPONSE_BUDGET_BYTES;
 use serde_json::{json, Map, Value};
 
 use crate::access::{Token, SUBPROTOCOL, TOKEN_ENV_VAR};
@@ -16,7 +17,7 @@ use crate::frontend::format_utc;
 use crate::ws::{compute_accept_key, MAX_FRAME_PAYLOAD_BYTES};
 
 /// Every Bridge method this client may send. None transmits, records or changes the source.
-const RX_METHODS: [&str; 7] = [
+const RX_METHODS: [&str; 8] = [
     "bridge.ping",
     "engine.getState",
     "tuner.setFrequency",
@@ -24,6 +25,7 @@ const RX_METHODS: [&str; 7] = [
     "radio.setBandwidth",
     "vfo.setOffset",
     "decoders.setEnabled",
+    "history.query",
 ];
 
 /// Connecting, and waiting for one answer.
@@ -35,8 +37,8 @@ const KEY: &str = "Y3Etc2VudGluZWwtbWNwIQ==";
 /// Distinct decoded messages returned by one `rf_decode` call.
 const MAX_FRAMES: usize = 20;
 
-const NO_HISTORY: &str = "serve keeps no event history: rf_decode reports only what arrives \
-                          while it listens";
+const HISTORY: &str = "rf_history has what was heard before; rf_decode reports only what \
+                       arrives while it listens";
 
 /// Where a daemon listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,8 +409,179 @@ pub fn status(client: &mut Client) -> Result<Map<String, Value>, String> {
     let others = ping["clients"].as_u64().unwrap_or(1).saturating_sub(1);
     out.insert("otherClients".to_string(), json!(others));
     out.insert("daemonUptimeMs".to_string(), ping["uptimeMs"].clone());
-    out.insert("history".to_string(), json!(NO_HISTORY));
+    out.insert("history".to_string(), json!(HISTORY));
     Ok(out)
+}
+
+/// Entries per list of `rf_history`, and the most a caller may ask for.
+const HISTORY_LIMIT: u64 = 8;
+const MAX_HISTORY_LIMIT: u64 = 20;
+
+/// `rf_history`: the daemon's history, cut down to fit one tool answer.
+pub fn history(client: &mut Client, args: &Value) -> Result<Map<String, Value>, String> {
+    let minutes = match args.get("sinceMinutes") {
+        None | Some(Value::Null) => 60.0,
+        Some(v) => v
+            .as_f64()
+            .filter(|m| m.is_finite() && *m > 0.0 && *m <= 1_440.0)
+            .ok_or("invalid sinceMinutes: expected 0-1440")?,
+    };
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(HISTORY_LIMIT)
+        .clamp(1, MAX_HISTORY_LIMIT);
+    let now = (unix_now() * 1_000.0) as u64;
+    let mut params = json!({
+        "sinceMs": now.saturating_sub((minutes * 60_000.0) as u64),
+        "limit": limit,
+    });
+    if let Some(kind) = args.get("kind").filter(|k| !k.is_null()) {
+        params["kind"] = kind.clone();
+    }
+    let answer = client.call("history.query", &params)?;
+    Ok(compact_history(&answer, limit as usize))
+}
+
+/// Times become UTC text, and lists are shortened until the whole answer fits.
+#[allow(clippy::too_many_lines)] // one answer, field by field
+fn compact_history(answer: &Value, limit: usize) -> Map<String, Value> {
+    let utc = |v: &Value| v.as_u64().map(|ms| format_utc(ms as f64 / 1_000.0));
+    let list = |key: &str| answer[key].as_array().cloned().unwrap_or_default();
+    let mhz_range = |w: &Value| {
+        json!({
+            "loHz": w["loHz"],
+            "hiHz": w["hiHz"],
+            "seconds": w["seconds"],
+        })
+    };
+    let mut windows = list("monitored");
+    windows.sort_by(|a, b| {
+        b["seconds"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .total_cmp(&a["seconds"].as_f64().unwrap_or(0.0))
+    });
+    let channels = list("monitoredDecoders");
+    let messages: Vec<Value> = list("messages")
+        .iter()
+        .map(|m| {
+            let text = m["message"].as_str().unwrap_or_default();
+            let mut out = json!({
+                "utc": utc(&m["timestampMs"]),
+                "decoder": m["decoder"],
+                "freqHz": m["freqHz"],
+                "message": text.chars().take(160).collect::<String>(),
+            });
+            if m["simulated"] == true {
+                out["simulated"] = json!(true);
+            }
+            out
+        })
+        .collect();
+    let signals: Vec<Value> = list("signals")
+        .iter()
+        .map(|s| {
+            let ms = s["endMs"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_sub(s["startMs"].as_u64().unwrap_or(0));
+            let mut out = json!({
+                "startUtc": utc(&s["startMs"]),
+                "seconds": (ms as f64 / 100.0).round() / 10.0,
+                "freqHz": s["freqHz"],
+                "bandwidthHz": s["bandwidthHz"],
+                "snrDb": s["snrDb"],
+                "powerDbfs": s["powerDbfs"],
+            });
+            for (flag, name) in [
+                ("ongoing", "ongoing"),
+                ("steady", "steadyCarrierMaybeSpur"),
+                ("cut", "mayHaveLastedLonger"),
+                ("simulated", "simulated"),
+            ] {
+                if s[flag] == true {
+                    out[name] = json!(true);
+                }
+            }
+            out
+        })
+        .collect();
+    let coverage: Vec<Value> = list("coverage")
+        .iter()
+        .map(|c| {
+            json!({
+                "startUtc": utc(&c["startMs"]),
+                "endUtc": utc(&c["endMs"]),
+                "loHz": c["loHz"],
+                "hiHz": c["hiHz"],
+                "decoders": c["decoders"],
+            })
+        })
+        .collect();
+    let picture = &answer["lastPicture"];
+    let picture = picture.is_object().then(|| {
+        json!({
+            "decoder": picture["decoder"],
+            "startUtc": utc(&picture["startMs"]),
+            "endUtc": utc(&picture["endMs"]),
+            "width": picture["width"],
+            "height": picture["height"],
+            "complete": picture["complete"],
+            "simulated": picture["simulated"],
+            "view": "open CQ Studio on the daemon to see it; MCP does not return the image",
+        })
+    });
+
+    let mut kept = limit;
+    loop {
+        let shown = |items: &[Value]| items.iter().take(kept).cloned().collect::<Vec<_>>();
+        let mut out = Map::new();
+        let mut put = |key: &str, value: Value| out.insert(key.to_string(), value);
+        put("backend", json!("serve"));
+        put("sinceUtc", json!(utc(&answer["sinceMs"])));
+        put("untilUtc", json!(utc(&answer["untilMs"])));
+        put("monitoredSeconds", answer["monitoredSeconds"].clone());
+        put(
+            "monitored",
+            json!(windows.iter().take(8).map(mhz_range).collect::<Vec<_>>()),
+        );
+        if windows.len() > 8 {
+            put("monitoredRangesNotListed", json!(windows.len() - 8));
+        }
+        put(
+            "monitoredDecoders",
+            json!(channels.iter().take(8).collect::<Vec<_>>()),
+        );
+        if answer["monitoredSeconds"].as_f64().unwrap_or(0.0) == 0.0 {
+            put(
+                "note",
+                json!("nothing was being received: this says nothing about activity"),
+            );
+        }
+        put("messageCount", answer["messageCount"].clone());
+        put("messages", json!(shown(&messages)));
+        put("signalCount", answer["signalCount"].clone());
+        put("steadySignalCount", answer["steadySignalCount"].clone());
+        put("signals", json!(shown(&signals)));
+        if !coverage.is_empty() {
+            put("coverage", json!(shown(&coverage)));
+        }
+        put("lastPicture", json!(picture));
+        put(
+            "blindAroundCenterHz",
+            answer["detector"]["blindAroundCenterHz"].clone(),
+        );
+        if answer["simulated"] == true {
+            put("simulated", json!(true));
+            put("warning", json!(crate::mcp::SIMULATED_WARNING));
+        }
+        // The daemon's address is added afterwards.
+        if kept == 0 || json!(out).to_string().len() <= MCP_RESPONSE_BUDGET_BYTES - 200 {
+            return out;
+        }
+        kept -= 1;
+    }
 }
 
 /// `rf_vfo` with `action: list`.

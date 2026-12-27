@@ -637,7 +637,86 @@ fn meteor_pictures_reach_every_client_as_simg() {
     a.strips.clear();
     a.listen(Duration::from_secs(4));
     assert_eq!(a.strips.len(), 0);
+
+    // A client that arrives later asks for the picture and gets the very same strips.
+    b.listen(Duration::from_millis(300));
+    let mut late = Client::connect(&server);
+    let kept = late.rpc("history.picture", Value::Null).expect("picture");
+    assert_eq!(kept["picture"]["decoder"], "meteor-lrpt", "{kept}");
+    assert_eq!(kept["picture"]["width"], 1568, "{kept}");
+    let count = kept["frames"].as_u64().expect("frames") as usize;
+    assert!(count >= 1, "{kept}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while late.strips.len() < count {
+        assert!(
+            Instant::now() < deadline,
+            "{} of {count}",
+            late.strips.len()
+        );
+        late.listen(Duration::from_millis(50));
+    }
+    late.listen(Duration::from_millis(300));
+    assert_eq!(late.strips, b.strips[b.strips.len() - count..]);
     drop(stuck);
+}
+
+#[test]
+fn a_later_client_learns_what_was_heard_and_where_the_receiver_was() {
+    let radio = two_stations();
+    let server = Server::start(&radio, CENTER_HZ);
+    let mut first = Client::connect(&server);
+    first.enable("aprs", APRS_HZ).expect("aprs");
+    assert!(
+        first.collect_until(Duration::from_secs(30), |e| !frames(e, "aprs").is_empty()),
+        "no APRS"
+    );
+    let live = frames(&first.events, "aprs")[0].clone();
+    drop(first);
+
+    let mut late = Client::connect(&server);
+    // A whole loop of the transmitter, and the end of the silence after it.
+    late.listen(Duration::from_secs(8));
+    let history = late
+        .rpc("history.query", json!({ "limit": 20 }))
+        .expect("history");
+    assert!(history.get("simulated").is_none(), "{history}");
+    let message = history["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .find(|m| m["timestampMs"] == live["timestampMs"])
+        .unwrap_or_else(|| panic!("{live} not in {history}"));
+    assert_eq!(message["message"], live["message"]);
+    assert_eq!(message["payload"], live["payload"]);
+    assert_eq!(message["context"]["centerHz"], CENTER_HZ);
+    assert_eq!(message["context"]["decoders"], json!(["aprs"]));
+
+    let near = |hz: u64| {
+        history["signals"]
+            .as_array()
+            .expect("signals")
+            .iter()
+            .filter(|s| s["freqHz"].as_u64().expect("freq").abs_diff(hz) <= 5_000)
+            .count()
+    };
+    // POCSAG is detected although nothing decodes it, and nothing else is on the air.
+    assert!(near(APRS_HZ) >= 1 && near(POCSAG_HZ) >= 1, "{history}");
+    assert_eq!(
+        near(APRS_HZ) + near(POCSAG_HZ),
+        history["signalCount"].as_u64().expect("count") as usize,
+        "{history}"
+    );
+    let window = &history["monitored"][0];
+    assert!(window["loHz"].as_u64().expect("lo") < APRS_HZ, "{history}");
+    assert!(
+        window["hiHz"].as_u64().expect("hi") > POCSAG_HZ,
+        "{history}"
+    );
+    assert!(
+        history["monitoredSeconds"].as_f64().expect("seconds") > 7.0,
+        "{history}"
+    );
+    assert_eq!(history["monitoredDecoders"][0]["id"], "aprs", "{history}");
 }
 
 /// The packet of `rn2483_sf7_cr48_1msps.cs8` at baseband and [`RATE`], followed by silence.

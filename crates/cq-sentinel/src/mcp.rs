@@ -718,6 +718,7 @@ impl McpServer {
             let mut out = match (name, decode) {
                 ("rf_status_and_hardware", _) => daemon::status(&mut client),
                 ("rf_tune", _) => daemon::tune(&mut client, args),
+                ("rf_history", _) => daemon::history(&mut client, args),
                 (_, Some(request)) => daemon::decode(
                     &mut client,
                     request.spec.id,
@@ -1944,6 +1945,7 @@ impl McpServer {
                 | "rf_listen"
                 | "rf_tune"
                 | "rf_vfo"
+                | "rf_history"
         ) {
             if let Some(endpoint) = self.daemon_endpoint() {
                 let (payload, is_error) = self.daemon_tool(endpoint, name, &args);
@@ -1952,6 +1954,11 @@ impl McpServer {
         }
 
         let (payload, is_error) = match name {
+            // Without a daemon there is nobody who has been listening.
+            "rf_history" => (
+                json!({ "error": "no history: it is kept by a running `cq-sentinel serve` daemon, and none was found" }),
+                true,
+            ),
             "rf_status_and_hardware" => {
                 let include_health = args
                     .get("includeHealth")

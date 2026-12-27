@@ -278,6 +278,8 @@ export async function switchActivity(
 /** Put the radio back after a source failure took an activity with it. */
 export async function restoreRadio(port: RadioPort, saved: RadioSettings): Promise<void> {
   const state = await port.getState();
+  // A running activity owns the radio: the server, or another client, put it back.
+  if (activeModule(state.decoders ?? [])) return;
   await send(port, state, restoreSteps(state, saved));
 }
 

@@ -6,6 +6,7 @@
 //! blocks and a slow client loses events or strips of pictures, and neither delays anybody else.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
@@ -20,6 +21,7 @@ use serde_json::{json, Value};
 
 use crate::cli_ops::describe_event;
 use crate::frontend::{parse_utc, DecodeSession, TimeBase};
+use crate::history::{History, Listening};
 
 /// Decoders that may run at the same time.
 pub const MAX_ACTIVE_DECODERS: usize = 4;
@@ -45,6 +47,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Outbox {
     events: Mutex<VecDeque<Arc<String>>>,
     strips: Mutex<VecDeque<Arc<Vec<u8>>>>,
+    /// The kept picture, asked for by this client. Bounded by the history, so not here.
+    replay: Mutex<VecDeque<Arc<Vec<u8>>>>,
     waker: Mutex<Option<Thread>>,
 }
 
@@ -60,6 +64,10 @@ impl Outbox {
 
     pub fn pop_strip(&self) -> Option<Arc<Vec<u8>>> {
         lock(&self.strips).pop_front()
+    }
+
+    pub fn pop_replay(&self) -> Option<Arc<Vec<u8>>> {
+        lock(&self.replay).pop_front()
     }
 }
 
@@ -80,6 +88,7 @@ pub struct EventHub {
     dropped: AtomicU64,
     dropped_strips: AtomicU64,
     strip_seq: AtomicU32,
+    pub history: Arc<History>,
 }
 
 impl EventHub {
@@ -120,21 +129,51 @@ impl EventHub {
         });
     }
 
+    /// Keep the history in `dir`, carrying on where an earlier run left it.
+    pub fn persist_history_in(&self, dir: PathBuf) {
+        self.history.persist_in(dir);
+        self.strip_seq
+            .store(self.history.next_strip_seq(), Ordering::Relaxed);
+    }
+
+    /// Queue the kept picture for one client, ahead of the strips still to come.
+    pub fn replay_picture(&self, outbox: &Outbox) {
+        // Holding the list of clients keeps a new strip from slipping in between.
+        let _clients = lock(&self.clients);
+        lock(&outbox.strips).clear();
+        *lock(&outbox.replay) = self.history.picture_frames().into();
+        if let Some(thread) = lock(&outbox.waker).as_ref() {
+            thread.unpark();
+        }
+    }
+
     /// Numbers `strip`, so that clients can tell the strips of any two pictures apart.
-    fn publish_strip(&self, mut strip: SimgFrame) {
+    fn publish_strip(
+        &self,
+        decoder: &str,
+        mut strip: SimgFrame,
+        tuned: (u64, u32),
+        simulated: bool,
+    ) {
         strip.seq = self.strip_seq.fetch_add(1, Ordering::Relaxed);
         let Ok(frame) = strip.encode() else {
             return;
         };
         let frame = Arc::new(frame);
-        self.for_each_client(|client| {
+        let clients = lock(&self.clients);
+        self.history
+            .record_strip(decoder, &strip, &frame, tuned, simulated);
+        for client in clients.iter() {
             enqueue(
                 &client.strips,
                 CLIENT_STRIPS,
                 Arc::clone(&frame),
                 &self.dropped_strips,
             );
-        });
+            if let Some(thread) = lock(&client.waker).as_ref() {
+                thread.unpark();
+            }
+        }
     }
 
     fn for_each_client(&self, deliver: impl Fn(&Outbox)) {
@@ -273,6 +312,20 @@ impl Decoders {
             .ok_or_else(|| format!("unknown decoder: {id}"))
     }
 
+    /// The running decoders and their channels.
+    pub fn listening(&self) -> Vec<Listening> {
+        self.all
+            .iter()
+            .filter_map(|d| {
+                let status = lock(&d.status);
+                status.run.is_some().then(|| Listening {
+                    id: d.spec.id.to_string(),
+                    frequencies: status.frequencies.clone(),
+                })
+            })
+            .collect()
+    }
+
     pub fn statuses(&self, live: &LiveHandle) -> Vec<DecoderStatus> {
         let device = live.status().device;
         self.all
@@ -371,6 +424,7 @@ impl Decoders {
             target_hz: target,
             sync_word,
             session: None,
+            tuned: ((center, rate), false),
             imager: MsuMrImager::default(),
             composer: SimgComposer::default(),
         };
@@ -513,6 +567,8 @@ struct Worker {
     #[allow(clippy::option_option)]
     sync_word: Option<Option<u8>>,
     session: Option<Stretch>,
+    /// Centre and rate of the latest samples, and whether they were simulated.
+    tuned: ((u64, u32), bool),
     /// The unfinished picture while there is no session: it outlives lost blocks and retunes.
     imager: MsuMrImager,
     composer: SimgComposer,
@@ -603,6 +659,7 @@ impl Worker {
             if let Some(sync_word) = self.sync_word {
                 session.set_sync_word(sync_word);
             }
+            self.tuned = ((block.iq.center_freq_hz, rate), block.simulated);
             self.session = Some(Stretch {
                 session,
                 generation: block.generation,
@@ -654,7 +711,9 @@ impl Worker {
         }
         for output in outputs {
             for strip in self.composer.push(output, now_ms) {
-                self.hub.publish_strip(strip);
+                let (tuned, simulated) = self.tuned;
+                self.hub
+                    .publish_strip(self.decoder.spec.id, strip, tuned, simulated);
             }
         }
     }
@@ -693,6 +752,7 @@ impl Worker {
             if simulated {
                 data["simulated"] = json!(true);
             }
+            self.hub.history.record_message(&data, self.tuned.0);
             self.hub.publish("decoder.frame", data);
         }
     }
@@ -734,7 +794,12 @@ mod tests {
         };
         let number = |frame: Arc<Vec<u8>>| SimgFrame::decode(&frame).expect("SIMG").seq;
         for n in 0..CLIENT_STRIPS as u32 + 10 {
-            hub.publish_strip(strip.clone());
+            hub.publish_strip(
+                "meteor-lrpt",
+                strip.clone(),
+                (137_900_000, 2_048_000),
+                false,
+            );
             assert_eq!(reading.pop_strip().map(number), Some(n));
         }
         hub.publish("decoder.frame", json!({}));

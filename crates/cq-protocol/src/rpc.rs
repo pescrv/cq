@@ -158,6 +158,13 @@ pub enum BridgeRpcCall {
     #[serde(rename = "decoders.activate")]
     DecodersActivate(DecoderActivateParams),
 
+    // History. Receive-only: what was heard, and what was being listened to.
+    #[serde(rename = "history.query")]
+    HistoryQuery(HistoryQueryParams),
+    /// Send the last received picture to this client as `SIMG` frames.
+    #[serde(rename = "history.picture")]
+    HistoryPicture,
+
     // APRS iGate
     /// Pass times over a location the client supplies. Receive-only.
     #[serde(rename = "satellite.passes")]
@@ -167,6 +174,30 @@ pub enum BridgeRpcCall {
     AprsIgateGetStatus,
     #[serde(rename = "aprs.igate.configure")]
     AprsIgateConfigure(AprsIgateConfigureParams),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryKind {
+    Messages,
+    Signals,
+    Pictures,
+    Coverage,
+}
+
+/// Selects what `history.query` returns. Everything is optional: by default the last 24 h.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryQueryParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<HistoryKind>,
+    /// Entries per list, 50 by default and at most 500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 
 /// The observer for `satellite.passes`. Never stored or logged.

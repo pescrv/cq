@@ -359,3 +359,47 @@ fn rf_decode_returns_what_the_daemon_decodes() {
     println!("{heard}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn rf_history_says_what_was_monitored_and_what_was_on_air() {
+    let dir = scratch("history");
+    let session = dir.join("session.json");
+    let serve = Serve::start(&session, Some(TOKEN));
+    let session = session.to_str().expect("path");
+    let mut mcp = Mcp::start(&["--session", session], Some(TOKEN));
+    // Long enough for the detector to report the simulator's carrier.
+    std::thread::sleep(Duration::from_secs(2));
+
+    let history = mcp.ok("rf_history", &json!({}));
+    assert_eq!(history["simulated"], true, "{history}");
+    assert!(history["monitoredSeconds"].as_f64().expect("seconds") >= 1.0);
+    let lo = history["monitored"][0]["loHz"].as_u64().expect("lo");
+    let hi = history["monitored"][0]["hiHz"].as_u64().expect("hi");
+    assert!(lo < START_HZ && START_HZ < hi, "{history}");
+    assert_eq!(history["monitoredDecoders"], json!([]));
+    assert_eq!(history["messageCount"], 0);
+    assert_eq!(history["lastPicture"], Value::Null);
+    let signals = history["signals"].as_array().expect("signals");
+    // The three carriers of the simulator, and nothing at the centre.
+    let mut freqs: Vec<u64> = signals
+        .iter()
+        .map(|s| s["freqHz"].as_u64().expect("freq"))
+        .collect();
+    freqs.sort_unstable();
+    let carriers = [START_HZ - 120_000, START_HZ + 12_500, START_HZ + 185_000];
+    assert_eq!(freqs.len(), carriers.len(), "{history}");
+    for (freq, carrier) in freqs.iter().zip(carriers) {
+        assert!(freq.abs_diff(carrier) <= 2_000, "{history}");
+    }
+    assert!(signals
+        .iter()
+        .all(|s| s["ongoing"] == true && s["simulated"] == true));
+    // The largest request still fits one tool answer (checked by `tool`).
+    mcp.ok("rf_history", &json!({ "kind": "coverage", "limit": 20 }));
+    let (refused, is_error) = mcp.tool("rf_history", &json!({ "sinceMinutes": -1 }));
+    assert!(is_error, "{refused}");
+    drop(serve);
+
+    let (gone, is_error) = mcp.tool("rf_history", &json!({}));
+    assert!(is_error, "{gone}");
+}

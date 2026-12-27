@@ -510,6 +510,17 @@ export class CqBridgeClient {
     return this.call<{ running: boolean }>("source.start");
   }
 
+  /** Decoded messages the server kept, newest first. */
+  async historyMessages(): Promise<unknown[]> {
+    const answer = await this.call<{ messages?: unknown }>("history.query", { kind: "messages", limit: 500 });
+    return Array.isArray(answer.messages) ? answer.messages : [];
+  }
+
+  /** Ask for the last picture the server received; it follows as `SIMG` frames. */
+  historyPicture(): Promise<unknown> {
+    return this.call("history.picture");
+  }
+
   /** Pass times over `qth`, sent rounded to about 100 m: more would add nothing. */
   satellitePasses(qth: Qth): Promise<SatelliteReport> {
     const round = (v: number) => Math.round(v * 1000) / 1000;

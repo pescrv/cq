@@ -5,7 +5,6 @@ import type {
   BridgeRemoteState,
   BridgeRpcEvent,
   ConnectionState,
-  DecoderEventRow,
   DemodMode,
   SFFT,
   SIMG,
@@ -41,8 +40,9 @@ import {
   type Target,
 } from "./lib/activity";
 import { formatFreqShortMhz, type BookmarkEntry } from "./lib/bookmarks";
+import { extractEventRow, mergeHistory } from "./lib/history";
 import { parseRetryDelayMs } from "./lib/connectionHealth";
-import { describePayload, tidyError } from "./lib/describe";
+import { tidyError } from "./lib/describe";
 import { NO_LOSS, isLosing, trackLoss } from "./lib/drops";
 import { loadQth, saveQth, type Qth } from "./lib/qth";
 import { loadSession, saveSession } from "./lib/session";
@@ -78,59 +78,6 @@ const SEEK_FRAME_TIMEOUT_MS = 4000;
 const STATE_POLL_MS = 2000;
 /** A radio setting must last this long to count: another client may be mid-switch. */
 const RADIO_SETTLE_MS = 3000;
-
-function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
-  const data = (typeof ev.data === "object" && ev.data !== null ? ev.data : {}) as Record<
-    string,
-    unknown
-  >;
-  const decoderId =
-    typeof data.decoder === "string"
-      ? data.decoder
-      : typeof data.module === "string"
-        ? data.module
-        : ev.event;
-  const freqHz =
-    typeof data.freqHz === "number" && Number.isFinite(data.freqHz)
-      ? data.freqHz
-      : typeof data.freq === "number" && Number.isFinite(data.freq)
-        ? data.freq
-        : undefined;
-  const snrDb =
-    typeof data.snrDb === "number" && Number.isFinite(data.snrDb)
-      ? data.snrDb
-      : typeof data.snr === "number" && Number.isFinite(data.snr)
-        ? data.snr
-        : undefined;
-  const message =
-    describePayload(decoderId, data.payload) ??
-    (typeof data.callsign === "string"
-      ? `${data.callsign}${typeof data.summary === "string" ? ` · ${data.summary}` : ""}`
-      : typeof data.message === "string"
-        ? // Time and frequency have their own columns.
-          data.message.replace(/^\S+Z\s+\d+ Hz\s+/, "")
-        : typeof data.summary === "string"
-          ? data.summary
-          : typeof data.payload === "string"
-            ? data.payload
-            : JSON.stringify(ev.data).slice(0, 120));
-  const ts =
-    typeof data.timestampMs === "number" && Number.isFinite(data.timestampMs)
-      ? data.timestampMs
-      : Date.now();
-  return {
-    id: `${ev.event}-${ts}-${Math.random().toString(36).slice(2, 8)}`,
-    timestampMs: ts,
-    decoderId,
-    freqHz,
-    message,
-    snrDb,
-    source: "event",
-    receivedMs: Date.now(),
-    simulated: data.simulated === true,
-    payload: data.payload,
-  };
-}
 
 export default function App() {
   // Every string below follows the language: a change renders the whole tree again.
@@ -271,6 +218,19 @@ export default function App() {
     }
   }, []);
 
+  /** What the server heard while nobody, or another client, was looking. */
+  const loadHistory = async (client: CqBridgeClient) => {
+    try {
+      const messages = await client.historyMessages();
+      if (clientRef.current !== client) return;
+      setHistory((prev) => mergeHistory(prev, messages));
+      // The picture arrives as ordinary `SIMG` frames.
+      await client.historyPicture();
+    } catch {
+      // A server without a history has nothing to add.
+    }
+  };
+
   const connect = (url: string, typedToken: string) => {
     setSettingsOpen(false);
     setBrowsing(null);
@@ -313,6 +273,7 @@ export default function App() {
                 await measurePing(client);
                 if (clientRef.current !== client) return;
                 await refreshState(client);
+                await loadHistory(client);
               } catch (err) {
                 if (clientRef.current !== client) return;
                 setLastError(err instanceof Error ? err.message : String(err));
@@ -365,6 +326,13 @@ export default function App() {
                   : data.message,
               );
             }
+            void refreshState(client);
+          }
+          // The server reconnected its receiver and put tuning and decoders back itself:
+          // restoring from here too would move them again.
+          if (ev.event === "source.recovered") {
+            interruptedRef.current = false;
+            setLastError(null);
             void refreshState(client);
           }
           if (ev.event === "decoder.frame" && typeof data.decoder === "string") {
@@ -445,11 +413,15 @@ export default function App() {
     }
   };
 
+  const recovering = Boolean(engineState?.live?.sourceRecovery) && !engineState?.running;
+
   const handleStartSource = () =>
     runRpc(async (c) => {
+      // A start that cuts a reconnection short is restored by the server.
+      const restoredByServer = Boolean((await c.getState()).live?.sourceRecovery);
       await c.startSource();
       const saved = radioRef.current;
-      if (interruptedRef.current && saved) await restoreRadio(c, saved);
+      if (!restoredByServer && interruptedRef.current && saved) await restoreRadio(c, saved);
       interruptedRef.current = false;
     });
   const handleStopSource = async () => {
@@ -907,6 +879,11 @@ export default function App() {
               {tr("app.simulated")}
             </span>
           )}
+          {isConnected && recovering && (
+            <span className="badge badge-loss" role="status">
+              {tr("conn.reconnecting")}
+            </span>
+          )}
           {view === null && !offline && losing.dsp && (
             <span className="badge badge-loss" role="status">
               {tr("view.dropping")}
@@ -941,7 +918,7 @@ export default function App() {
           {isConnected && (
             <>
               <span className="conn-dot" role="status" aria-label={tr("app.connected")} title={tr("app.connectedTo", { url: urlRef.current })} />
-              {engineState?.running ? (
+              {engineState?.running || recovering ? (
                 <button type="button" className="btn" onClick={() => void handleStopSource()}>
                   {tr("app.stopRadio")}
                 </button>
