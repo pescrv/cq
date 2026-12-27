@@ -849,7 +849,7 @@ export default function App() {
           value={token}
           onChange={(e) => setToken(e.target.value)}
           placeholder="Token"
-          aria-label={t("app.accessToken")}
+          aria-label={tr("app.accessToken")}
           autoComplete="off"
         />
       )}
@@ -1052,7 +1052,7 @@ export default function App() {
           onQthChange={handleQth}
           onConnect={(url) => {
             setWsUrl(url);
-            connect(url);
+            connect(url, "");
           }}
           onClose={() => {
             closeFirstLaunch(window.localStorage);
