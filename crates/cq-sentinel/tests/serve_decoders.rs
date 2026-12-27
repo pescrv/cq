@@ -552,6 +552,7 @@ fn meteor() -> Iq {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one reception, checked step by step
 fn meteor_pictures_reach_every_client_as_simg() {
     const METEOR_HZ: u64 = 137_900_000;
     /// Three channels of two lines, from `SatDump`: see the README of the fixture.
@@ -657,7 +658,90 @@ fn meteor_pictures_reach_every_client_as_simg() {
     }
     late.listen(Duration::from_millis(300));
     assert_eq!(late.strips, b.strips[b.strips.len() - count..]);
+
+    // An assistant gets the same picture, as an image with these pixels in their rows.
+    let (info, png) = mcp_picture(&server.dir.join("session.json"));
+    let height = late
+        .strips
+        .iter()
+        .map(|s| s.row_index + s.row_count)
+        .max()
+        .expect("strips");
+    assert_eq!(info["decoder"], "meteor-lrpt", "{info}");
+    assert_eq!(info["width"], 1568, "{info}");
+    assert_eq!(info["height"], height, "{info}");
+    let mut expected = vec![0u8; 1568 * 3 * height as usize];
+    for strip in &late.strips {
+        let at = strip.row_index as usize * 1568 * 3;
+        expected[at..at + strip.pixels.len()].copy_from_slice(&strip.pixels);
+    }
+    assert!(png_rgb(&png, 1568) == expected, "the pixels differ");
     drop(stuck);
+}
+
+/// Calls `rf_picture` through the real `mcp` binary and returns its text and PNG.
+fn mcp_picture(session: &std::path::Path) -> (Value, Vec<u8>) {
+    let mut mcp = Command::new(env!("CARGO_BIN_EXE_cq-sentinel"))
+        .args(["mcp", "--session"])
+        .arg(session)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn mcp");
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": { "name": "rf_picture", "arguments": {} } });
+    writeln!(mcp.stdin.take().expect("stdin"), "{call}").expect("write");
+    let mut line = String::new();
+    BufReader::new(mcp.stdout.take().expect("stdout"))
+        .read_line(&mut line)
+        .expect("answer");
+    let _ = mcp.wait();
+    let answer: Value = serde_json::from_str(&line).expect("JSON-RPC");
+    let content = &answer["result"]["content"];
+    assert_eq!(answer["result"]["isError"], false, "{}", content[0]["text"]);
+    assert_eq!(content[1]["mimeType"], "image/png");
+    let text = content[0]["text"].as_str().expect("text");
+    let mut bits = 0u32;
+    let mut held = 0;
+    let mut png = Vec::new();
+    for c in content[1]["data"].as_str().expect("data").bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => break,
+        };
+        bits = bits << 6 | u32::from(value);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            png.push((bits >> held) as u8);
+        }
+    }
+    (serde_json::from_str(text).expect("payload"), png)
+}
+
+/// The pixels of an RGB PNG written with stored deflate blocks and no row filter.
+fn png_rgb(png: &[u8], width: usize) -> Vec<u8> {
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    // Signature, IHDR (25 bytes), then the IDAT length, tag and zlib header.
+    let mut at = 8 + 25 + 8 + 2;
+    let mut raw = Vec::new();
+    loop {
+        let last = png[at] == 1;
+        let len = usize::from(u16::from_le_bytes([png[at + 1], png[at + 2]]));
+        raw.extend_from_slice(&png[at + 5..at + 5 + len]);
+        at += 5 + len;
+        if last {
+            break;
+        }
+    }
+    raw.chunks(width * 3 + 1)
+        .flat_map(|row| row[1..].to_vec())
+        .collect()
 }
 
 #[test]

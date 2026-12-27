@@ -3,6 +3,8 @@
 mod access;
 mod cli_ops;
 mod daemon;
+mod daemon_rf;
+mod daemon_studio;
 mod detect;
 mod doctor;
 mod frontend;

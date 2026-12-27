@@ -884,6 +884,11 @@ export default function App() {
               {tr("conn.reconnecting")}
             </span>
           )}
+          {isConnected && (engineState?.recorder?.active || engineState?.sigmf?.active) && (
+            <span className="badge badge-loss" role="status">
+              {engineState.sigmf?.active ? "REC IQ" : "REC"}
+            </span>
+          )}
           {view === null && !offline && losing.dsp && (
             <span className="badge badge-loss" role="status">
               {tr("view.dropping")}

@@ -39,7 +39,7 @@ State on 2026-12-27; on-air results are from that day and the one before, scoped
 | `serve` recording, replay, SigMF, source select | **Works on generated signals** | Real WAV and SigMF files in the data directory, finalized on SIGTERM / Ctrl-C; anything unsupported returns an error |
 | `rigctl` server | **Works on generated signals** | `f`/`F`/`m` exercised (HIL report); `STRENGTH` is the measured level |
 | `watch` | **Works on generated signals** | Runs decoders on the received IQ until SIGTERM / Ctrl-C; TOML or JSON `--config`. Scheduled satellite passes are not implemented |
-| `mcp` | **Partial** | A client of the running `serve`: status, tune, decode and the recent history (messages, detected signals, monitored ranges). `--device` runs it standalone instead. Survey, identify and listen are standalone only. `rf_record_replay`, `rf_sentinel`, VFO changes, satellite capture and loopback TX say "not implemented" ([details](docs/guides/mcp-safety.md)) |
+| `mcp` | **Partial** | A client of the running `serve`: status, tune and settings, activity switch, recordings, decode, survey, identify, listen, the recent history and the last picture; an open Studio follows the changes. `--device` runs it standalone instead. Tested on the simulator only. `rf_sentinel`, VFO changes, satellite capture and loopback TX say "not implemented" ([details](docs/guides/mcp-safety.md)) |
 | `sat` | **Works** | Predicts from now with your `--tle`; matches the reference `sgp4` library. Old elements are flagged or refused |
 
 Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") come from our own encoders. They are **self-consistency tests**: they cannot catch a misunderstanding shared by encoder and decoder. Results against independent generators:
