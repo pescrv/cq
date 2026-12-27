@@ -59,10 +59,10 @@ Full table: [README](README.md#current-status). Evidence: [audit](docs/qa/WAVE_1
 - **Gate**: Full 100% parity on `rf_decoder_verify` golden suite (**0.0 dB regression**).
 
 ### `v0.4` — Native Weather Satellites & Packaging Polish (Phase 4–5)
-- **Backlog, Meteor picture quality**, in this order (CQ saves the channels and a plain combination; SatDump goes further):
-  1. 221 composite (channel 2 as red and green, channel 1 as blue) with automatic contrast.
-  2. Geometric correction for Earth curvature.
-  3. Borders and coastlines overlay, using the orbit (TLE) and the time of the pass.
+- **Meteor picture quality** (in `decode --image-dir`; not in the live `SIMG` stream):
+  1. Done: 221 composite (channel 2 as red and green, channel 1 as blue) with automatic contrast.
+  2. Done: geometric correction for Earth curvature.
+  3. Done: borders and coastlines overlay from the TLE and the time of the pass (`--tle`). The imager's angles are fitted on one N2-4 pass; other passes and N2-3 are not checked.
 - Native NOAA APT -> PNG (zero Python/PIL).
 - Native Meteor-M2 LRPT (OQPSK 72k/80k → Viterbi K=7 → RS(255,223) → CCSDS CADU → MSU-MR JPEG/MCU → geometric correction → PNG + live `SIMG` streaming).
 - **Gate**: ≥95% CADU count parity vs SatDump across ≥5 real Meteor-M2 3/4 passes.
