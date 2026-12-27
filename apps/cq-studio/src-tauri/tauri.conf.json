@@ -28,6 +28,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/cq-sentinel"]
+    "externalBin": ["binaries/cq-sentinel"],
+    "linux": {
+      "deb": { "depends": ["curl"] },
+      "rpm": { "depends": ["curl"] }
+    }
   }
 }

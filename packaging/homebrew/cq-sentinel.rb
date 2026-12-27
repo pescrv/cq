@@ -7,6 +7,9 @@ class CqSentinel < Formula
   version "__VERSION__"
   license "AGPL-3.0-or-later"
 
+  # `serve` fetches satellite elements with it.
+  uses_from_macos "curl"
+
   on_macos do
     on_arm do
       url "https://github.com/pescrv/cq/releases/download/v#{version}/cq-sentinel-#{version}-aarch64-apple-darwin.tar.gz"

@@ -43,12 +43,6 @@ export const SMETER_DECAY_PROFILES: Record<SMeterDecayMode, SMeterDecayProfile> 
   },
 };
 
-export const SMETER_DECAY_PROFILE_LIST: readonly SMeterDecayProfile[] = [
-  SMETER_DECAY_PROFILES.fast,
-  SMETER_DECAY_PROFILES.medium,
-  SMETER_DECAY_PROFILES.slow,
-];
-
 /** Narrow an unknown value to a supported `SMeterDecayMode`. */
 export function isSMeterDecayMode(value: unknown): value is SMeterDecayMode {
   return value === "fast" || value === "medium" || value === "slow";
@@ -85,18 +79,4 @@ export function stepPeakHoldWithProfile(
 ): number | null {
   const profile = getSMeterDecayProfile(mode);
   return stepPeakHoldDb(currentPeakDb, sampleDb, profile.decayDbPerTick, minDb);
-}
-
-/**
- * Reset the held peak to the current finite live sample (clamped to `minDb`),
- * or `null` when no finite sample is currently available.
- */
-export function resetPeakHoldDb(
-  sampleDb: number | null | undefined,
-  minDb = S_METER_MIN_DBFS,
-): number | null {
-  if (sampleDb === null || sampleDb === undefined || !Number.isFinite(sampleDb)) {
-    return null;
-  }
-  return Math.max(minDb, sampleDb);
 }

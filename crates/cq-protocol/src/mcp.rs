@@ -176,16 +176,16 @@ pub fn curated_mcp_tools() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "rf_satellite".to_string(),
-            description: "Compute SGP4 pass predictions from caller-supplied TLE elements (current within 14 days). action='capture' is not yet implemented over MCP.".to_string(),
+            description: "Compute SGP4 pass predictions for Meteor-M N2-3 (57166) or N2-4 (59051), 137.9 MHz, from caller-supplied TLE elements (current within 14 days) and location. action='capture' is not yet implemented over MCP.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["predict", "capture"] },
-                    "satellite": { "type": "string", "description": "Satellite name or NORAD ID to select from tle (e.g. METEOR-M2 3, NOAA 19)." },
+                    "satellite": { "type": "string", "description": "Satellite name or NORAD ID to select from tle (e.g. METEOR-M2 3, 59051)." },
                     "tle": { "type": "string", "description": "Required for predict: two- or three-line TLE text (this server does not download or store TLEs)." },
-                    "latDeg": { "type": "number", "minimum": -90, "maximum": 90, "description": "Observer latitude in degrees (default 40.4168)." },
-                    "lonDeg": { "type": "number", "minimum": -180, "maximum": 180, "description": "Observer longitude in degrees (default -3.7038)." },
-                    "altM": { "type": "number", "minimum": -9000, "maximum": 9000, "description": "Observer altitude in meters (default 667)." },
+                    "latDeg": { "type": "number", "minimum": -90, "maximum": 90, "description": "Observer latitude in degrees. Required for predict." },
+                    "lonDeg": { "type": "number", "minimum": -180, "maximum": 180, "description": "Observer longitude in degrees. Required for predict." },
+                    "altM": { "type": "number", "minimum": -9000, "maximum": 9000, "description": "Observer altitude in meters (default 0)." },
                     "minElevationDeg": { "type": "number", "minimum": 0, "maximum": 90, "description": "Minimum pass elevation in degrees (default 10)." }
                 },
                 "required": ["action"]

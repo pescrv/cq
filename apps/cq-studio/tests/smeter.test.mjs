@@ -4,22 +4,20 @@ import { S_METER_MIN_DBFS, S_METER_PEAK_DECAY_DB } from "../src/lib/signal.ts";
 import {
   DEFAULT_SMETER_DECAY_MODE,
   SMETER_DECAY_PROFILES,
-  SMETER_DECAY_PROFILE_LIST,
   getSMeterDecayProfile,
   getSMeterDecayRateDbPerSec,
   isSMeterDecayMode,
-  resetPeakHoldDb,
   stepPeakHoldWithProfile,
 } from "../src/lib/smeter.ts";
 
 describe("SMeter decay profiles", () => {
   it("defines Fast, Medium, and Slow profiles in strictly descending decay rate", () => {
     assert.deepEqual(
-      SMETER_DECAY_PROFILE_LIST.map((p) => p.id),
+      Object.values(SMETER_DECAY_PROFILES).map((p) => p.id),
       ["fast", "medium", "slow"],
     );
     assert.deepEqual(
-      SMETER_DECAY_PROFILE_LIST.map((p) => p.label),
+      Object.values(SMETER_DECAY_PROFILES).map((p) => p.label),
       ["Fast", "Medium", "Slow"],
     );
     assert.equal(DEFAULT_SMETER_DECAY_MODE, "medium");
@@ -77,17 +75,5 @@ describe("stepPeakHoldWithProfile", () => {
   it("falls back safely to medium profile when given an unknown mode", () => {
     const next = stepPeakHoldWithProfile(-60, -90, "unknown");
     assert.ok(Math.abs(next - (-60 - SMETER_DECAY_PROFILES.medium.decayDbPerTick)) < 1e-9);
-  });
-});
-
-describe("resetPeakHoldDb", () => {
-  it("resets to current finite sample clamped to minDb, or null otherwise", () => {
-    assert.equal(resetPeakHoldDb(-68.5), -68.5);
-    assert.equal(resetPeakHoldDb(-140), S_METER_MIN_DBFS);
-    assert.equal(resetPeakHoldDb(-140, -100), -100);
-    assert.equal(resetPeakHoldDb(null), null);
-    assert.equal(resetPeakHoldDb(undefined), null);
-    assert.equal(resetPeakHoldDb(Number.NaN), null);
-    assert.equal(resetPeakHoldDb(Number.POSITIVE_INFINITY), null);
   });
 });

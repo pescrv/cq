@@ -46,7 +46,7 @@ describe("seek on a real FM recording", () => {
 
   it("walks the band station by station and never lands between channels", () => {
     const found = findStations(averaged(frames), "WFM");
-    const guard = seekGuardHz("WFM", 180_000);
+    const guard = seekGuardHz("WFM", 180_000, fm.centerFreqHz);
     const up = [];
     for (let f = 96_900_000; f !== null; f = nextStation(found, f, 1, guard)) up.push(f);
     assert.deepEqual(up, found);
@@ -54,6 +54,24 @@ describe("seek on a real FM recording", () => {
     const down = [];
     for (let f = up.at(-1); f !== null; f = nextStation(found, f, -1, guard)) down.push(f);
     assert.deepEqual(down, [...found].reverse());
+  });
+});
+
+describe("seek in a narrow mode over broadcast FM", () => {
+  const frames = fm.frames.map((bins) => ({
+    bins,
+    centerFreqHz: fm.centerFreqHz,
+    sampleRateHz: fm.sampleRateHz,
+  }));
+
+  it("stops on station centres, not on their edges", () => {
+    const sp = averaged(frames);
+    const wfm = findStations(sp, "WFM");
+    for (const mode of ["NFM", "AM", "USB"]) {
+      assert.deepEqual(findStations(sp, mode), wfm, mode);
+      assert.equal(seekGuardHz(mode, 12_500, 97_700_000), seekGuardHz("WFM", 180_000, 97_700_000));
+    }
+    assert.ok(seekHops(107_000_000, RATE, 1)[0] < 90e6);
   });
 });
 
@@ -92,7 +110,7 @@ describe("SpectrumAverager", () => {
 
 describe("seekHops", () => {
   it("covers broadcast FM once, wrapping at the band edge", () => {
-    const hops = seekHops("WFM", 107_000_000, RATE, 1);
+    const hops = seekHops(107_000_000, RATE, 1);
     assert.ok(hops.every((h) => h >= 87.5e6 && h <= 108e6));
     assert.ok(hops[0] < 90e6);
     const seen = [107_000_000, ...hops].sort((x, y) => x - y);
@@ -100,7 +118,7 @@ describe("seekHops", () => {
   });
 
   it("goes a bounded distance elsewhere", () => {
-    const hops = seekHops("NFM", 145_000_000, RATE, -1);
+    const hops = seekHops(145_000_000, RATE, -1);
     assert.equal(hops.length, 10);
     assert.ok(hops[0] < 145_000_000 && hops[9] < hops[0]);
   });

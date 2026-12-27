@@ -39,6 +39,7 @@ import { formatFreqShortMhz, type BookmarkEntry } from "./lib/bookmarks";
 import { parseRetryDelayMs } from "./lib/connectionHealth";
 import { describePayload, tidyError } from "./lib/describe";
 import { loadQth, saveQth, type Qth } from "./lib/qth";
+import { loadSession, saveSession } from "./lib/session";
 import { addFrame, type History } from "./lib/tracks";
 import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
 import {
@@ -48,13 +49,7 @@ import {
   seekGuardHz,
   seekHops,
 } from "./lib/seek";
-import {
-  DEFAULT_SYNC_RATE_HZ,
-  SYNC_RATE_PRESETS,
-  computeSyncIntervalMs,
-  shouldSendSync,
-  type SyncRateHz,
-} from "./lib/syncLoop";
+import { SYNC_INTERVAL_MS, shouldSendSync } from "./lib/syncLoop";
 import { DEFAULT_TUNING_STEP_HZ, formatStepLabel } from "./lib/tuningSteps";
 import {
   buildDiagnosticsSnapshot,
@@ -169,7 +164,6 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [frameCount, setFrameCount] = useState(0);
   const [thinStream, setThinStream] = useState(false);
-  const [syncRateHz, setSyncRateHz] = useState<SyncRateHz>(DEFAULT_SYNC_RATE_HZ);
   const [waterfallFrozen, setWaterfallFrozen] = useState(false);
   const [stepHz, setStepHz] = useState(DEFAULT_TUNING_STEP_HZ);
   const [bookmarkFormOpen, setBookmarkFormOpen] = useState(false);
@@ -259,18 +253,20 @@ export default function App() {
     }
   }, []);
 
-  const handleConnect = () => {
+  const connect = (url: string) => {
     setSettingsOpen(false);
     clientRef.current?.disconnect();
     setLastError(null);
     resumeAudioRef.current = false;
     interruptedRef.current = false;
 
-    const validatedUrl = validateWsUrl(wsUrl);
+    // Another server replaces the remembered one only once it has answered.
+    if (loadSession(window.localStorage) !== url.trim()) saveSession(window.localStorage, null);
+    const validatedUrl = validateWsUrl(url);
     if (!validatedUrl) {
       setConnState("error");
       setConnDetail("invalid URL");
-      setLastError(`Invalid WebSocket URL "${wsUrl}". Use ws:// or wss://.`);
+      setLastError(`Invalid WebSocket URL "${url}". Use ws:// or wss://.`);
       return;
     }
 
@@ -285,6 +281,7 @@ export default function App() {
           setConnState(state);
           setConnDetail(detail ?? "");
           if (state === "connected") {
+            saveSession(window.localStorage, validatedUrl);
             setLastError(null);
             void (async () => {
               try {
@@ -363,7 +360,20 @@ export default function App() {
     client.connect();
   };
 
+  const handleConnect = () => connect(wsUrl);
+
+  // A reload takes up the connection it had. Connecting only reads the radio's state.
+  useEffect(() => {
+    const url = loadSession(window.localStorage);
+    if (url === null) return;
+    setWsUrl(url);
+    connect(url);
+    // Once per page load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleDisconnect = () => {
+    saveSession(window.localStorage, null);
     clientRef.current?.disconnect();
     clientRef.current = null;
     setSettingsOpen(false);
@@ -490,9 +500,7 @@ export default function App() {
   isSimulatedRef.current = isSimulated;
 
   useEffect(() => {
-    const intervalMs = computeSyncIntervalMs(syncRateHz);
     if (
-      intervalMs === null ||
       !shouldSendSync({
         connected: isConnected,
         running: isSourceRunning,
@@ -506,10 +514,10 @@ export default function App() {
       const client = clientRef.current;
       if (!client) return;
       client.sendSync();
-    }, intervalMs);
+    }, SYNC_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
-  }, [isConnected, isSourceRunning, waterfallFrozen, syncRateHz]);
+  }, [isConnected, isSourceRunning, waterfallFrozen]);
 
   useEffect(() => {
     if (!isConnected) return;
@@ -656,7 +664,11 @@ export default function App() {
     const vfo = engineState.selectedVfo;
     const offsetHz = activeVfo?.offset ?? 0;
     const mode = engineState.radio.mode ?? "NFM";
-    const guardHz = seekGuardHz(mode, activeVfo?.bandwidth ?? engineState.radio.bandwidth ?? 0);
+    const guardHz = seekGuardHz(
+      mode,
+      activeVfo?.bandwidth ?? engineState.radio.bandwidth ?? 0,
+      centerFreq + offsetHz,
+    );
     const startHz = centerFreq;
     let moved = false;
     try {
@@ -666,7 +678,7 @@ export default function App() {
         return;
       }
       let target = nextStation(findStations(here, mode), startHz + offsetHz, direction, guardHz);
-      const hops = seekHops(mode, startHz, here.sampleRateHz, direction);
+      const hops = seekHops(startHz, here.sampleRateHz, direction);
       for (const centerHz of hops) {
         if (target !== null || cancelled) break;
         moved = true;
@@ -1022,32 +1034,6 @@ export default function App() {
         <ThemeControl />
 
         <DiagnosticsBar snapshot={diagnosticsSnapshot} />
-
-        <section className="settings-section" aria-label="Sync">
-          <h3>State refresh</h3>
-          <div className="settings-row">
-            <button
-              type="button"
-              className="btn btn-xs"
-              disabled={!isConnected}
-              onClick={() => clientRef.current?.requestSync()}
-            >
-              Now
-            </button>
-            <select
-              className="select-mono"
-              aria-label="Live SYNC refresh rate"
-              value={syncRateHz}
-              onChange={(e) => setSyncRateHz(Number(e.target.value) as SyncRateHz)}
-            >
-              {SYNC_RATE_PRESETS.map((preset) => (
-                <option key={preset.rateHz} value={preset.rateHz}>
-                  {preset.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </section>
 
         <section className="settings-section" aria-label="Keyboard shortcuts">
           <h3>Keyboard Shortcuts</h3>

@@ -1,5 +1,3 @@
-import type { ConnectionState } from "../bridge/types";
-
 export type HealthTier = "good" | "warn" | "poor" | "unknown";
 export type AudioHealthTier = "idle" | "muted" | "good" | "warn" | "poor";
 
@@ -77,38 +75,6 @@ export function parseRetryDelayMs(detail: string | null | undefined): number | n
   if (!match) return null;
   const value = Number(match[1]);
   return Number.isFinite(value) && value >= 0 ? value : null;
-}
-
-/**
- * Format remaining reconnect backoff time in milliseconds for compact UI display.
- */
-export function formatReconnectCountdown(remainingMs: number | null | undefined): string {
-  if (
-    remainingMs === null ||
-    remainingMs === undefined ||
-    !Number.isFinite(remainingMs) ||
-    remainingMs <= 0
-  ) {
-    return "retrying now";
-  }
-  if (remainingMs < 1000) {
-    return `${Math.round(remainingMs)} ms`;
-  }
-  return `${(remainingMs / 1000).toFixed(1)}s`;
-}
-
-/**
- * Build the compact header badge label for the current WebSocket connection state.
- */
-export function formatConnectionBadgeLabel(
-  state: ConnectionState,
-  detail: string,
-  retryRemainingMs?: number | null,
-): string {
-  if (state === "reconnecting" && retryRemainingMs !== undefined && retryRemainingMs !== null) {
-    return `RECONNECTING · ${formatReconnectCountdown(retryRemainingMs)}`;
-  }
-  return `${state.toUpperCase()}${detail ? ` · ${detail}` : ""}`;
 }
 
 function formatSampleRate(sampleRateHz: number): string {

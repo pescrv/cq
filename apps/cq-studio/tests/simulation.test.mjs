@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  formatSimulatedBannerText,
   isSimulatedEngineState,
 } from "../src/lib/simulation.ts";
 
@@ -53,15 +52,5 @@ describe("isSimulatedEngineState", () => {
       isSimulatedEngineState({ ...baseState, selectedSource: "sim" }),
       true,
     );
-  });
-});
-
-describe("formatSimulatedBannerText", () => {
-  it("clearly warns that simulated IQ is not live antenna RF data", () => {
-    const text = formatSimulatedBannerText("sim:0");
-    assert.match(text, /Synthetic IQ/i);
-    assert.match(text, /NOT live RF/i);
-    assert.match(text, /sim:0/);
-    assert.match(text, /--device rtl_tcp:\/\//);
   });
 });

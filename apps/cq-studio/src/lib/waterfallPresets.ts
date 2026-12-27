@@ -45,10 +45,10 @@ export const WATERFALL_COLORMAPS: readonly WaterfallColormapMeta[] = [
 ];
 
 export const WATERFALL_RANGE_PRESETS: readonly WaterfallRangePreset[] = [
-  { id: "wide", label: "Wide (-120..-20)", minDb: -120, maxDb: -20 },
-  { id: "standard", label: "Standard (-110..-10)", minDb: -110, maxDb: -10 },
-  { id: "strong", label: "Strong (-90..0)", minDb: -90, maxDb: 0 },
-  { id: "weak", label: "Weak (-130..-50)", minDb: -130, maxDb: -50 },
+  { id: "wide", label: "Wide", minDb: -120, maxDb: -20 },
+  { id: "standard", label: "Standard", minDb: -110, maxDb: -10 },
+  { id: "strong", label: "Strong", minDb: -90, maxDb: 0 },
+  { id: "weak", label: "Weak", minDb: -130, maxDb: -50 },
 ];
 
 export const DB_RANGE_MIN_LIMIT = -200;

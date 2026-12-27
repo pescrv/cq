@@ -78,6 +78,8 @@ cq-sentinel serve --port 5259 --device rtl_tcp://127.0.0.1:1234 --freq 100000000
 
 With `--device sim`, `serve` receives nothing at its default tuning: the simulator's NFM carrier is 12.5 kHz above the centre. The empty channel is muted by the NFM demodulator, so audio and WAV recordings are all zeros until the VFO is moved there (`vfo.setOffset` 12500; `rigctl F` retunes the centre and the carrier moves with it). The same muting can affect an empty NFM channel on a real receiver.
 
+`serve` needs `curl` on the `PATH` at run time to fetch satellite orbital elements (preinstalled on macOS and Windows 10 or later; the `.deb` and `.rpm` packages depend on it). Without it, satellite passes report that error and everything else works.
+
 Planned, not implemented: `scan --band`, `sat predict`, positional ranges or decoder names, `bench`, MCP over HTTP, OGG/Opus output.
 
 ## Architecture

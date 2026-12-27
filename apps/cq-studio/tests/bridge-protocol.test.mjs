@@ -703,7 +703,7 @@ describe("CqBridgeClient JSON-RPC framing and transport behavior", () => {
     );
 
     // 5. SYNC magic frame
-    client.requestSync();
+    client.sendSync();
     assert.deepEqual(Array.from(ws.sent[4]), [0x53, 0x59, 0x4e, 0x43]);
 
     // 6. Unsolicited event routing

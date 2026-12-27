@@ -14,11 +14,3 @@ export function isSimulatedEngineState(
   const source = state.selectedSource?.trim().toLowerCase();
   return Boolean(source && (source === "sim" || source.startsWith("sim:")));
 }
-
-/**
- * Human-readable warning shown whenever Studio displays simulated RF data.
- */
-export function formatSimulatedBannerText(source?: string | null): string {
-  const sourceLabel = source?.trim() ? ` (${source.trim()})` : "";
-  return `Synthetic IQ test data${sourceLabel} — NOT live RF from an antenna. Pass --device rtl_tcp://host:port or --device sigmf://path to cq-sentinel serve for real or recorded signals.`;
-}

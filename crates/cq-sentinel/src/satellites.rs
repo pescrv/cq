@@ -13,15 +13,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cq_engine::{predict_passes, CachedTle, ObserverLocation, Tle, TleDiskCache};
 use serde::Serialize;
 
-struct Satellite {
-    norad_id: u32,
-    name: &'static str,
-    freq_hz: u64,
+pub struct Satellite {
+    pub norad_id: u32,
+    pub name: &'static str,
+    pub freq_hz: u64,
 }
 
 /// The satellites with a 137 MHz picture downlink that CQ decodes: Meteor-M LRPT. The NOAA APT
 /// satellites were retired in 2025.
-const SATELLITES: [Satellite; 2] = [
+pub const SATELLITES: [Satellite; 2] = [
     Satellite {
         norad_id: 57166,
         name: "Meteor-M N2-3",

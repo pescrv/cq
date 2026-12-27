@@ -29,6 +29,7 @@ use crate::frontend::{
     AUDIO_RATE_HZ,
 };
 use crate::input::{open_decode_input, open_device, DecodedInput, DeviceUri};
+use crate::satellites::SATELLITES;
 
 /// Discovery record written by `cq-sentinel serve` and auto-attached by `cq-sentinel mcp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +246,29 @@ fn predict_for(args: &Value, min_el_deg: f64) -> Result<Value, String> {
                 .ok_or("invalid satellite: expected a name or NORAD ID")?,
         ),
     };
+    let coord = |name: &str, limit: f64| match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite() && x.abs() <= limit)
+            .map(Some)
+            .ok_or_else(|| format!("invalid {name}: expected a number within +/-{limit}")),
+    };
+    let (Some(lat_deg), Some(lon_deg)) = (coord("latDeg", 90.0)?, coord("lonDeg", 180.0)?) else {
+        return Err("no observer location: pass latDeg and lonDeg".to_string());
+    };
+    let observer = ObserverLocation {
+        lat_deg,
+        lon_deg,
+        alt_m: coord("altM", 9_000.0)?.unwrap_or(0.0),
+    };
+    // A listed name may be spelled unlike the one in the TLE ("METEOR-M2 3").
+    let wanted = satellite.as_deref().map(|wanted| {
+        SATELLITES
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(wanted.trim()))
+            .map_or_else(|| wanted.to_string(), |s| s.norad_id.to_string())
+    });
     let text = args.get("tle").and_then(Value::as_str).ok_or_else(|| {
         format!(
             "no current orbital elements for '{}': this server does not download or store TLEs; \
@@ -252,21 +276,23 @@ fn predict_for(args: &Value, min_el_deg: f64) -> Result<Value, String> {
             satellite.as_deref().unwrap_or("any satellite")
         )
     })?;
-    let tle = select_tle(text, satellite.as_deref())?;
+    let tle = select_tle(text, wanted.as_deref())?;
+    let listed = SATELLITES
+        .iter()
+        .find(|s| s.norad_id == tle.norad_id)
+        .ok_or_else(|| {
+            let known: Vec<String> = SATELLITES
+                .iter()
+                .map(|s| format!("{} ({})", s.name, s.norad_id))
+                .collect();
+            format!(
+                "NORAD {} is not a satellite CQ receives: {}",
+                tle.norad_id,
+                known.join(", ")
+            )
+        })?;
     let start = now_unix_s();
     let warning = check_tle_age(&tle, start)?;
-    let coord = |name: &str, default: f64, limit: f64| match args.get(name) {
-        None => Ok(default),
-        Some(v) => v
-            .as_f64()
-            .filter(|x| x.is_finite() && x.abs() <= limit)
-            .ok_or_else(|| format!("invalid {name}: expected a number within +/-{limit}")),
-    };
-    let observer = ObserverLocation {
-        lat_deg: coord("latDeg", 40.4168, 90.0)?,
-        lon_deg: coord("lonDeg", -3.7038, 180.0)?,
-        alt_m: coord("altM", 667.0, 9_000.0)?,
-    };
     let passes = predict_passes(
         &tle,
         observer,
@@ -274,7 +300,7 @@ fn predict_for(args: &Value, min_el_deg: f64) -> Result<Value, String> {
         start + HOURS * 3600.0,
         30.0,
         min_el_deg,
-        137_100_000.0,
+        listed.freq_hz as f64,
     )
     .map_err(|e| format!("prediction failed: {e}"))?;
     Ok(json!({
@@ -2289,7 +2315,9 @@ mod tests {
             &json!({
                 "action": "predict",
                 "minElevationDeg": 0.0,
-                "tle": sample_tle_at(now_unix_s()),
+                "latDeg": 40.0,
+                "lonDeg": -3.7,
+                "tle": meteor_tle_at(now_unix_s()),
             }),
         );
         assert!(!is_err);
@@ -2335,42 +2363,79 @@ mod tests {
         }
     }
 
-    #[test]
-    fn satellite_prediction_honours_the_requested_satellite() {
-        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
-        let mut predict = |args: &Value| call_tool(&mut server, 1, "rf_satellite", args);
-        let fresh = sample_tle_at(now_unix_s());
+    /// The sample orbit under the catalogue number and name of Meteor-M N2-3.
+    fn meteor_tle_at(epoch_unix_s: f64) -> String {
+        let sample = sample_tle_at(epoch_unix_s);
+        let lines = sample.lines().skip(1).map(|line| {
+            let body = line[..68].replacen("33591", "57166", 1);
+            let sum: u32 = body
+                .chars()
+                .map(|c| c.to_digit(10).unwrap_or(u32::from(c == '-')))
+                .sum();
+            format!("{body}{}", sum % 10)
+        });
+        std::iter::once("METEOR-M2 3".to_string())
+            .chain(lines)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 
-        for sat in ["METEOR-M2 3", "NOAA 19"] {
-            let (_, payload, is_err) = predict(&json!({ "action": "predict", "satellite": sat }));
+    #[test]
+    fn satellite_prediction_honours_the_requested_satellite_and_location() {
+        let mut server = McpServer::new(McpSafetyMode::RxOnly, None);
+        let mut predict = |mut args: Value, at: Option<(f64, f64)>| {
+            args["action"] = json!("predict");
+            if let Some((lat, lon)) = at {
+                args["latDeg"] = json!(lat);
+                args["lonDeg"] = json!(lon);
+            }
+            call_tool(&mut server, 1, "rf_satellite", &args)
+        };
+        let here = Some((40.0, -3.7));
+        let fresh = meteor_tle_at(now_unix_s());
+        let error = |payload: &Value| payload["error"].as_str().unwrap_or("").to_string();
+
+        for at in [None, Some((40.0, f64::NAN))] {
+            let (_, payload, is_err) = predict(json!({ "tle": fresh }), at);
             assert!(is_err);
-            assert!(payload["error"].as_str().unwrap_or("").contains(sat));
-            assert!(payload.get("passes").is_none());
+            assert!(error(&payload).contains("latDeg and lonDeg"), "{payload}");
         }
 
-        let (_, payload, is_err) =
-            predict(&json!({ "action": "predict", "satellite": "METEOR-M2 3", "tle": fresh }));
+        let (_, payload, is_err) = predict(json!({ "satellite": "METEOR-M2 3" }), here);
+        assert!(is_err);
+        assert!(error(&payload).contains("METEOR-M2 3"), "{payload}");
+
+        let (_, payload, is_err) = predict(json!({ "satellite": "NOAA 19", "tle": fresh }), here);
         assert!(is_err, "{payload}");
 
-        let stale = sample_tle_at(now_unix_s() - 60.0 * 86_400.0);
-        let (_, payload, is_err) =
-            predict(&json!({ "action": "predict", "satellite": "NOAA 19", "tle": stale }));
+        let (_, payload, is_err) = predict(json!({ "tle": sample_tle_at(now_unix_s()) }), here);
         assert!(is_err);
-        assert!(payload["error"].as_str().unwrap_or("").contains("epoch"));
+        assert!(error(&payload).contains("Meteor-M N2-4"), "{payload}");
+
+        let stale = meteor_tle_at(now_unix_s() - 60.0 * 86_400.0);
+        let (_, payload, is_err) = predict(json!({ "tle": stale }), here);
+        assert!(is_err);
+        assert!(error(&payload).contains("epoch"), "{payload}");
 
         let before = now_unix_s();
-        let (_, payload, is_err) =
-            predict(&json!({ "action": "predict", "satellite": "noaa 19", "tle": fresh }));
-        assert!(!is_err, "{payload}");
-        assert_eq!(payload["noradId"], 33_591);
-        let passes = payload["passes"].as_array().expect("passes");
-        assert_ne!(passes, &[] as &[Value]);
-        for pass in passes {
-            let los = pass["los_unix_s"].as_f64().expect("los_unix_s");
-            assert!(
-                los >= before - 1.0 && los <= before + 25.0 * 3_600.0,
-                "{pass}"
+        for name in ["meteor-m2 3", "Meteor-M N2-3", "57166"] {
+            let (_, payload, is_err) = predict(
+                json!({ "satellite": name, "tle": fresh, "minElevationDeg": 0.0 }),
+                here,
             );
+            assert!(!is_err, "{payload}");
+            assert_eq!(payload["noradId"], 57_166);
+            assert_eq!(payload["observer"]["lat_deg"], 40.0);
+            let passes = payload["passes"].as_array().expect("passes");
+            assert_ne!(passes, &[] as &[Value]);
+            for pass in passes {
+                assert_eq!(pass["downlink_freq_hz"], 137_900_000.0, "{pass}");
+                let los = pass["los_unix_s"].as_f64().expect("los_unix_s");
+                assert!(
+                    los >= before - 1.0 && los <= before + 25.0 * 3_600.0,
+                    "{pass}"
+                );
+            }
         }
     }
 

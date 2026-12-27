@@ -65,7 +65,7 @@ Shipped in `curated_mcp_tools()` (`crates/cq-protocol/src/mcp.rs`) and handled b
 | `rf_identify_signal` | OBW, PAPR, CTCSS/RDS, Auto-ID, candidate decoders. |
 | `rf_decode` | Runs clean-room decoder; returns deduplicated table (`<= 4 KB`). |
 | `rf_listen` | Squelched demod to WAV/OGG clip path + SNR/CTCSS/RDS metrics. |
-| `rf_satellite` | SGP4 predictions or async Doppler capture (`job_id`). |
+| `rf_satellite` | SGP4 pass predictions for Meteor-M N2-3 / N2-4 (137.9 MHz); needs `latDeg`, `lonDeg` and TLE text. Capture is not implemented. |
 | `rf_job_status` / `rf_job_cancel` | Manage long-running operations without blocking stdio. |
 | `rf_tune` / `rf_vfo` / `rf_record_replay` / `rf_sentinel` / `rf_panel` | Control tuning, shared VFO slices, SigMF replay, watch config, and UI panel (`ui://cq-studio/panel`). |
 | `rf_tx_loopback` | Loopback / SigMF-only modulation test (zero RF emitted). |
