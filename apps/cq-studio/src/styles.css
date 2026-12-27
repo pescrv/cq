@@ -1364,6 +1364,14 @@ td.message {
   flex: 1;
 }
 
+.conn-form .token-input {
+  width: 100px;
+}
+
+.settings-section .conn-form .token-input {
+  flex: 0 0 100px;
+}
+
 .panel-simg .simg-stage {
   cursor: zoom-in;
 }

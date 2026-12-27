@@ -78,6 +78,7 @@ On launch, the Tauri Rust host performs **attach-or-spawn**:
    cq-sentinel serve --host 127.0.0.1 --port 5259 --rigctl-host 127.0.0.1 --rigctl-port 4532 --json
    ```
    Optional flags supported by `cq-sentinel serve` (`crates/cq-sentinel/src/main.rs`): `--no-rigctl`, `--thin-stream`, `--session <path>`. Passing `--json` emits one `SessionInfo` JSON line on stdout as soon as both sockets are bound (supports `--port 0` / `--rigctl-port 0` ephemeral ports).
+   Access: the webview's own origin is accepted. A token is only needed if `CQ_SERVE_TOKEN` is set in the sidecar's environment; see [Access control](../guides/remote-pi-thin-stream.md#access-control).
 3. **Wait for readiness:** Poll `bridge.ping` (exponential backoff: `50 ms`, `100 ms`, `200 ms`, `400 ms`, timeout `5 s`) until `{ "id": 1, "ok": true, "result": { "pong": true, "clients": 1, "uptimeMs": ..., "port": 5259 } }` is returned.
 4. **Hydrate UI state:** Call `engine.getState` once on WebSocket connect to receive the full `BridgeRemoteState` snapshot (`running`, `centerFreq`, `sampleRate`, `viewBandwidth`, `viewOffset`, `fftMin`, `fftMax`, `selectedVfo`, `sources`, `selectedSource`, `audioStreaming`, `audioVfo`, `vfos`, `radio`, `decoders`, `replay`, `sigmf`, `rigctl`, `recorder`, `tx`; `hardwareSchema` is optional and currently omitted in `SimDevice` serve mode).
 

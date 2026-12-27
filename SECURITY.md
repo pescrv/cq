@@ -18,6 +18,6 @@ CQ is designed primarily as a receive, monitoring, and analysis instrument. Any 
 ## Supply Chain & Network Security
 
 - Zero telemetry and zero mandatory cloud accounts.
-- `cq-sentinel serve` binds to `127.0.0.1` by default; exposing Thin-Stream over LAN or Tailscale requires explicit configuration.
+- `cq-sentinel serve` binds to `127.0.0.1` by default; exposing Thin-Stream over LAN or Tailscale requires explicit configuration and a token (`CQ_SERVE_TOKEN`). Browser pages from origins other than loopback, the desktop app or `--allow-origin` are refused. `rigctl` has no authentication and stays on loopback unless `--allow-unauthenticated-rigctl` is given.
 - Hardware-in-the-Loop (HIL) CI runners execute **only** on trusted maintainer tags/branches — never on untrusted external PRs.
 - Dependencies are audited with `cargo-deny` (`deny.toml`).

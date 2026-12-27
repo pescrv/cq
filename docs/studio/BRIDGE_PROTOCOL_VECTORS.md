@@ -20,6 +20,7 @@ Cross-language parity tests live in [`crates/cq-sentinel/tests/bridge_vectors.rs
 
 - **Default bind:** `ws://127.0.0.1:5259` (`--host`, `--port`).
 - **Handshake:** Pure-Rust RFC 6455 (`HTTP/1.1 101 Switching Protocols`, SHA-1 `Sec-WebSocket-Accept` with GUID `258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).
+- **Access:** `Origin`, when present, must be a loopback page, the Tauri app or `--allow-origin` (`403`). With `CQ_SERVE_TOKEN` set, offer the subprotocols `cq` and `cq.token.<token>` (the server selects `cq`) or send `Authorization: Bearer <token>` (`401`). Without it, `Host` must be a loopback name or `--allow-host` (`403`). See [Access control](../guides/remote-pi-thin-stream.md#access-control).
 - **Max frame size:** `16 MiB` (`16 * 1024 * 1024` bytes) in `crates/cq-sentinel/src/ws.rs`.
 - **Text frames (opcode `0x1`):** JSON-RPC requests (`BridgeRpcRequest`) and responses (`BridgeRpcResponse`).
 - **Binary frames (opcode `0x2`):**

@@ -54,6 +54,7 @@ Web preview: [`https://cq-studio.pabloescriva.com/`](https://cq-studio.pabloescr
    ```bash
    cq-sentinel serve --host 127.0.0.1 --port 5259 --rigctl-host 127.0.0.1 --rigctl-port 4532 --device rtl_tcp://127.0.0.1:1234 --freq 100000000 --json
    ```
+   The hosted web preview connecting to this local `serve` also needs `--allow-origin https://cq-studio.pabloescriva.com`. If `serve` was started with `CQ_SERVE_TOKEN`, type the token in Studio's *Token* field. See [Access control](../../docs/guides/remote-pi-thin-stream.md#access-control).
 2. Install frontend dependencies and launch the Vite dev server (browser-only preview against `:5259`):
    ```bash
    cd apps/cq-studio

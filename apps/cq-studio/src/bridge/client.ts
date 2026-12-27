@@ -14,6 +14,7 @@ import {
   SYNC_FRAME_BYTES,
   shouldSendSync,
 } from "../lib/syncLoop";
+import { isValidToken, tokenProtocols } from "../lib/token";
 import { LOCAL_DEFAULT_WS_URL, validateWsUrl } from "../lib/wsUrl";
 import type {
   BinaryFrameMagic,
@@ -278,6 +279,8 @@ export interface CqBridgeClientCallbacks {
 
 export interface CqBridgeClientOptions {
   url?: string;
+  /** Sent as a subprotocol to a server that requires it. */
+  token?: string;
   reconnect?: boolean;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
@@ -295,6 +298,7 @@ const DEFAULT_WS_URL = LOCAL_DEFAULT_WS_URL;
 export class CqBridgeClient {
   private ws: WebSocket | null = null;
   private readonly url: string;
+  private readonly token: string;
   private readonly shouldReconnect: boolean;
   private readonly initialBackoffMs: number;
   private readonly maxBackoffMs: number;
@@ -310,6 +314,7 @@ export class CqBridgeClient {
   constructor(callbacks: CqBridgeClientCallbacks = {}, options: CqBridgeClientOptions = {}) {
     this.callbacks = callbacks;
     this.url = options.url ?? DEFAULT_WS_URL;
+    this.token = options.token ?? "";
     this.shouldReconnect = options.reconnect ?? true;
     this.initialBackoffMs =
       options.initialBackoffMs !== undefined && Number.isFinite(options.initialBackoffMs)
@@ -341,6 +346,12 @@ export class CqBridgeClient {
       return;
     }
 
+    if (this.token && !isValidToken(this.token)) {
+      this.callbacks.onConnectionState?.("error", "invalid token");
+      this.callbacks.onError?.(new Error("Invalid token: use only A-Z a-z 0-9 - . _ ~"));
+      return;
+    }
+
     this.callbacks.onConnectionState?.(
       this.reconnectAttempt > 0 ? "reconnecting" : "connecting",
       validUrl,
@@ -348,7 +359,7 @@ export class CqBridgeClient {
 
     let ws: WebSocket;
     try {
-      ws = new WebSocket(validUrl);
+      ws = new WebSocket(validUrl, tokenProtocols(this.token));
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
       this.callbacks.onConnectionState?.("error", error.message);

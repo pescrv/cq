@@ -1,5 +1,6 @@
 //! `cq-sentinel` — Single-binary CLI, MCP server, autonomous watch daemon, and CQ Studio backend.
 
+mod access;
 mod cli_ops;
 mod doctor;
 mod frontend;
@@ -299,7 +300,22 @@ enum Commands {
         json: bool,
     },
     /// Start CQ Studio drop-in WebSocket + Thin-Stream backend and `rigctl` TCP server.
+    ///
+    /// Clients must present the token in the `CQ_SERVE_TOKEN` environment variable, if set.
+    /// Binding outside loopback requires it.
     Serve {
+        /// Also accept browser pages from this origin, e.g. `https://studio.example`
+        /// (repeatable). Loopback pages, the desktop app and clients without an `Origin` are
+        /// always accepted.
+        #[arg(long, value_name = "ORIGIN")]
+        allow_origin: Vec<String>,
+        /// Without a token, also accept this `Host` name, e.g. the name a reverse proxy uses
+        /// (repeatable). Loopback names are always accepted.
+        #[arg(long, value_name = "NAME")]
+        allow_host: Vec<String>,
+        /// Allow a non-loopback `--rigctl-host`. `rigctl` has no authentication.
+        #[arg(long)]
+        allow_unauthenticated_rigctl: bool,
         /// WebSocket bind host.
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
@@ -521,6 +537,9 @@ fn main() -> ExitCode {
             json: _,
         } => mcp::run_mcp_stdio(allow_loopback_tx, session, device.as_deref(), sample_rate),
         Commands::Serve {
+            allow_origin,
+            allow_host,
+            allow_unauthenticated_rigctl,
             host,
             port,
             rigctl_host,
@@ -533,6 +552,16 @@ fn main() -> ExitCode {
             session,
             json,
         } => serve::run_serve(serve::ServeConfig {
+            token: match access::token_from_env() {
+                Ok(token) => token,
+                Err(err) => {
+                    eprintln!("cq-sentinel serve: {err}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            allow_origins: allow_origin,
+            allow_hosts: allow_host,
+            allow_unauthenticated_rigctl,
             ws_host: host,
             ws_port: port,
             rigctl_host,

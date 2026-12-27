@@ -40,6 +40,7 @@ import { parseRetryDelayMs } from "./lib/connectionHealth";
 import { describePayload, tidyError } from "./lib/describe";
 import { loadQth, saveQth, type Qth } from "./lib/qth";
 import { loadSession, saveSession } from "./lib/session";
+import { loadToken, saveToken } from "./lib/token";
 import { addFrame, type History } from "./lib/tracks";
 import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
 import {
@@ -135,6 +136,7 @@ export default function App() {
   const wsPresets = useMemo(() => getWsEndpointPresets(), []);
   const [wsUrl, setWsUrl] = useState(() => resolveDefaultWsUrl());
   const selectedPreset = matchWsEndpointPreset(wsUrl, wsPresets);
+  const [token, setToken] = useState("");
   const [connState, setConnState] = useState<ConnectionState>("disconnected");
   const [connDetail, setConnDetail] = useState<string>("");
   const [pingRttMs, setPingRttMs] = useState<number | null>(null);
@@ -253,7 +255,7 @@ export default function App() {
     }
   }, []);
 
-  const connect = (url: string) => {
+  const connect = (url: string, typedToken: string) => {
     setSettingsOpen(false);
     clientRef.current?.disconnect();
     setLastError(null);
@@ -270,6 +272,9 @@ export default function App() {
       return;
     }
 
+    // A token typed now wins over the one remembered for this server in this tab.
+    const accessToken = typedToken.trim() || loadToken(() => window.sessionStorage, validatedUrl);
+
     radioRef.current = loadRadio(window.localStorage, validatedUrl);
     setRadio(radioRef.current);
     urlRef.current = validatedUrl;
@@ -282,6 +287,8 @@ export default function App() {
           setConnDetail(detail ?? "");
           if (state === "connected") {
             saveSession(window.localStorage, validatedUrl);
+            saveToken(() => window.sessionStorage, validatedUrl, accessToken);
+            setToken("");
             setLastError(null);
             void (async () => {
               try {
@@ -353,21 +360,21 @@ export default function App() {
           setLastError(err.message);
         },
       },
-      { url: validatedUrl },
+      { url: validatedUrl, token: accessToken },
     );
 
     clientRef.current = client;
     client.connect();
   };
 
-  const handleConnect = () => connect(wsUrl);
+  const handleConnect = () => connect(wsUrl, token);
 
   // A reload takes up the connection it had. Connecting only reads the radio's state.
   useEffect(() => {
     const url = loadSession(window.localStorage);
     if (url === null) return;
     setWsUrl(url);
-    connect(url);
+    connect(url, "");
     // Once per page load.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -805,6 +812,17 @@ export default function App() {
         spellCheck={false}
         disabled={!offline}
       />
+      {offline && (
+        <input
+          className="url-input token-input"
+          type="password"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          placeholder="Token"
+          aria-label="Access token"
+          autoComplete="off"
+        />
+      )}
       {offline && (
         <button type="submit" className="btn btn-primary">
           Connect
