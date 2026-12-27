@@ -15,6 +15,7 @@
 
 mod image;
 mod oqpsk;
+mod product;
 mod sync;
 
 use std::sync::OnceLock;
@@ -27,6 +28,7 @@ pub use image::{MsuMrImager, MsuMrLine, MsuMrOutput, SimgComposer, MSU_MR_CHANNE
 pub use oqpsk::{
     oqpsk_modulate_symbols, rrc_taps, OqpskDemodConfig, OqpskDemodulator, SymbolRate, RRC_ALPHA,
 };
+pub use product::composite_221;
 use sync::{Deinterleaver, Framer};
 
 /// CCSDS 32-bit Attached Sync Marker (`0x1ACFFC1D`).

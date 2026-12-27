@@ -174,7 +174,8 @@ enum Commands {
         /// recordings to their full length.
         #[arg(long)]
         duration_ms: Option<u64>,
-        /// Save received pictures in this directory, one PNG per channel (meteor-lrpt).
+        /// Save received pictures in this directory: one PNG per channel and, from channels 1
+        /// and 2, the 221 colour composite (meteor-lrpt).
         #[arg(long)]
         image_dir: Option<PathBuf>,
         /// List available decoders and their implementation status.
