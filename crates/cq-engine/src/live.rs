@@ -1217,13 +1217,7 @@ impl DspWorker {
         if retuned || channel != self.channel {
             self.channel = channel;
             self.chain = channel.and_then(|c| {
-                AudioChain::new(
-                    &c,
-                    block.iq.center_freq_hz,
-                    block.iq.sample_rate_hz,
-                    block.iq.samples.len(),
-                )
-                .ok()
+                AudioChain::new(&c, block.iq.center_freq_hz, block.iq.sample_rate_hz).ok()
             });
         }
     }

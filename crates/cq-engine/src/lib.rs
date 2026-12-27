@@ -1,11 +1,10 @@
 //! Control-plane engine orchestration, including honest `DeviceArbiter` lease management,
-//! multi-VFO channelizer fan-out, SGP4 pass prediction & sub-Hz Doppler scheduling,
+//! the live audio chain, SGP4 pass prediction & sub-Hz Doppler scheduling,
 //! `SigMF` v1.0.0 pre-trigger Instant Replay, autonomous `watch`, WAV/Opus recording,
 //! and supervised `TxPipeline`.
 
 pub mod audio_chain;
 pub mod bandplan;
-pub mod channelizer;
 pub mod live;
 pub mod recorder;
 pub mod replay;
@@ -19,16 +18,14 @@ use cq_protocol::{DeviceInfo, LeasePriority};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use audio_chain::{AudioChain, ChannelReading, ChannelSettings, LiveMode, LIVE_AUDIO_RATE_HZ};
+pub use audio_chain::{
+    AudioChain, ChannelReading, ChannelSettings, ChannelizerError, LiveMode, LIVE_AUDIO_RATE_HZ,
+};
 pub use bandplan::{
     BandAllocation, BandLookup, BandSegment, Bandplan, BandplanError, BandplanMeta, RepeaterEntry,
     RepeaterMatch, UtilityService, DEFAULT_REPEATER_TOLERANCE_HZ,
 };
 
-pub use channelizer::{
-    within_usable_passband, ChannelizerError, MultiVfoChannelizer, VfoChannelConfig,
-    VfoChannelOptions, VfoDemodKind, VfoOutput,
-};
 pub use live::{
     AudioChunk, AudioSubscription, ChannelStatus, DiskStatus, IqChunk, IqSubscription, LiveError,
     LiveFrame, LiveHandle, LivePipeline, LiveSource, LiveStats, LiveStatus, RecordingInfo,
@@ -54,6 +51,22 @@ pub use watch::{
 
 /// Usable fraction of the LO sample rate on each side of center (`±0.42 * Fs`).
 pub const USABLE_PASSBAND_RATIO: f64 = 0.42;
+
+/// Check whether `freq_hz ± bandwidth_hz/2` lies strictly inside `±0.42 * sample_rate_hz` of `center_freq_hz`.
+pub fn within_usable_passband(
+    center_freq_hz: u64,
+    sample_rate_hz: u32,
+    freq_hz: u64,
+    bandwidth_hz: u32,
+) -> bool {
+    if sample_rate_hz == 0 {
+        return false;
+    }
+    let offset = freq_hz.abs_diff(center_freq_hz) as f64;
+    let half_bw = f64::from(bandwidth_hz) * 0.5;
+    let usable_half = f64::from(sample_rate_hz) * USABLE_PASSBAND_RATIO;
+    offset + half_bw <= usable_half
+}
 
 /// Maximum number of shared `VfoSlice`s allowed per active device lease.
 pub const MAX_SLICES_PER_DEVICE: usize = 128;
