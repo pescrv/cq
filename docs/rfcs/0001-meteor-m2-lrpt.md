@@ -117,7 +117,7 @@ This RFC will **not** be marked complete or promoted out of experimental status 
 - **Zero new external deps:** Uses only existing workspace crates (`rustfft`, `pulp`, `png`).
 - **Non-goals for RFC 0001:**
   - L-band HRPT (1.7 GHz), GOES, Inmarsat, and Orbcomm remain out of scope (CQ Studio may optionally coordinate an external SatDump install cleanly via `DeviceArbiter`).
-  - Automatic orbital map overlays (coastlines/borders) are deferred to a follow-up UI/RFC.
+  - Automatic orbital map overlays (coastlines/borders) are deferred to a follow-up UI/RFC. (Since implemented for saved pictures; see §7.)
 
 ---
 
@@ -133,8 +133,8 @@ This RFC will **not** be marked complete or promoted out of experimental status 
 | (not mentioned) | **NRZ-M** between CADU and convolutional code; 2-byte VCDU insert zone; convolutional interleaver in 80k mode |
 | RS in dual basis | **Conventional** basis (dual-basis streams are recognized too) |
 | Doppler correction from `cq-engine` SGP4 | Not wired; the demodulator tracks the carrier itself |
-| Bow-tie correction in the pipeline | `rectify_swath_row` exists but is **not applied** to pictures; no calibration |
-| Composite 1-2-5 / 1-2-3 by solar illumination; corrected RGB PNG | Live `SIMG` strips are RGB from the channels on air, in order (grey for a single channel); `decode --image-dir` writes one greyscale PNG per channel |
+| Bow-tie correction in the pipeline | Earth-curvature correction of the saved 221 composite (`Swath`); channel files and `SIMG` stay raw; no calibration |
+| Composite 1-2-5 / 1-2-3 by solar illumination; corrected RGB PNG | `decode --image-dir` writes one greyscale PNG per channel and the 221 composite: as received, corrected, and with `--tle` also with a map. Live `SIMG` strips are RGB from the channels on air, in order (grey for a single channel) |
 | PNG via the `png` crate | Own PNG writer, pixels stored uncompressed |
 
 ### Verification against §5
@@ -143,3 +143,14 @@ This RFC will **not** be marked complete or promoted out of experimental status 
 - **Parity gate:** **not met.** It needs at least 5 passes from both satellites. So far: one N2-4 capture (2026-12-26). 120 s of it, from I/Q to picture, matches SatDump within 2 grey levels on over 99.9% of common pixels ([fixture notes](../../crates/cq-decoders/tests/fixtures/meteor/README.md)); no whole-pass CADU parity is published.
 - **Live reception:** **not verified.** An N2-3 pass at 74° maximum elevation on 2026-12-27 gave no signal on 137.9 MHz (cause not verified, antenna suspected), so this says nothing about the decoder.
 - **Synthetic only:** 80k mode, weak signals, carrier and clock errors.
+
+### Map overlay
+
+Natural Earth 1:50m coastlines and borders (public domain) are embedded, about 0.3 MB. The position
+of each pixel follows from the TLE and the time stamp of its line. N2-4 stamped UTC, not Moscow
+time, on 2026-12-26; the decoder takes whichever is closer to the time of the recording. Roll
+(0.38°), along-track delay (2 rows) and scan half-angle (0.962 rad) were fitted to the coastlines
+of that one pass. On the same pass, the shift between drawn and seen coast over 68 image tiles is
+0 px in the median, 2 px in absolute value in the median and 6 px at the 90th percentile (1 px is
+about 1 km). This is a fit to its own data: no other pass or satellite has been checked, and the
+outer 300 pixels on each side had too little clear coast to measure well.

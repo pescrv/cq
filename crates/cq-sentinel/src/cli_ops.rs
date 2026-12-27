@@ -30,7 +30,7 @@ use crate::frontend::{
 use crate::input::{
     open_decode_input, open_device, resolve_device_uri, DecodedInput, DeviceUri, IqFileReader,
 };
-use crate::pictures::PictureWriter;
+use crate::pictures::{MapSource, PictureWriter};
 use crate::signals;
 use crate::{stdout_exit_code, stdout_writeln, StdoutStatus};
 
@@ -68,6 +68,8 @@ pub struct DecodeArgs<'a> {
     pub duration_ms: Option<u64>,
     /// Where to save pictures.
     pub image_dir: Option<&'a Path>,
+    /// Orbital elements, to draw a map on the pictures.
+    pub tle: Option<&'a Path>,
     pub list: bool,
     pub device: Option<&'a str>,
     pub sigmf: Option<&'a str>,
@@ -1050,20 +1052,23 @@ fn run_decode_audio(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn run_decode_iq(
     spec: &DecoderSpec,
     opened: OpenedChannel,
     target_freq_hz: Option<u64>,
-    sync_word: Option<&str>,
     file_time: TimeBase,
     duration_s: Option<f64>,
-    image_dir: Option<&Path>,
+    args: &DecodeArgs<'_>,
     emit: &mut dyn FnMut(&[DecodedEvent]) -> bool,
 ) -> Result<DecodeRun, String> {
+    let image_dir = args.image_dir;
+    // Reject a bad TLE before capturing.
+    let tle = args.tle.map(read_tle).transpose()?;
     let fs = opened.sample_rate_hz;
     let center = opened.center_freq_hz;
-    let sync_word = sync_word
+    let sync_word = args
+        .sync_word
         .map(cq_decoders::lora::parse_sync_word)
         .transpose()?;
     let open_session = |time| {
@@ -1084,11 +1089,24 @@ fn run_decode_iq(
         .map(PictureWriter::new)
         .transpose()
         .map_err(|e| format!("cannot create the image directory: {e}"))?;
+    let mut recorded_unix_s = match file_time {
+        TimeBase::Utc(t) => Some(t),
+        TimeBase::Relative => None,
+    };
+    if let (Some(writer), Some(tle)) = (pictures.as_mut(), tle) {
+        writer.map = Some(MapSource {
+            tle,
+            recorded_unix_s,
+        });
+    }
     let mut image_lines = 0u32;
-    let mut save = |outputs: Vec<MsuMrOutput>| {
+    let mut save = |outputs: Vec<MsuMrOutput>, recorded: Option<f64>| {
         for output in outputs {
             image_lines += u32::from(matches!(output, MsuMrOutput::Line(_)));
             if let Some(writer) = pictures.as_mut() {
+                if let Some(map) = writer.map.as_mut() {
+                    map.recorded_unix_s = recorded;
+                }
                 writer
                     .push(output)
                     .map_err(|e| format!("cannot save the picture: {e}"))?;
@@ -1107,6 +1125,7 @@ fn run_decode_iq(
         None,
         |iq, first_sample_at| {
             if let (false, Some(t0)) = (started, first_sample_at) {
+                recorded_unix_s = Some(t0);
                 if let Ok(live) = open_session(TimeBase::Utc(t0)) {
                     session = live;
                 }
@@ -1115,7 +1134,7 @@ fn run_decode_iq(
             let found = session.push_iq(iq);
             open = emit(&found);
             events.extend(found);
-            saving = save(session.take_image());
+            saving = save(session.take_image(), recorded_unix_s);
             open && saving.is_ok()
         },
     )?;
@@ -1125,11 +1144,11 @@ fn run_decode_iq(
         events.extend(found);
     }
     saving?;
-    save(session.take_image())?;
+    save(session.take_image(), recorded_unix_s)?;
     let mut imager = MsuMrImager::default();
     session.swap_imager(&mut imager);
     imager.finish();
-    save(imager.take())?;
+    save(imager.take(), recorded_unix_s)?;
     let mut warnings: Vec<String> = duration_s
         .and_then(|d| streamed.shortfall(d))
         .into_iter()
@@ -1155,9 +1174,22 @@ fn run_decode_iq(
         input_format,
         device_id: Some(opened.id),
         slots,
-        images: pictures.map(|p| p.saved).unwrap_or_default(),
+        images: {
+            let (saved, why) = pictures.map(|p| (p.saved, p.warnings)).unwrap_or_default();
+            warnings.extend(why);
+            saved
+        },
         warnings,
     })
+}
+
+/// The orbital elements in a file of two or three lines.
+fn read_tle(path: &Path) -> Result<Tle, String> {
+    let fail = |why: String| format!("cannot use the TLE '{}': {why}", path.display());
+    let text = std::fs::read_to_string(path).map_err(|e| fail(e.to_string()))?;
+    let tle = Tle::parse(&text).map_err(|e| fail(e.to_string()))?;
+    tle.propagator().map_err(|e| fail(e.to_string()))?;
+    Ok(tle)
 }
 
 /// Says what had to be assumed about a recording that does not describe itself.
@@ -1251,10 +1283,9 @@ fn run_decode(
                 spec,
                 opened,
                 target,
-                args.sync_word,
                 TimeBase::Relative,
                 Some(duration),
-                args.image_dir,
+                args,
                 emit,
             );
         }
@@ -1277,16 +1308,7 @@ fn run_decode(
         center_freq_hz: center,
         source: ChannelSource::File(Box::new(reader)),
     };
-    let mut run = run_decode_iq(
-        spec,
-        opened,
-        args.freq_hz,
-        args.sync_word,
-        time,
-        duration_s,
-        args.image_dir,
-        emit,
-    )?;
+    let mut run = run_decode_iq(spec, opened, args.freq_hz, time, duration_s, args, emit)?;
     run.device_id = device_id;
     run.warnings.splice(0..0, warnings);
     Ok(run)
@@ -2277,6 +2299,7 @@ mod tests {
                 start_utc: None,
                 duration_ms: None,
                 image_dir: None,
+                tle: None,
                 list: false,
                 device: None,
                 sigmf: None,
@@ -2299,6 +2322,7 @@ mod tests {
             start_utc: None,
             duration_ms: None,
             image_dir: None,
+            tle: None,
             list: false,
             device: None,
             sigmf: None,

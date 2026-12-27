@@ -15,6 +15,7 @@
 
 mod image;
 mod oqpsk;
+mod product;
 mod sync;
 
 use std::sync::OnceLock;
@@ -27,6 +28,7 @@ pub use image::{MsuMrImager, MsuMrLine, MsuMrOutput, SimgComposer, MSU_MR_CHANNE
 pub use oqpsk::{
     oqpsk_modulate_symbols, rrc_taps, OqpskDemodConfig, OqpskDemodulator, SymbolRate, RRC_ALPHA,
 };
+pub use product::{composite_221, Swath, METEOR_ALTITUDE_KM, MSU_MR_HALF_SCAN_RAD};
 use sync::{Deinterleaver, Framer};
 
 /// CCSDS 32-bit Attached Sync Marker (`0x1ACFFC1D`).
@@ -738,63 +740,7 @@ impl MsuMrDemux {
 }
 
 // -------------------------------------------------------------------------
-// 5. Bow-Tie Geometric Rectification
-// -------------------------------------------------------------------------
-
-/// Applies across-track tangent / bow-tie projection rectification to a scanline.
-///
-/// Resamples a raw line of width `src_width` across satellite scan half-angle
-/// `max_scan_rad` (Meteor-M2 MSU-MR swath half-angle is ~0.95 rad / ~54.5°).
-pub fn rectify_swath_row(
-    row: &[u8],
-    channels: usize,
-    dst_width: usize,
-    max_scan_rad: f64,
-) -> Vec<u8> {
-    if row.is_empty()
-        || channels == 0
-        || dst_width == 0
-        || !max_scan_rad.is_finite()
-        || max_scan_rad <= 0.0
-        || max_scan_rad >= std::f64::consts::FRAC_PI_2
-    {
-        return Vec::new();
-    }
-    let Some(out_len) = dst_width.checked_mul(channels) else {
-        return Vec::new();
-    };
-    let src_width = row.len() / channels;
-    if src_width < 2 {
-        return row.to_vec();
-    }
-    let half_src = (src_width - 1) as f64 * 0.5;
-    let half_dst = (dst_width - 1) as f64 * 0.5;
-    let max_tan = max_scan_rad.tan().max(1e-6);
-
-    let mut out = vec![0u8; out_len];
-    for x in 0..dst_width {
-        let norm_ground = if half_dst > 0.0 {
-            (x as f64 - half_dst) / half_dst
-        } else {
-            0.0
-        };
-        let scan_angle = (norm_ground * max_tan).atan();
-        let src_x =
-            ((scan_angle / max_scan_rad) * half_src + half_src).clamp(0.0, (src_width - 1) as f64);
-        let x0 = src_x.floor() as usize;
-        let x1 = (x0 + 1).min(src_width - 1);
-        let frac = (src_x - x0 as f64) as f32;
-        for ch in 0..channels {
-            let p0 = f32::from(row[x0 * channels + ch]);
-            let p1 = f32::from(row[x1 * channels + ch]);
-            out[x * channels + ch] = (p0 + frac * (p1 - p0)).round().clamp(0.0, 255.0) as u8;
-        }
-    }
-    out
-}
-
-// -------------------------------------------------------------------------
-// 6. End-to-End Streaming Meteor-M2 LRPT Decoder
+// 5. End-to-End Streaming Meteor-M2 LRPT Decoder
 // -------------------------------------------------------------------------
 
 /// Cumulative diagnostics reported by [`MeteorLrptDecoder`].
