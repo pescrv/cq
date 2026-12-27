@@ -9,10 +9,12 @@ interface ActivityTabsProps {
   /** Connected, source running and no switch in progress. */
   ready: boolean;
   onSelect: (module: string | null) => void;
+  /** An activity the receiver cannot do was picked: say why. */
+  onRefused: (reason: string) => void;
 }
 
 /** The selected tab is what the radio is doing. */
-export default function ActivityTabs({ module, decoders, ready, onSelect }: ActivityTabsProps) {
+export default function ActivityTabs({ module, decoders, ready, onSelect, onRefused }: ActivityTabsProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const tab = tabOf(module);
@@ -33,10 +35,9 @@ export default function ActivityTabs({ module, decoders, ready, onSelect }: Acti
   }, [menuOpen]);
 
   const find = (m: string) => decoders.find((d) => d.module === m);
-  const blocked = (m: string) => {
-    const dec = find(m);
-    return !ready || !dec || (!dec.enabled && dec.unavailable !== undefined);
-  };
+  const blocked = (m: string) => !ready || !find(m);
+  /** Why the receiver cannot do it. Still clickable: a tooltip is no use on a phone. */
+  const refusal = (m: string) => (find(m)?.enabled ? undefined : find(m)?.unavailable);
 
   const button = (id: string, label: string, target: string | null, disabled: boolean) => (
     <button
@@ -45,9 +46,13 @@ export default function ActivityTabs({ module, decoders, ready, onSelect }: Acti
       className="tab"
       aria-current={tab === id ? "page" : undefined}
       disabled={disabled && tab !== id}
-      title={target ? find(target)?.unavailable : undefined}
+      aria-disabled={target && refusal(target) ? true : undefined}
+      title={target ? refusal(target) : undefined}
       onClick={() => {
-        if (tab !== id) onSelect(target);
+        if (tab === id) return;
+        const reason = target ? refusal(target) : undefined;
+        if (reason) onRefused(`${label}: ${reason}`);
+        else onSelect(target);
       }}
     >
       {label}
@@ -79,10 +84,14 @@ export default function ActivityTabs({ module, decoders, ready, onSelect }: Acti
                 role="menuitemradio"
                 aria-checked={module === m.module}
                 disabled={blocked(m.module)}
-                title={find(m.module)?.unavailable}
+                aria-disabled={refusal(m.module) ? true : undefined}
+                title={refusal(m.module)}
                 onClick={() => {
                   setMenuOpen(false);
-                  if (module !== m.module) onSelect(m.module);
+                  if (module === m.module) return;
+                  const reason = refusal(m.module);
+                  if (reason) onRefused(`${m.label}: ${reason}`);
+                  else onSelect(m.module);
                 }}
               >
                 {m.label}

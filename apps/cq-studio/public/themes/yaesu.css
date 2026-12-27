@@ -149,16 +149,12 @@ body,
 
 /* Tactile front-panel keycaps */
 .btn,
-.mode-btn,
-.step-preset-btn,
-.smeter-decay-btn {
+.mode-btn {
   text-shadow: 0 1px 0 rgba(0, 0, 0, 0.65);
 }
 
 .btn:active:not(:disabled),
-.mode-btn:active:not(:disabled),
-.step-preset-btn:active:not(:disabled),
-.smeter-decay-btn:active:not(:disabled) {
+.mode-btn:active:not(:disabled) {
   transform: translateY(1px);
   box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.75);
 }

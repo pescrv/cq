@@ -29,20 +29,15 @@ import {
   loadRadio,
   moduleLabel,
   readRadio,
+  restoreRadio,
   saveRadio,
   switchActivity,
   type RadioSettings,
   type Target,
 } from "./lib/activity";
 import { formatFreqShortMhz, type BookmarkEntry } from "./lib/bookmarks";
-import {
-  classifyLatencyHealth,
-  formatAudioStatus,
-  formatConnectionBadgeLabel,
-  formatUptime,
-  parseRetryDelayMs,
-} from "./lib/connectionHealth";
-import { formatByteRate } from "./lib/exportFormat";
+import { parseRetryDelayMs } from "./lib/connectionHealth";
+import { describePayload, tidyError } from "./lib/describe";
 import { loadQth, saveQth, type Qth } from "./lib/qth";
 import { addFrame, type History } from "./lib/tracks";
 import { computeSteppedFrequency, resolveStudioShortcut } from "./lib/keyboard";
@@ -65,10 +60,7 @@ import {
   buildDiagnosticsSnapshot,
   type SimgHistoryDiagnostics,
 } from "./lib/sessionDiagnostics";
-import {
-  formatSimulatedBannerText,
-  isSimulatedEngineState,
-} from "./lib/simulation";
+import { isSimulatedEngineState } from "./lib/simulation";
 import {
   getWsEndpointPresets,
   matchWsEndpointPreset,
@@ -107,7 +99,8 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
         ? data.snr
         : undefined;
   const message =
-    typeof data.callsign === "string"
+    describePayload(decoderId, data.payload) ??
+    (typeof data.callsign === "string"
       ? `${data.callsign}${typeof data.summary === "string" ? ` · ${data.summary}` : ""}`
       : typeof data.message === "string"
         ? // Time and frequency have their own columns.
@@ -116,7 +109,7 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
           ? data.summary
           : typeof data.payload === "string"
             ? data.payload
-            : JSON.stringify(ev.data).slice(0, 120);
+            : JSON.stringify(ev.data).slice(0, 120));
   const ts =
     typeof data.timestampMs === "number" && Number.isFinite(data.timestampMs)
       ? data.timestampMs
@@ -131,12 +124,12 @@ function extractEventRow(ev: BridgeRpcEvent): DecoderEventRow {
     source: "event",
     receivedMs: Date.now(),
     simulated: data.simulated === true,
+    payload: data.payload,
   };
 }
 
 export default function App() {
   const clientRef = useRef<CqBridgeClient | null>(null);
-  const urlInputRef = useRef<HTMLInputElement | null>(null);
   /** Server of the current connection. */
   const urlRef = useRef("");
   const isSimulatedRef = useRef(false);
@@ -150,7 +143,6 @@ export default function App() {
   const [connState, setConnState] = useState<ConnectionState>("disconnected");
   const [connDetail, setConnDetail] = useState<string>("");
   const [pingRttMs, setPingRttMs] = useState<number | null>(null);
-  const [connectedAtMs, setConnectedAtMs] = useState<number | null>(null);
   const [uptimeMs, setUptimeMs] = useState<number | null>(null);
   const [retryDeadlineMs, setRetryDeadlineMs] = useState<number | null>(null);
   const [retryRemainingMs, setRetryRemainingMs] = useState<number | null>(null);
@@ -171,6 +163,8 @@ export default function App() {
   const [radio, setRadio] = useState<RadioSettings | null>(null);
   const radioRef = useRef<RadioSettings | null>(null);
   const switchingRef = useRef(false);
+  /** A source failure ended an activity, leaving the radio on the decoder's channel. */
+  const interruptedRef = useRef(false);
   const resumeAudioRef = useRef(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [frameCount, setFrameCount] = useState(0);
@@ -201,13 +195,11 @@ export default function App() {
     if (connState !== "connected") {
       bytesWindowRef.current = 0;
       setBytesPerSec(0);
-      setConnectedAtMs(null);
       setUptimeMs(null);
       return;
     }
 
     const startMs = Date.now();
-    setConnectedAtMs(startMs);
     setUptimeMs(0);
 
     lastSampleMsRef.current = performance.now();
@@ -268,9 +260,11 @@ export default function App() {
   }, []);
 
   const handleConnect = () => {
+    setSettingsOpen(false);
     clientRef.current?.disconnect();
     setLastError(null);
     resumeAudioRef.current = false;
+    interruptedRef.current = false;
 
     const validatedUrl = validateWsUrl(wsUrl);
     if (!validatedUrl) {
@@ -291,6 +285,7 @@ export default function App() {
           setConnState(state);
           setConnDetail(detail ?? "");
           if (state === "connected") {
+            setLastError(null);
             void (async () => {
               try {
                 await measurePing(client);
@@ -340,7 +335,14 @@ export default function App() {
           const data = (ev.data ?? {}) as Record<string, unknown>;
           // The server disabled a decoder on its own (retune, stop, source error).
           if (ev.event === "decoder.status") {
-            if (typeof data.message === "string") setLastError(data.message);
+            if (String(data.reason).startsWith("source")) interruptedRef.current = true;
+            if (typeof data.message === "string") {
+              setLastError(
+                typeof data.decoder === "string" && typeof data.reason === "string"
+                  ? `${moduleLabel(data.decoder)} stopped: ${data.reason}`
+                  : data.message,
+              );
+            }
             void refreshState(client);
           }
           if (ev.event === "decoder.frame" && typeof data.decoder === "string") {
@@ -364,6 +366,7 @@ export default function App() {
   const handleDisconnect = () => {
     clientRef.current?.disconnect();
     clientRef.current = null;
+    setSettingsOpen(false);
     audio.setEnabled(false);
   };
 
@@ -407,7 +410,13 @@ export default function App() {
     }
   };
 
-  const handleStartSource = () => runRpc((c) => c.startSource());
+  const handleStartSource = () =>
+    runRpc(async (c) => {
+      await c.startSource();
+      const saved = radioRef.current;
+      if (interruptedRef.current && saved) await restoreRadio(c, saved);
+      interruptedRef.current = false;
+    });
   const handleStopSource = async () => {
     // Stopping ends the activity: leave the radio as it was, not on the decoder's channel.
     if (module !== null) await selectActivity(null);
@@ -546,22 +555,9 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inRadio, isConnected]);
 
-  const backLabel = radio ? `Stop, back to ${formatFreqShortMhz(radio.stationHz)} MHz` : "Stop";
+  const backLabel = radio ? `← ${formatFreqShortMhz(radio.stationHz)} MHz` : "← Radio";
   const decodable = VFO_MODULES.filter((m) => decoders.some((d) => d.module === m));
 
-  const latencyTier = classifyLatencyHealth(pingRttMs);
-  const connBadgeLabel = formatConnectionBadgeLabel(
-    connState,
-    connDetail,
-    retryDeadlineMs !== null ? retryRemainingMs : null,
-  );
-  const audioStatus = formatAudioStatus({
-    enabled: audio.enabled,
-    muted: audio.muted,
-    sampleRateHz: audio.sampleRateHz,
-    queuedMs: audio.queuedMs,
-    underruns: audio.underruns,
-  });
   const activeVfo = engineState?.vfos.find((v) => v.name === engineState.selectedVfo);
   const centerFreq = engineState?.centerFreq;
   const activeMode = (engineState?.radio.mode?.toUpperCase() ?? "NFM") as DemodMode;
@@ -773,139 +769,102 @@ export default function App() {
     stepHz,
   ]);
 
+  const offline = connState === "disconnected" || connState === "error";
+  const waiting = connState === "connecting" || connState === "reconnecting";
+  const retryLabel =
+    retryDeadlineMs !== null && retryRemainingMs !== null
+      ? `Retrying in ${Math.ceil(retryRemainingMs / 1000)} s`
+      : "Connecting…";
+
+  const connectionForm = (label: string) => (
+    <form
+      className="conn-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        handleConnect();
+      }}
+    >
+      <input
+        className="url-input"
+        type="text"
+        value={wsUrl}
+        onChange={(e) => setWsUrl(e.target.value)}
+        aria-label={label}
+        spellCheck={false}
+        disabled={!offline}
+      />
+      {offline && (
+        <button type="submit" className="btn btn-primary">
+          Connect
+        </button>
+      )}
+    </form>
+  );
+
   return (
     <div className={`shell${isSimulated ? " shell-simulated" : ""}`}>
       <header className="topbar">
         <div className="brand">
           <img className="brand-mark" src="./cq-mark.svg" alt="CQ" width={28} height={28} />
-          <span className="brand-title">Studio</span>
           {isSimulated && (
-            <span
-              className="badge badge-simulated"
-              role="status"
-              title="Connected backend is using the synthetic IQ simulator (--device sim)"
-            >
+            <span className="badge badge-simulated" role="status" title="Synthetic signal, not off the air">
               SIMULATED
-            </span>
-          )}
-          {thinStream && <span className="badge badge-thin">THIN</span>}
-          <span
-            className={`badge badge-${connState}`}
-            aria-live="polite"
-            title={
-              connectedAtMs !== null
-                ? `Connected for ${formatUptime(uptimeMs)}`
-                : connDetail || undefined
-            }
-          >
-            {connBadgeLabel}
-          </span>
-          {isConnected && (
-            <>
-              <span
-                className={`badge badge-metric badge-health-${latencyTier}`}
-                title={`bridge.ping round-trip latency (${latencyTier})`}
-              >
-                RTT {pingRttMs !== null ? `${pingRttMs} ms` : "—"}
-              </span>
-              <span
-                className="badge badge-metric"
-                title="WebSocket connection uptime"
-              >
-                UP {formatUptime(uptimeMs)}
-              </span>
-              <span
-                className="badge badge-metric"
-                title="Binary WebSocket stream throughput (Thin-Stream / SFFT / SAUD / SIMG)"
-              >
-                {thinStream ? "THIN " : "STREAM "}
-                {formatByteRate(bytesPerSec)}
-              </span>
-            </>
-          )}
-          {(audio.enabled || audio.sampleRateHz !== null) && (
-            <span
-              className={`badge badge-audio-${audioStatus.tier}`}
-              title={audioStatus.detail}
-            >
-              {audioStatus.label}
             </span>
           )}
         </div>
 
-        <div className="conn-controls">
-          <select
-            className="select-mono preset-select"
-            value={selectedPreset}
-            onChange={(e) => {
-              const chosen = wsPresets.find((p) => p.id === e.target.value);
-              if (!chosen) return;
-              if (chosen.url) {
-                setWsUrl(chosen.url);
-              } else {
-                urlInputRef.current?.focus();
-                urlInputRef.current?.select();
-              }
-            }}
-            aria-label="WebSocket endpoint preset"
-            disabled={isConnected}
-          >
-            {wsPresets.map((preset) => (
-              <option key={preset.id} value={preset.id}>
-                {preset.label}
-              </option>
-            ))}
-          </select>
-          <input
-            ref={urlInputRef}
-            className="url-input"
-            type="text"
-            value={wsUrl}
-            onChange={(e) => setWsUrl(e.target.value)}
-            aria-label="cq-sentinel WebSocket URL"
-            spellCheck={false}
+        {!offline && (
+          <ActivityTabs
+            module={module}
+            decoders={decoders}
+            ready={isConnected && isSourceRunning && pending === undefined}
+            onSelect={(m) => void selectActivity(m === null ? null : { module: m })}
+            onRefused={setLastError}
           />
-          {!isConnected ? (
-            <button type="button" className="btn btn-primary" onClick={handleConnect}>
-              Connect
-            </button>
-          ) : (
+        )}
+
+        <div className="conn-controls">
+          {offline && connectionForm("cq-sentinel WebSocket URL")}
+          {waiting && (
             <>
+              <span className="conn-wait mono" role="status">
+                {retryLabel}
+              </span>
+              <button type="button" className="btn" onClick={handleDisconnect}>
+                Cancel
+              </button>
+            </>
+          )}
+          {isConnected && (
+            <>
+              <span className="conn-dot" role="status" aria-label="Connected" title={`Connected to ${urlRef.current}`} />
               {engineState?.running ? (
                 <button type="button" className="btn" onClick={() => void handleStopSource()}>
-                  Stop
+                  Stop radio
                 </button>
               ) : (
                 <button type="button" className="btn btn-primary" onClick={handleStartSource}>
-                  Start
+                  Start radio
                 </button>
               )}
-              <button type="button" className="btn" onClick={handleDisconnect}>
-                Disconnect
-              </button>
             </>
           )}
           <button
             type="button"
             className="btn"
             aria-haspopup="dialog"
+            aria-label="Settings"
+            title="Settings"
             onClick={() => setSettingsOpen(true)}
           >
-            Settings
+            ⚙
           </button>
         </div>
       </header>
 
-      {isSimulated && (
-        <div className="sim-banner" role="status" aria-live="polite">
-          <span className="sim-banner-tag">SIMULATED</span>
-          <span>{formatSimulatedBannerText(engineState?.selectedSource)}</span>
-        </div>
-      )}
-
       {lastError && (
         <div className="error-strip" role="alert">
-          <span>{lastError}</span>
+          <span>{tidyError(lastError)}</span>
           <button
             type="button"
             className="btn btn-xs"
@@ -917,17 +876,11 @@ export default function App() {
         </div>
       )}
 
-      <ActivityTabs
-        module={module}
-        decoders={decoders}
-        ready={isConnected && isSourceRunning && pending === undefined}
-        onSelect={(m) => void selectActivity(m === null ? null : { module: m })}
-      />
-
       {/* Stays mounted while hidden so the waterfall keeps its history. */}
-      <main className="grid" hidden={!inRadio}>
+      <main className="grid" hidden={!inRadio || offline}>
         <SpectrumWaterfall
-          sfft={inRadio ? lastSfft : null}
+          sfft={inRadio && isSourceRunning ? lastSfft : null}
+          stopped={isConnected && !isSourceRunning}
           connectionState={connState}
           frameCount={frameCount}
           simulated={isSimulated}
@@ -938,24 +891,15 @@ export default function App() {
           onTune={handleTune}
         />
 
-        <section className="panel panel-vfo">
-          <div className="panel-header">
-            <span className="panel-header-title">
-              <span>VFO &amp; RF Meter</span>
-              {isSimulated && <span className="badge badge-simulated">SIMULATED</span>}
-            </span>
-            <span className="mono muted">
-              {engineState?.selectedSource ?? "no source"}
-              {engineState?.rigctl?.listening
-                ? ` · rigctl:${engineState.rigctl.port ?? 4532}`
-                : ""}
-            </span>
-          </div>
-
+        <section className="panel panel-vfo" aria-label="Receiver">
+          <SMeter
+            smtr={isSourceRunning ? lastSmtr : null}
+            squelchEnabled={engineState?.radio.squelchEnabled}
+            squelchLevelDb={engineState?.radio.squelchLevel ?? -60}
+          />
           <VfoControls
             engineState={engineState}
             connected={isConnected}
-            thinStream={thinStream}
             audioEnabled={audio.enabled}
             audioMuted={audio.muted}
             audioVolume={audio.volume}
@@ -967,55 +911,13 @@ export default function App() {
             onSetMode={handleSetMode}
             onSetSquelch={handleSetSquelch}
             onSetGain={handleSetGain}
-            onToggleThinStream={handleToggleThinStream}
             onToggleAudio={handleToggleAudio}
             onToggleMute={audio.setMuted}
             onSetVolume={audio.setVolume}
           />
-
-          <SMeter
-            smtr={lastSmtr}
-            simulated={isSimulated}
-            squelchEnabled={engineState?.radio.squelchEnabled}
-            squelchLevelDb={engineState?.radio.squelchLevel ?? -60}
-          />
-
-          <div className="status-footer mono muted">
-            <span>
-              TX:{" "}
-              {engineState?.tx
-                ? `${engineState.tx.backend} (${engineState.tx.armed ? "ARMED" : "SAFE"})`
-                : "rx-only"}
-            </span>
-            <span>
-              Audio:{" "}
-              {audio.sampleRateHz
-                ? `${audio.sampleRateHz} Hz · #${audio.lastSeq ?? 0}${audio.queuedMs !== null ? ` · ${audio.queuedMs} ms` : ""}${audio.underruns > 0 ? ` · ${audio.underruns}x underrun` : ""}`
-                : "idle"}
-            </span>
-          </div>
         </section>
 
         <div className="side-stack">
-          {decodable.length > 0 && (
-            <section className="panel">
-              <div className="panel-header">Decode this signal</div>
-              <div className="decode-row">
-                {decodable.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    className="btn"
-                    disabled={!isSourceRunning || pending !== undefined}
-                    onClick={() => void selectActivity({ module: m, onVfo: true })}
-                  >
-                    {moduleLabel(m)}
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
           <BookmarksPanel
             connected={isConnected}
             centerFreqHz={centerFreq}
@@ -1024,8 +926,26 @@ export default function App() {
             onFormOpenChange={setBookmarkFormOpen}
             onSelectBookmark={handleSelectBookmark}
           />
+          {decodable.length > 0 && (
+            <div className="decode-row" role="group" aria-label="Decode this frequency">
+              <span className="decode-label">Decode here</span>
+              {decodable.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className="btn"
+                  disabled={!isSourceRunning || pending !== undefined}
+                  onClick={() => void selectActivity({ module: m, onVfo: true })}
+                >
+                  {moduleLabel(m)}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </main>
+
+      {offline && <div className="offline muted">Not connected</div>}
 
       {module !== null && (
         <ActivityView
@@ -1033,7 +953,7 @@ export default function App() {
           module={module}
           decoder={decoders.find((d) => d.module === module)}
           heard={history[module]}
-          sfft={lastSfft}
+          sfft={isSourceRunning ? lastSfft : null}
           running={isSourceRunning}
           qth={qth}
           nowMs={nowMs}
@@ -1054,6 +974,43 @@ export default function App() {
       </div>
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)}>
+        <section className="settings-section" aria-label="Server">
+          <h3>Server</h3>
+          {offline && (
+            <select
+              className="select-mono"
+              value={selectedPreset}
+              onChange={(e) => {
+                const chosen = wsPresets.find((p) => p.id === e.target.value);
+                if (chosen?.url) setWsUrl(chosen.url);
+              }}
+              aria-label="Server preset"
+            >
+              {wsPresets.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+          )}
+          {connectionForm("Server address")}
+          {!offline && (
+            <div className="settings-row">
+              <button type="button" className="btn btn-xs" onClick={handleDisconnect}>
+                Disconnect
+              </button>
+              <span className="mono muted">
+                {engineState?.selectedSource}
+                {engineState?.rigctl?.listening ? ` · rigctl ${engineState.rigctl.port ?? 4532}` : ""}
+              </span>
+            </div>
+          )}
+          <label className="settings-check">
+            <input type="checkbox" checked={thinStream} onChange={(e) => handleToggleThinStream(e.target.checked)} />
+            Low bandwidth
+          </label>
+        </section>
+
         <QthSettings qth={qth} onChange={handleQth} />
 
         <ThemeControl />
@@ -1061,7 +1018,7 @@ export default function App() {
         <DiagnosticsBar snapshot={diagnosticsSnapshot} />
 
         <section className="settings-section" aria-label="Sync">
-          <h3>Sync</h3>
+          <h3>State refresh</h3>
           <div className="settings-row">
             <button
               type="button"
@@ -1069,7 +1026,7 @@ export default function App() {
               disabled={!isConnected}
               onClick={() => clientRef.current?.requestSync()}
             >
-              SYNC
+              Now
             </button>
             <select
               className="select-mono"

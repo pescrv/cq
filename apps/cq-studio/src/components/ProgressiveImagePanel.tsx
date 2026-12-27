@@ -50,6 +50,8 @@ export default function ProgressiveImagePanel({
   const [stats, setStats] = useState<SimgBufferStats | null>(null);
   const [history, setHistory] = useState<SimgCaptureEntry[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** Actual pixels, scrolled, instead of fitted to the width. */
+  const [zoomed, setZoomed] = useState(false);
 
   const selectedCapture = selectedId ? history.find((item) => item.id === selectedId) ?? null : null;
   const historyBytes = totalSimgHistoryBytes(history);
@@ -200,9 +202,9 @@ export default function ProgressiveImagePanel({
         <div className="panel-header-actions">
           <span className="mono muted">
             {selectedCapture
-              ? `HIST ${selectedCapture.width}×${selectedCapture.height} · ${selectedCapture.channels}ch · #${selectedCapture.seq}`
+              ? `${selectedCapture.width}×${selectedCapture.height}`
               : stats
-                ? `${stats.width}×${stats.height} · ${stats.channels}ch · #${stats.seq}${stats.isFinal ? " FINAL" : ""}`
+                ? `${stats.width}×${stats.height}`
                 : ""}
           </span>
           {selectedCapture && (
@@ -247,7 +249,10 @@ export default function ProgressiveImagePanel({
         </div>
       </div>
 
-      <div className="simg-stage">
+      <div
+        className={`simg-stage${zoomed ? " simg-zoomed" : ""}`}
+        onClick={() => setZoomed((z) => !z)}
+      >
         <canvas
           ref={canvasRef}
           className={`simg-canvas${stats && !selectedCapture ? "" : " simg-canvas-hidden"}`}
@@ -308,9 +313,9 @@ export default function ProgressiveImagePanel({
                       />
                     )}
                     <span className="simg-history-meta mono">
-                      <span>#{item.seq} {item.decoder}</span>
+                      <span>{formatCaptureTime(item.timestampMs)}</span>
                       <span className="muted">
-                        {item.width}×{item.height} · {formatCaptureTime(item.timestampMs)}
+                        {item.width}×{item.height}
                       </span>
                     </span>
                   </button>

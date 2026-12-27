@@ -27,13 +27,13 @@ import {
   type WaterfallPreferences,
   type WaterfallRangePresetId,
 } from "../lib/waterfallPresets";
-import { WaterfallFpsEstimator, formatFpsLabel } from "../lib/waterfallStats";
 
 export interface SpectrumWaterfallProps {
   sfft: SFFT | null;
   connectionState: ConnectionState;
   frameCount: number;
   simulated?: boolean;
+  stopped?: boolean;
   vfoOffsetHz?: number;
   vfoBandwidthHz?: number;
   onAutoRange?: (range: DbRange) => void;
@@ -52,6 +52,7 @@ export default function SpectrumWaterfall({
   connectionState,
   frameCount,
   simulated = false,
+  stopped = false,
   vfoOffsetHz = 0,
   vfoBandwidthHz = 0,
   onAutoRange,
@@ -62,15 +63,12 @@ export default function SpectrumWaterfall({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSfftRef = useRef<SFFT | null>(null);
-  const fpsEstimatorRef = useRef<WaterfallFpsEstimator>(new WaterfallFpsEstimator());
 
   const [size, setSize] = useState({ width: 960, height: 340 });
   const [cursor, setCursor] = useState<{ freqHz: number; db: number | null } | null>(null);
   const [prefs, setPrefs] = useState<WaterfallPreferences>(() => loadWaterfallPrefs());
   const [isFrozen, setIsFrozen] = useState(false);
   const [frozenSfft, setFrozenSfft] = useState<SFFT | null>(null);
-  const [fps, setFps] = useState<number | null>(null);
-  const [clearNonce, setClearNonce] = useState(0);
 
   const isConnected = connectionState === "connected";
   const displaySfft = isFrozen && frozenSfft ? frozenSfft : sfft;
@@ -87,19 +85,6 @@ export default function SpectrumWaterfall({
       setFrozenSfft(null);
       return false;
     });
-  };
-
-  const handleClearWaterfall = () => {
-    if (wfCanvasRef.current) {
-      const wfCtx = wfCanvasRef.current.getContext("2d");
-      if (wfCtx) {
-        wfCtx.clearRect(0, 0, wfCanvasRef.current.width, wfCanvasRef.current.height);
-      }
-    }
-    lastSfftRef.current = null;
-    fpsEstimatorRef.current.reset();
-    setFps(null);
-    setClearNonce((n) => n + 1);
   };
 
   const handleAutoRange = () => {
@@ -135,7 +120,7 @@ export default function SpectrumWaterfall({
       // Zero while the Radio tab is hidden: keep the size, and with it the waterfall.
       if (!entry || entry.contentRect.width === 0) return;
       const w = Math.max(320, Math.floor(entry.contentRect.width));
-      const h = Math.max(220, Math.floor(entry.contentRect.height));
+      const h = Math.max(160, Math.floor(entry.contentRect.height));
       setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
     });
     observer.observe(el);
@@ -157,20 +142,11 @@ export default function SpectrumWaterfall({
         }
       }
       lastSfftRef.current = null;
-      fpsEstimatorRef.current.reset();
-      setFps(null);
       setIsFrozen(false);
       setFrozenSfft(null);
       setAutoRange(null);
     }
   }, [isConnected]);
-
-  // Track incoming SFFT frame rate using monotonic timestamps
-  useEffect(() => {
-    if (!isConnected || !sfft) return;
-    fpsEstimatorRef.current.recordFrame(performance.now());
-    setFps(fpsEstimatorRef.current.estimateFps());
-  }, [isConnected, sfft]);
 
   // Render live SFFT frame into offscreen rolling waterfall buffer + main HiDPI canvas
   useEffect(() => {
@@ -290,11 +266,11 @@ export default function SpectrumWaterfall({
     for (let i = 0; i <= gridRows; i += 1) {
       const y = SPECTRUM_TOP_PAD + (specH / gridRows) * i;
       const db = dbMax - (dbSpan / gridRows) * i;
-      ctx.fillText(`${db.toFixed(0)}`, SPECTRUM_LEFT_PAD - 6, y);
+      if (i > 0) ctx.fillText(`${db.toFixed(0)}`, SPECTRUM_LEFT_PAD - 6, y);
     }
 
     // Vertical frequency grid + axis ticks
-    const tickCount = 6;
+    const tickCount = plotW < 480 ? 2 : plotW < 700 ? 4 : 6;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (let i = 0; i <= tickCount; i += 1) {
@@ -385,7 +361,7 @@ export default function SpectrumWaterfall({
     ctx.fillText("dBFS", SPECTRUM_LEFT_PAD - 6, SPECTRUM_TOP_PAD + 2);
     ctx.fillText("WF", SPECTRUM_LEFT_PAD - 6, wfTop + 2);
     ctx.restore();
-  }, [displaySfft, size, vfoOffsetHz, vfoBandwidthHz, activeRange.minDb, activeRange.maxDb, activeLut, isFrozen, clearNonce]);
+  }, [displaySfft, size, vfoOffsetHz, vfoBandwidthHz, activeRange.minDb, activeRange.maxDb, activeLut, isFrozen]);
 
   const computeFreqFromEvent = (e: MouseEvent<HTMLCanvasElement>): { freqHz: number; db: number | null } | null => {
     if (!displaySfft) return null;
@@ -419,109 +395,56 @@ export default function SpectrumWaterfall({
       ? "RF spectrum and waterfall connected, awaiting live SFFT frames"
       : "RF spectrum and waterfall offline, awaiting connection to cq-sentinel serve";
 
-  const cursorLabel = cursor
-    ? `${formatCursorFreqMhz(cursor.freqHz)}${cursor.db !== null ? ` · ${cursor.db.toFixed(1)} dBFS` : ""}`
-    : "— MHz · — dBFS";
-
-  const fpsLabel = formatFpsLabel(fps);
-
   return (
     <section className="panel panel-spectrum">
-      <div className="panel-header">
-        <span className="panel-header-title">
-          <span>Spectrum / Waterfall</span>
-          {simulated && <span className="badge badge-simulated">SIMULATED</span>}
-        </span>
-        <div className="panel-header-actions">
-          <div className="spectrum-controls">
-            <button
-              type="button"
-              className={`btn btn-xs${isFrozen ? " spectrum-btn-active" : ""}`}
-              aria-pressed={isFrozen}
-              disabled={!isConnected || !displaySfft}
-              onClick={handleToggleFreeze}
-              title={
-                isFrozen
-                  ? "Resume scrolling waterfall"
-                  : "Freeze waterfall to inspect a signal while keeping cursor readout live"
-              }
-            >
-              {isFrozen ? "Resume" : "Freeze"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-xs"
-              disabled={!isConnected}
-              onClick={handleClearWaterfall}
-              title="Clear waterfall history and reset FPS readout"
-            >
-              Clear
-            </button>
-            <button
-              type="button"
-              className="btn btn-xs"
-              disabled={!isConnected || !sfft}
-              onClick={handleAutoRange}
-              title="Fit the dB range to the current spectrum"
-            >
-              Auto dB
-            </button>
-            <span
-              className="badge badge-metric spectrum-fps-badge"
-              title="Rolling live SFFT frame rate"
-              aria-label={`Waterfall frame rate: ${fpsLabel}`}
-            >
-              {fpsLabel}
-            </span>
-            <select
-              className="select-mono spectrum-select"
-              aria-label="Waterfall colormap"
-              value={prefs.colormap}
-              onChange={(e) => handleColormapChange(e.target.value as WaterfallColormapId)}
-            >
-              {WATERFALL_COLORMAPS.map((cm) => (
-                <option key={cm.id} value={cm.id}>
-                  {cm.label}
-                </option>
-              ))}
-            </select>
-            <select
-              className="select-mono spectrum-select"
-              aria-label="Waterfall dynamic range preset"
-              value={autoRange ? "auto" : prefs.rangePreset}
-              onChange={(e) =>
-                handleRangePresetChange(e.target.value as WaterfallRangePresetId)
-              }
-            >
-              {autoRange && (
-                <option value="auto">
-                  Auto ({autoRange.minDb}..{autoRange.maxDb})
-                </option>
-              )}
-              {WATERFALL_RANGE_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <span className="mono muted spectrum-header-meta">
-            <span
-              className={`spectrum-cursor-readout${cursor ? "" : " spectrum-cursor-idle"}`}
-              aria-live="off"
-            >
-              {cursorLabel}
-            </span>
-            <span className="spectrum-meta-sep" aria-hidden="true">|</span>
-            <span className="spectrum-stream-meta">
-              {displaySfft
-                ? `${displaySfft.binCount} bins · ${(displaySfft.sampleRateHz / 1_000_000).toFixed(3)} MSPS · frames: ${frameCount}${isFrozen ? " · frozen" : ""}`
-                : isConnected
-                  ? "connected · awaiting SFFT frames"
-                  : "offline · no live SFFT stream"}
-            </span>
+      <div className="spectrum-toolbar">
+        <button
+          type="button"
+          className={`btn btn-xs${isFrozen ? " spectrum-btn-active" : ""}`}
+          aria-pressed={isFrozen}
+          disabled={!isConnected || !displaySfft}
+          onClick={handleToggleFreeze}
+        >
+          {isFrozen ? "Resume" : "Freeze"}
+        </button>
+        <button type="button" className="btn btn-xs" disabled={!isConnected || !sfft} onClick={handleAutoRange}>
+          Auto dB
+        </button>
+        <select
+          className="select-mono spectrum-select"
+          aria-label="Waterfall colormap"
+          value={prefs.colormap}
+          onChange={(e) => handleColormapChange(e.target.value as WaterfallColormapId)}
+        >
+          {WATERFALL_COLORMAPS.map((cm) => (
+            <option key={cm.id} value={cm.id}>
+              {cm.label}
+            </option>
+          ))}
+        </select>
+        <select
+          className="select-mono spectrum-select"
+          aria-label="Waterfall dynamic range preset"
+          value={autoRange ? "auto" : prefs.rangePreset}
+          onChange={(e) => handleRangePresetChange(e.target.value as WaterfallRangePresetId)}
+        >
+          {autoRange && (
+            <option value="auto">
+              Auto ({autoRange.minDb}..{autoRange.maxDb})
+            </option>
+          )}
+          {WATERFALL_RANGE_PRESETS.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.label}
+            </option>
+          ))}
+        </select>
+        {cursor && (
+          <span className="mono spectrum-cursor-readout">
+            {formatCursorFreqMhz(cursor.freqHz)}
+            {cursor.db !== null ? ` · ${cursor.db.toFixed(1)} dBFS` : ""}
           </span>
-        </div>
+        )}
       </div>
 
       <div ref={containerRef} className="spectrum-stage">
@@ -533,14 +456,11 @@ export default function SpectrumWaterfall({
           onMouseMove={handleMouseMove}
           onMouseLeave={() => setCursor(null)}
           onClick={handleClick}
-          title={displaySfft ? "Click anywhere on the spectrum or waterfall to tune" : undefined}
         />
 
         {(!isConnected || !displaySfft) && (
           <div className="spectrum-empty">
-            <p className="offline-title">
-              {isConnected ? "Waiting for stream…" : "Disconnected"}
-            </p>
+            <p className="offline-title">{stopped ? "Radio stopped" : isConnected ? "No spectrum" : "Disconnected"}</p>
           </div>
         )}
       </div>

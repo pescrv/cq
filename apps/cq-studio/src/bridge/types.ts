@@ -284,6 +284,8 @@ export interface DecoderEventRow {
   snrDb?: number;
   source: "event";
   simulated?: boolean;
+  /** What the decoder reported, for the JSONL export. */
+  payload?: unknown;
   /** Browser clock when it arrived, for ages: the server's clock may differ. */
   receivedMs: number;
 }

@@ -19,6 +19,7 @@ export function formatDecoderEventsJsonl(events: readonly DecoderEventRow[]): st
         message: ev.message,
         snrDb: ev.snrDb ?? null,
         source: ev.source,
+        payload: ev.payload,
       });
     })
     .join("\n");

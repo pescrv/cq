@@ -183,9 +183,6 @@ export default function ThemeControl() {
             {queryWarning}
           </span>
         )}
-        {status.kind === "default" && !queryWarning && (
-          <span className="muted">Default theme</span>
-        )}
         {status.kind === "loading" && (
           <span className="theme-status-loading" role="status">
             Loading {formatThemeDisplayName(status.url)}…
