@@ -8,6 +8,7 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use cq_decoders::lora::LoraModulation;
 use cq_decoders::meteor_lrpt::{MsuMrImager, MsuMrOutput};
 use cq_decoders::{DecodedEvent, DecoderKind, DecoderRegistry, DecoderSpec, DecoderStatus};
 use cq_dsp::{
@@ -19,7 +20,8 @@ use cq_engine::{
     InstantReplayConfig, ObserverLocation, PassWindow, Tle, WavWriter,
 };
 use cq_hw::{
-    HwError, SampleClock, SdrBackend, SigMfDataType, SigMfSink, TxSafetyInterlock, MAX_CLOCK_LAG_S,
+    HwError, SampleClock, SdrBackend, SigMfDataType, SigMfSink, SigMfSource, TxSafetyInterlock,
+    MAX_CLOCK_LAG_S,
 };
 use cq_protocol::{DeviceInfo, DeviceRole, ItuRegion};
 use num_complex::Complex32;
@@ -57,6 +59,9 @@ const MAX_RECORD_SECONDS: f64 = 3_600.0;
 /// Exit status of a `record` cut short by SIGTERM / Ctrl-C (files are still finalized).
 const EXIT_INTERRUPTED: u8 = 130;
 
+/// What `record` tunes a receiver to without `--freq`.
+const DEFAULT_RECORD_FREQ_HZ: u64 = 145_775_000;
+
 /// Arguments for `cq-sentinel decode`.
 pub struct DecodeArgs<'a> {
     pub decoder: &'a str,
@@ -65,6 +70,9 @@ pub struct DecodeArgs<'a> {
     pub freq_hz: Option<u64>,
     /// `LoRa` sync word, as given on the command line.
     pub sync_word: Option<&'a str>,
+    /// `LoRa` spreading factor and bandwidth, `None` for the decoder's default.
+    pub spreading_factor: Option<u8>,
+    pub bandwidth_hz: Option<u32>,
     pub center_freq_hz: Option<u64>,
     pub start_utc: Option<&'a str>,
     pub duration_ms: Option<u64>,
@@ -1054,6 +1062,19 @@ fn run_decode_audio(
     })
 }
 
+/// The modulation `decode` was asked for, `None` when nothing was said.
+fn lora_modulation(args: &DecodeArgs<'_>) -> Result<Option<LoraModulation>, String> {
+    if args.spreading_factor.is_none() && args.bandwidth_hz.is_none() {
+        return Ok(None);
+    }
+    let default = LoraModulation::default();
+    LoraModulation::new(
+        args.spreading_factor.unwrap_or(default.spreading_factor),
+        args.bandwidth_hz.unwrap_or(default.bandwidth_hz),
+    )
+    .map(Some)
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_decode_iq(
     spec: &DecoderSpec,
@@ -1073,9 +1094,11 @@ fn run_decode_iq(
         .sync_word
         .map(cq_decoders::lora::parse_sync_word)
         .transpose()?;
+    let modulation = lora_modulation(args)?;
     let open_session = |time| {
-        let mut session = DecodeSession::for_iq(spec, fs, center, target_freq_hz, time)
-            .map_err(|e| e.to_string())?;
+        let mut session =
+            DecodeSession::for_modulated_iq(spec, fs, center, target_freq_hz, time, modulation)
+                .map_err(|e| e.to_string())?;
         if let Some(sync_word) = sync_word {
             session.set_sync_word(sync_word);
         }
@@ -1556,6 +1579,14 @@ pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
         );
     }
 
+    if (args.spreading_factor.is_some() || args.bandwidth_hz.is_some()) && spec.id != "lora" {
+        return emit_err(
+            "decode",
+            "--sf and --bw only apply to the lora decoder",
+            args.json_out,
+        );
+    }
+
     if spec.status == DecoderStatus::Planned {
         let msg = format!(
             "decoder '{}' ({}) is planned and not yet implemented",
@@ -1650,9 +1681,41 @@ pub fn cmd_decode(args: &DecodeArgs<'_>) -> ExitCode {
     }
 }
 
+/// The source `record` reads and the centre frequency of what it delivers.
+///
+/// A recording keeps the frequency it was made at; `--freq` only counts when it names none.
+fn open_record_source(
+    device: Option<&str>,
+    sigmf: Option<&str>,
+    freq_hz: Option<u64>,
+    sample_rate_hz: u32,
+) -> Result<(Box<dyn SdrBackend>, u64), String> {
+    let uri = resolve_device_uri(device, sigmf)?;
+    let DeviceUri::SigMf { path } = &uri else {
+        let freq_hz = freq_hz.unwrap_or(DEFAULT_RECORD_FREQ_HZ);
+        return open_device(&uri, freq_hz, sample_rate_hz).map(|source| (source, freq_hz));
+    };
+    // Opened here because `open_device` retunes a recording to the frequency it is given.
+    let mut source =
+        SigMfSource::open(path).map_err(|e| format!("failed to open SigMF '{path}': {e}"))?;
+    let recorded = source
+        .meta()
+        .captures
+        .first()
+        .and_then(|c| c.frequency)
+        .map(|f| f.round() as u64);
+    let centre = recorded
+        .or(freq_hz)
+        .ok_or_else(|| format!("'{path}' has no centre frequency: give --freq"))?;
+    if recorded.is_none() {
+        source.tune(centre).map_err(|e| e.to_string())?;
+    }
+    Ok((Box::new(source), centre))
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn cmd_record(
-    freq_hz: u64,
+    freq_hz: Option<u64>,
     sample_rate_hz: u32,
     duration_s: f64,
     output: &str,
@@ -1686,7 +1749,7 @@ pub fn cmd_record(
             json_out,
         );
     }
-    let mut source = match open_source(device, sigmf, freq_hz, sample_rate_hz) {
+    let (mut source, freq_hz) = match open_record_source(device, sigmf, freq_hz, sample_rate_hz) {
         Ok(s) => s,
         Err(err) => return emit_err("record", &err, json_out),
     };
@@ -2246,12 +2309,12 @@ mod tests {
             ExitCode::FAILURE
         );
         assert_eq!(
-            cmd_record(145_775_000, 0, 0.1, "out", None, None, None, true),
+            cmd_record(Some(145_775_000), 0, 0.1, "out", None, None, None, true),
             ExitCode::FAILURE
         );
         assert_eq!(
             cmd_record(
-                145_775_000,
+                Some(145_775_000),
                 2_048_000,
                 f64::INFINITY,
                 "out",
@@ -2310,6 +2373,8 @@ mod tests {
                 sample_rate: None,
                 freq_hz: None,
                 sync_word: None,
+                spreading_factor: None,
+                bandwidth_hz: None,
                 center_freq_hz: None,
                 start_utc: None,
                 duration_ms: None,
@@ -2333,6 +2398,8 @@ mod tests {
             sample_rate: None,
             freq_hz: None,
             sync_word: None,
+            spreading_factor: None,
+            bandwidth_hz: None,
             center_freq_hz: None,
             start_utc: None,
             duration_ms: None,

@@ -124,17 +124,21 @@ struct Server {
 
 impl Server {
     fn start(radio: &Radio, center_hz: u64) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "cq-serve-dec-{}-{}",
-            std::process::id(),
-            radio.port
-        ));
+        let device = format!("rtl_tcp://127.0.0.1:{}", radio.port);
+        let (center, rate) = (center_hz.to_string(), RATE.to_string());
+        Self::spawn(
+            &radio.port.to_string(),
+            &["--freq", &center, "--rate", &rate, "--device", &device],
+        )
+    }
+
+    /// A server whose session and data live in a directory named after `tag`.
+    fn spawn(tag: &str, source: &[&str]) -> Self {
+        let dir = std::env::temp_dir().join(format!("cq-serve-dec-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let mut child = Command::new(env!("CARGO_BIN_EXE_cq-sentinel"))
             .args(["serve", "--port", "0", "--rigctl-port", "0", "--json"])
-            .args(["--freq", &center_hz.to_string()])
-            .args(["--rate", &RATE.to_string(), "--device"])
-            .arg(format!("rtl_tcp://127.0.0.1:{}", radio.port))
+            .args(source)
             .arg("--session")
             .arg(dir.join("session.json"))
             .env("CQ_SENTINEL_DATA_DIR", dir.join("data"))
@@ -840,4 +844,90 @@ fn lora_decoder_takes_the_sync_word_from_the_client() {
         "{:?}",
         c.events
     );
+}
+
+#[test]
+fn lora_spreading_factor_and_bandwidth_are_chosen_by_the_client() {
+    const LORA_HZ: u64 = 869_525_000;
+    let dir = std::env::temp_dir().join(format!("cq-lora-sigmf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // A real packet, see the fixture's README, then silence; `serve` loops it.
+    let capture =
+        include_bytes!("../../cq-decoders/tests/fixtures/lora/meshtastic_sf11_bw250_250ksps.cs8");
+    let mut cu8: Vec<u8> = capture.iter().map(|b| b.wrapping_add(128)).collect();
+    cu8.resize(cu8.len() + 250_000, 128);
+    std::fs::write(dir.join("lora.sigmf-data"), cu8).expect("data");
+    let meta = json!({
+        "global": { "core:datatype": "cu8", "core:sample_rate": 250_000, "core:version": "1.0.0" },
+        "captures": [{ "core:sample_start": 0, "core:frequency": LORA_HZ }],
+        "annotations": [],
+    });
+    let path = dir.join("lora.sigmf-meta");
+    std::fs::write(&path, meta.to_string()).expect("meta");
+    let device = format!("sigmf://{}", path.display());
+    let server = Server::spawn("lora-sigmf", &["--device", &device, "--loop"]);
+    let mut c = Client::connect(&server);
+    let heard = |events: &[Value]| !frames(events, "lora").is_empty();
+    let with = |module: &str, extra: Value| {
+        let mut params = json!({ "instance": module, "enabled": true });
+        for (key, value) in extra.as_object().expect("object") {
+            params[key] = value.clone();
+        }
+        params
+    };
+
+    c.rpc(
+        "decoders.setEnabled",
+        with("lora", json!({ "freqHz": LORA_HZ, "syncWord": "0x2B" })),
+    )
+    .expect("lora");
+    let lora = c.decoder("lora");
+    assert_eq!(lora["spreadingFactor"], 7, "{lora}");
+    assert_eq!(lora["bandwidthHz"], 125_000, "{lora}");
+    assert!(
+        !c.collect_until(Duration::from_secs(4), heard),
+        "SF7/125 kHz by default"
+    );
+
+    for (module, params, why) in [
+        ("lora", json!({ "spreadingFactor": 13 }), "spreading factor"),
+        ("lora", json!({ "bandwidthHz": 1 }), "bandwidth"),
+        (
+            "cw",
+            json!({ "spreadingFactor": 11 }),
+            "no spreading factor",
+        ),
+    ] {
+        let refused = c
+            .rpc("decoders.setEnabled", with(module, params))
+            .expect_err(why);
+        assert!(refused.contains(why), "{refused}");
+    }
+
+    // Neither the frequency nor the sync word is named again: both are kept.
+    c.rpc(
+        "decoders.setEnabled",
+        with(
+            "lora",
+            json!({ "spreadingFactor": 11, "bandwidthHz": 250_000 }),
+        ),
+    )
+    .expect("SF11/250 kHz");
+    assert!(
+        c.collect_until(Duration::from_secs(10), heard),
+        "{:?}",
+        c.events
+    );
+    let frame = frames(&c.events, "lora")[0];
+    assert_eq!(frame["payload"]["crc_valid"], true, "{frame}");
+    assert_eq!(frame["payload"]["sf"], 11, "{frame}");
+
+    // The choice outlives the run, so that switching activity does not lose it.
+    c.disable("lora");
+    c.enable("lora", LORA_HZ).expect("lora again");
+    let lora = c.decoder("lora");
+    assert_eq!(lora["spreadingFactor"], 11, "{lora}");
+    assert_eq!(lora["bandwidthHz"], 250_000, "{lora}");
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
 }

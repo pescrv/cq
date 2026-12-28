@@ -539,6 +539,12 @@ pub struct DecoderSetEnabledParams {
     /// `lora` only: `0x12` (default), `0x34`, another `0xNN`, or `any`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_word: Option<String>,
+    /// `lora` only: 7 (default) to 12. Kept until changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spreading_factor: Option<u8>,
+    /// `lora` only: 31250, 62500, 125000 (default), 250000 or 500000. Kept until changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth_hz: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,6 +561,12 @@ pub struct DecoderActivateParams {
     /// As in [`DecoderSetEnabledParams::sync_word`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_word: Option<String>,
+    /// As in [`DecoderSetEnabledParams::spreading_factor`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spreading_factor: Option<u8>,
+    /// As in [`DecoderSetEnabledParams::bandwidth_hz`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth_hz: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -651,6 +663,11 @@ pub struct DecoderStatus {
     /// Why the current receiver cannot receive the default frequency, if it cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
+    /// `lora` only: what it is, or would be, received with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spreading_factor: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth_hz: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1121,6 +1138,8 @@ mod tests {
                     enabled: true,
                     freq_hz: Some(144_800_000),
                     sync_word: None,
+                    spreading_factor: None,
+                    bandwidth_hz: None,
                 }),
             ),
             (
@@ -1131,6 +1150,8 @@ mod tests {
                     enabled: Some(true),
                     freq_hz: None,
                     sync_word: None,
+                    spreading_factor: None,
+                    bandwidth_hz: None,
                 }),
             ),
             ("aprs.igate.getStatus", BridgeRpcCall::AprsIgateGetStatus),

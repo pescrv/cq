@@ -32,6 +32,7 @@ import type {
   SIMG,
   SMTR,
   ThinStreamPacket,
+  LoraModulation,
 } from "./types";
 
 const THIN_STREAM_HEADER_LEN = 16;
@@ -582,8 +583,13 @@ export class CqBridgeClient {
     return this.call("fft.setRange", { min, max });
   }
 
-  setDecoderEnabled(instance: string, enabled: boolean, freqHz?: number): Promise<unknown> {
-    const params: Record<string, unknown> = { instance, enabled };
+  setDecoderEnabled(
+    instance: string,
+    enabled: boolean,
+    freqHz?: number,
+    lora?: LoraModulation,
+  ): Promise<unknown> {
+    const params: Record<string, unknown> = { instance, enabled, ...lora };
     if (freqHz !== undefined) params.freqHz = freqHz;
     return this.call("decoders.setEnabled", params);
   }

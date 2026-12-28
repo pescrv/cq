@@ -2,7 +2,8 @@
 
 `cq-sentinel decode --input` on the files in [`fixtures/ATTRIBUTION.md`](../../fixtures/ATTRIBUTION.md).
 ADS-B, AIS, DMR and LoRa were also replayed through `serve --loop`; ADS-B, AIS and DMR
-produced frames there and LoRa none. Reference decoders: dump1090 (output published with
+produced frames there, and LoRa once `decoders.setEnabled` takes `spreadingFactor` and
+`bandwidthHz` (W42). Reference decoders: dump1090 (output published with
 the capture), multimon-ng (run here), and the gnuais, jt9 and acarsdec results published by
 the WaveShark project (not re-run here).
 
@@ -19,7 +20,7 @@ the WaveShark project (not re-run here).
 | POCSAG 1200 | `pocsag-1200-audio` | 4 fragments (`+++TI`, `ME=00`, ...) | multimon-ng: the whole message at address 273040 | **Fails**: text broken up, spurious addresses |
 | POCSAG 512 | `pocsag-512-audio` | nothing | multimon-ng: `512 B SIDE ZZZZZZ` | **Fails** |
 | DMR | `dmr-hotspot`, I/Q | 14 sync hits; voice bursts reported as data, no colour code, talkgroup or ID that holds | capture: talkgroup 9, ID 1234567 | **Fails**: polarity inverted. With the spectrum mirrored the 10 voice superframes read as voice; header slot types still do not decode |
-| LoRa | `lora-meshtastic-a/b/c`, I/Q | nothing from `decode` or `serve` | Meshtastic, SF11, 250 kHz | **Not reachable**: CLI and `serve` are fixed at SF7/125 kHz. The library set to SF11/250 kHz reads all three with valid CRC, sync word `0x2B` |
+| LoRa | `lora-meshtastic-a/b/c`, I/Q | with `--sf 11 --bw 250000 --sync-word 0x2B`: all three, CRC valid. Nothing at the default SF7/125 kHz | Meshtastic, SF11, 250 kHz | **Works** when told the settings (W42); they are not detected. (c) needs `--freq 869525000` |
 | none | `fm-broadcast`, `nfm-pmr446` | | | Spectrum and audio only; audio not checked by ear |
 
 Audio-only rows check the bit-level decoder, not CQ's I/Q front end. `serve` cannot replay

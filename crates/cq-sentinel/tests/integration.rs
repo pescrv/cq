@@ -1922,3 +1922,70 @@ fn serve_without_device_fails_cleanly_instead_of_defaulting_to_sim() {
         "expected stderr mentioning --device, got {stderr}"
     );
 }
+
+#[test]
+fn record_of_a_recording_keeps_its_centre_frequency() {
+    let source = temp_path("record-source");
+    let data = source.with_extension("sigmf-data");
+    let meta = source.with_extension("sigmf-meta");
+    std::fs::write(&data, vec![128u8; 2 * 250_000]).expect("data");
+    let write_meta = |capture: &str| {
+        let text = format!(
+            r#"{{"global":{{"core:datatype":"cu8","core:sample_rate":250000,"core:version":"1.0.0"}},"captures":[{capture}],"annotations":[]}}"#
+        );
+        std::fs::write(&meta, text).expect("meta");
+    };
+    let copy = temp_path("record-copy");
+    let record = |input: &str, extra: &[&str]| {
+        let out = Command::new(bin_path())
+            .args(["record", "--duration", "0.1", "--json", "--output"])
+            .arg(&copy)
+            .args([input, meta.to_str().expect("utf8")])
+            .args(extra)
+            .output()
+            .expect("record");
+        let report: Value = serde_json::from_slice(&out.stdout).expect("record json");
+        (out.status.success(), report)
+    };
+    let centre_of = |report: &Value| {
+        // The replay dump reports its summary as is.
+        let path = report["metaPath"]
+            .as_str()
+            .or_else(|| report["meta_path"].as_str())
+            .expect("meta path");
+        let meta: Value =
+            serde_json::from_slice(&std::fs::read(path).expect("copy meta")).expect("json");
+        meta["captures"][0]["core:frequency"].as_f64()
+    };
+
+    write_meta(r#"{"core:sample_start":0,"core:frequency":869525000}"#);
+    for extra in [&[][..], &["--replay-secs", "15"]] {
+        let (ok, report) = record("--sigmf", extra);
+        assert!(ok, "{report}");
+        assert_eq!(centre_of(&report), Some(869_525_000.0), "{report}");
+    }
+    let device = format!("sigmf://{}", meta.display());
+    let out = Command::new(bin_path())
+        .args(["record", "--duration", "0.1", "--json", "--device", &device])
+        .arg("--output")
+        .arg(&copy)
+        .output()
+        .expect("record --device");
+    let report: Value = serde_json::from_slice(&out.stdout).expect("record json");
+    assert_eq!(report["centerFreqHz"], 869_525_000_u64, "{report}");
+    assert_eq!(centre_of(&report), Some(869_525_000.0), "{report}");
+
+    // A recording that names no frequency: the user has to, nothing is made up.
+    write_meta(r#"{"core:sample_start":0}"#);
+    let (ok, report) = record("--sigmf", &[]);
+    assert!(!ok && report.to_string().contains("--freq"), "{report}");
+    let (ok, report) = record("--sigmf", &["--freq", "433920000"]);
+    assert!(ok, "{report}");
+    assert_eq!(centre_of(&report), Some(433_920_000.0), "{report}");
+
+    for base in [&source, &copy] {
+        for extension in ["sigmf-data", "sigmf-meta"] {
+            let _ = std::fs::remove_file(base.with_extension(extension));
+        }
+    }
+}

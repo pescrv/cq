@@ -130,6 +130,14 @@ export interface DecoderStatus {
   lastError?: string;
   defaultFrequency?: number;
   unavailable?: string;
+  /** LoRa only. */
+  spreadingFactor?: number;
+  bandwidthHz?: number;
+}
+
+export interface LoraModulation {
+  spreadingFactor: number;
+  bandwidthHz: number;
 }
 
 export interface ReplayState {

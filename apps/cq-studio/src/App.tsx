@@ -1074,6 +1074,9 @@ export default function App() {
             else void selectActivity({ module: view });
           }}
           onSetQth={() => setSettingsOpen(true)}
+          onSetLora={(modulation, freqHz) =>
+            runRpc((c) => c.setDecoderEnabled(view, true, freqHz, modulation))
+          }
         />
       )}
 
