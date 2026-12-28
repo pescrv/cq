@@ -12,13 +12,13 @@ the WaveShark project (not re-run here).
 | ADS-B | `adsb-indoor`, 4 s I/Q | 61 frames; 10 of 10 DF17; 19 of 40 distinct frames | dump1090: 89 frames, 40 distinct | **Works**, weak on short replies; 4 frames of address `408053` are probably false |
 | AIS | `ais-nijmegen`, 44 s I/Q | 8 messages, 6 vessels, plausible positions | gnuais: 12 frames; WaveShark: 24, 9 vessels | **Works, misses most** |
 | FT8 | `ft8-audio` | 19 messages, all in jt9's list | jt9: 22 | **Works** (audio) |
-| ACARS | `acars-audio`, 4 channels | 7 messages, registrations and labels match | acarsdec: 7 | **Works** (audio). Defect: `flight` holds the registration, not the flight number |
+| ACARS | `acars-audio`, 4 channels | 7 messages, registrations and labels match; flight identifier on the 6 downlinks, none on the uplink | acarsdec: 7 | **Works** (audio) |
 | APRS / AX.25 | `packet-natrij-audio` | 1 packet with position | multimon-ng: same | **Works** (audio) |
 | APRS / AX.25 | `packet-stardado-audio` | the one information frame | multimon-ng: same, plus two control frames | **Works** (audio) |
 | POCSAG 2400 | `pocsag-2400-audio` | exact message | multimon-ng: same | **Works** (audio) |
-| POCSAG 1200 | `pocsag-1200-audio` | 4 fragments (`+++TI`, `ME=00`, ...) | multimon-ng: the whole message at address 273040 | **Fails**: text broken up, spurious addresses |
-| POCSAG 512 | `pocsag-512-audio` | nothing | multimon-ng: `512 B SIDE ZZZZZZ` | **Fails** |
-| DMR | `dmr-hotspot`, I/Q | 14 sync hits; voice bursts reported as data, no colour code, talkgroup or ID that holds | capture: talkgroup 9, ID 1234567 | **Fails**: polarity inverted. With the spectrum mirrored the 10 voice superframes read as voice; header slot types still do not decode |
+| POCSAG 1200 | `pocsag-1200-audio` | the whole message at address 273040 | multimon-ng: same, plus a tone-only page (671968) that CQ does not report | **Works** (audio) |
+| POCSAG 512 | `pocsag-512-audio` | `512 B SIDE ZZZZZZ` at 273040 | multimon-ng: same | **Works** (audio) |
+| DMR | `dmr-hotspot`, I/Q | 3 LC headers, 10 voice superframes, terminator; colour code 1, talkgroup 9, ID 1234567 | capture: talkgroup 9, ID 1234567 | **Works** (no voice audio). The transmission is FM-inverted and about 3.2 times the nominal deviation; CQ measures both on each sync word |
 | LoRa | `lora-meshtastic-a/b/c`, I/Q | nothing from `decode` or `serve` | Meshtastic, SF11, 250 kHz | **Not reachable**: CLI and `serve` are fixed at SF7/125 kHz. The library set to SF11/250 kHz reads all three with valid CRC, sync word `0x2B` |
 | none | `fm-broadcast`, `nfm-pmr446` | | | Spectrum and audio only; audio not checked by ear |
 
@@ -28,3 +28,7 @@ them: it takes I/Q only, and none was synthesised from audio.
 Recordings are replayed by `serve` at real time. On the 2-core build host, under load from
 another build (load average about 11), the dense Dublin capture lost about 40% of decoder
 blocks in `serve`.
+
+A DMR voice sync is the exact complement of the data sync, so polarity is only known once a
+header, terminator or control block passes its checksum. A receiver that joins an inverted
+transmission after its header reports the voice bursts as data until the terminator.
