@@ -250,7 +250,7 @@ fn replay_wraparound_multi_chunk_and_sigmf_metadata_all_datatypes() {
                 145_700_000
             };
             let block = IqBlock::new(expected[offset..end].to_vec(), freq, sr, 0, seq, false);
-            buf.push_block(&block);
+            buf.push_block(&block, None);
             offset = end;
             seq += 1;
         }

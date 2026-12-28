@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::{cu8, fixture, fm, shift, stretch, usb, Iq};
+use common::{cu8, fixture, fm, meteor, shift, stretch, usb, Iq};
 use cq_decoders::meteor_lrpt as lrpt;
 use cq_protocol::SimgFrame;
 use serde_json::{json, Value};
@@ -517,40 +517,6 @@ fn ft8_decodes_in_utc_slots() {
     assert_eq!(ms % 15_000, 0, "not a slot start: {event}");
 }
 
-/// Frames of Meteor-M N2-4 as `SatDump` saved them, on air again at 72 kbaud.
-fn meteor() -> Iq {
-    let mut cadus =
-        include_bytes!("../../cq-decoders/tests/fixtures/meteor/n2-4_lines.cadu").to_vec();
-    for cadu in cadus.chunks_exact_mut(lrpt::CADU_LEN) {
-        // The satellite randomizes what follows the marker; the same operation undoes it.
-        let payload = (&mut cadu[4..]).try_into().expect("payload");
-        lrpt::ccsds_derandomize_inplace(payload);
-    }
-    let symbols: Vec<(f32, f32)> =
-        lrpt::conv_encode_bytes(&lrpt::nrzm_encode_bytes(&cadus), false, 64)
-            .into_iter()
-            .map(|(i, q)| (f32::from(i.signum()), f32::from(q.signum())))
-            .collect();
-    let iq = lrpt::oqpsk_modulate_symbols(&symbols, 4, lrpt::RRC_ALPHA);
-    // From four samples per symbol to RATE.
-    let step = 4.0 * 72_000.0 / f64::from(RATE);
-    let count = ((iq.len() / 2 - 4) as f64 / step) as usize;
-    (0..count)
-        .map(|n| {
-            let at = 1.0 + n as f64 * step;
-            let (base, frac) = (at as usize, at.fract());
-            let rail = |r: usize| {
-                let p = [0, 1, 2, 3].map(|k| f64::from(iq[2 * (base + k - 1) + r]));
-                // Catmull-Rom interpolation
-                let cubic = 3.0 * (p[1] - p[2]) + p[3] - p[0];
-                let square = 2.0 * p[0] - 5.0 * p[1] + 4.0 * p[2] - p[3];
-                p[1] + 0.5 * frac * (p[2] - p[0] + frac * (square + frac * cubic))
-            };
-            (rail(0), rail(1))
-        })
-        .collect()
-}
-
 #[test]
 #[allow(clippy::too_many_lines)] // one reception, checked step by step
 fn meteor_pictures_reach_every_client_as_simg() {
@@ -558,7 +524,7 @@ fn meteor_pictures_reach_every_client_as_simg() {
     /// Three channels of two lines, from `SatDump`: see the README of the fixture.
     const PIXELS: &[u8] =
         include_bytes!("../../cq-decoders/tests/fixtures/meteor/n2-4_lines_satdump.grey");
-    let radio = Radio::start(vec![(METEOR_HZ, meteor())], 3.5, false);
+    let radio = Radio::start(vec![(METEOR_HZ, meteor(RATE))], 3.5, false);
     let server = Server::start(&radio, METEOR_HZ - 40_000);
     // This one asks for sound and never reads.
     let mut stuck = Client::connect(&server);

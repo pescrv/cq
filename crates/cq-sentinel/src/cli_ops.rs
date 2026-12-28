@@ -18,7 +18,9 @@ use cq_engine::{
     generate_doppler_schedule, predict_passes, AudioFormat, Bandplan, InstantReplayBuffer,
     InstantReplayConfig, ObserverLocation, PassWindow, Tle, WavWriter,
 };
-use cq_hw::{HwError, SdrBackend, SigMfDataType, SigMfSink, TxSafetyInterlock};
+use cq_hw::{
+    HwError, SampleClock, SdrBackend, SigMfDataType, SigMfSink, TxSafetyInterlock, MAX_CLOCK_LAG_S,
+};
 use cq_protocol::{DeviceInfo, DeviceRole, ItuRegion};
 use num_complex::Complex32;
 use serde_json::{json, Map, Value};
@@ -1676,7 +1678,7 @@ pub fn cmd_record(
             json_out,
         );
     }
-    let total_samples = (duration_s * f64::from(sample_rate_hz)).round() as u64;
+    let mut total_samples = (duration_s * f64::from(sample_rate_hz)).round() as u64;
     if total_samples == 0 {
         return emit_err(
             "record",
@@ -1688,8 +1690,17 @@ pub fn cmd_record(
         Ok(s) => s,
         Err(err) => return emit_err("record", &err, json_out),
     };
+    // A copy of a recording keeps that recording's sample rate, or its times would be wrong.
+    let mut sample_rate_hz = sample_rate_hz;
+    if source.info().driver == "sigmf" {
+        sample_rate_hz = source.info().max_sample_rate_hz;
+        total_samples = (duration_s * f64::from(sample_rate_hz)).round() as u64;
+    }
 
     let block_len = 4096u64;
+    // A simulator that is not paced has only its sample count for a clock.
+    let max_lag = (!is_simulated(&source.info().id)).then_some(MAX_CLOCK_LAG_S);
+    let mut clock = SampleClock::default();
     let mut remaining = total_samples;
     let stop = Arc::new(AtomicBool::new(false));
     if let Err(err) = signals::install(&stop) {
@@ -1706,6 +1717,7 @@ pub fn cmd_record(
             Ok(r) => r,
             Err(err) => return emit_err("record", &err.to_string(), json_out),
         };
+        replay.set_hw(source.recording_hw());
         while remaining > 0 && !stop.load(Ordering::SeqCst) {
             let take = remaining.min(block_len) as usize;
             let block = match source.read_block(take) {
@@ -1713,7 +1725,7 @@ pub fn cmd_record(
                 Err(err) => return emit_err("record", &err.to_string(), json_out),
             };
             remaining = remaining.saturating_sub(block.samples.len() as u64);
-            replay.push_block(&block);
+            replay.push_block(&block, clock.date(source.as_ref(), &block, max_lag));
         }
         let summary = match replay.dump_last(Path::new(output), f64::from(secs), None) {
             Ok(s) => s,
@@ -1743,6 +1755,9 @@ pub fn cmd_record(
         Ok(s) => s,
         Err(err) => return emit_err("record", &err.to_string(), json_out),
     };
+    if let Some(hw) = source.recording_hw() {
+        sink.set_hw(hw);
+    }
 
     let mut written = 0u64;
     let mut last_rms = -120.0_f32;
@@ -1757,7 +1772,7 @@ pub fn cmd_record(
         last_rms = mean_power_dbfs(&block.samples);
         last_peak = peak_power_dbfs(&block.samples);
         written += block.samples.len() as u64;
-        if let Err(err) = sink.write_block(&block) {
+        if let Err(err) = sink.write_block(&block, clock.date(source.as_ref(), &block, max_lag)) {
             return emit_err("record", &err.to_string(), json_out);
         }
     }
