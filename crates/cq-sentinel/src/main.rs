@@ -20,6 +20,7 @@ mod serve;
 mod serve_decoders;
 mod signals;
 mod watch;
+mod weak;
 mod ws;
 
 use std::io::Write;
@@ -153,6 +154,46 @@ enum Commands {
         #[arg(long)]
         sigmf: Option<String>,
         /// Emit NDJSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Average the spectrum along drift paths to find a very weak carrier, or bound it.
+    Weak {
+        /// Centre of the searched span in Hz (defaults to the recording's centre; required for a
+        /// receiver).
+        #[arg(long)]
+        freq: Option<u64>,
+        /// Width of the searched span in Hz. A carrier has to stay inside it.
+        #[arg(long, default_value_t = 5_000.0)]
+        span: f64,
+        /// Largest drift searched, in Hz per second, either way. 0 is plain averaging.
+        #[arg(long, default_value_t = 1.0)]
+        max_drift: f64,
+        /// Bin width in Hz (default: 1, or wider for a large --max-drift).
+        #[arg(long)]
+        bin: Option<f64>,
+        /// False-alarm probability of the whole search below which a carrier counts as found.
+        #[arg(long, default_value_t = 0.001)]
+        pfa: f64,
+        /// Seconds to use. Receivers default to 60 s, recordings to their full length.
+        #[arg(long)]
+        duration: Option<f64>,
+        /// Sample rate in Hz (default: the recording's, or 2048000).
+        #[arg(long, alias = "rate")]
+        sample_rate: Option<u32>,
+        /// Offline IQ file (`SigMF` `.sigmf-meta`/`.sigmf-data`, or raw `cu8`/`cf32`/`ci16`).
+        #[arg(long, conflicts_with_all = ["device", "sigmf"])]
+        input: Option<String>,
+        /// Centre frequency of a raw IQ file in Hz.
+        #[arg(long, requires = "input")]
+        center_freq: Option<u64>,
+        /// SDR backend URI, as for `spectrum`.
+        #[arg(long)]
+        device: Option<String>,
+        /// `SigMF` recording to replay instead of a receiver.
+        #[arg(long)]
+        sigmf: Option<String>,
+        /// Emit JSON output.
         #[arg(long)]
         json: bool,
     },
@@ -486,6 +527,33 @@ fn main() -> ExitCode {
             sigmf.as_deref(),
             json,
         ),
+        Commands::Weak {
+            freq,
+            span,
+            max_drift,
+            bin,
+            pfa,
+            duration,
+            sample_rate,
+            input,
+            center_freq,
+            device,
+            sigmf,
+            json,
+        } => weak::cmd_weak(&weak::WeakArgs {
+            freq_hz: freq,
+            span_hz: span,
+            max_drift_hz_per_s: max_drift,
+            bin_hz: bin,
+            false_alarm_probability: pfa,
+            duration_s: duration,
+            sample_rate,
+            input: input.as_deref(),
+            center_freq_hz: center_freq,
+            device: device.as_deref(),
+            sigmf: sigmf.as_deref(),
+            json_out: json,
+        }),
         Commands::Decode {
             decoder,
             input,

@@ -10,6 +10,7 @@ pub mod channelizer;
 pub mod decimator;
 pub mod demod;
 pub mod dnr;
+pub mod drift;
 pub mod fir;
 pub mod pool;
 pub mod resampler;

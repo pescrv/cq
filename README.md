@@ -10,7 +10,7 @@ CQ aims to replace fragile chains of `rtl_sdr` + `ffmpeg` + `satdump` + Python g
 
 | Component | Name | Role | License |
 | :--- | :--- | :--- | :--- |
-| CLI / Daemon / MCP | **CQ Sentinel** (`cq-sentinel`) | Native binary for `doctor`, `spectrum`, `tune`, `scan`, `decode`, `sat`, `record`, `watch`, `mcp`, `serve` | `AGPL-3.0-or-later` |
+| CLI / Daemon / MCP | **CQ Sentinel** (`cq-sentinel`) | Native binary for `doctor`, `spectrum`, `tune`, `scan`, `weak`, `decode`, `sat`, `record`, `watch`, `mcp`, `serve` | `AGPL-3.0-or-later` |
 | Desktop UI | **CQ Studio** | Tauri v2 + React 19 workstation backed directly by `cq-sentinel serve` ([`apps/cq-studio/`](apps/cq-studio/README.md), web preview at [`cq-studio.pabloescriva.com`](https://cq-studio.pabloescriva.com/); native Tauri bundling pending) | `AGPL-3.0-or-later` |
 | Wire & Schema Spec | `cq-protocol` | Binary frames (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG`), Bridge RPC, Thin-Stream, and MCP JSON schemas | `MIT OR Apache-2.0` |
 
@@ -21,6 +21,7 @@ State on 2026-12-27; on-air results are from that day and the one before, scoped
 | Area | State | Evidence |
 | :--- | :--- | :--- |
 | `spectrum`, `scan` | **Works** | Read samples from the selected device. `scan` covers the whole range or fails with a message |
+| `weak` | **Works on generated signals** | Spectrum averaged along linear drift paths, with a false-alarm probability over all cells searched; measured rates are in the tests. Not tried on a real capture |
 | `record` | **Works** | IQ streamed to SigMF, up to 3600 s per run; Ctrl-C / SIGTERM finalizes the files (exit 130). A 900 s run is tested on the simulator at a low rate, not on a dongle |
 | `doctor` | **Works** | Run on Bazzite ([HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md)); `--fix` is a dry run |
 | ADS-B decoder | **Works on air** | 120 frames from a 5 s capture (HIL report); 406 messages received live through `serve` |
