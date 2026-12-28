@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use cq_dsp::{IqBlock, SpectrumConfig, SpectrumEngine, WindowType};
-use cq_hw::{HwError, SdrBackend, SigMfDataType, SigMfSink};
+use cq_hw::{HwError, SampleClock, SdrBackend, SigMfDataType, SigMfSink, MAX_CLOCK_LAG_S};
 use cq_protocol::DeviceInfo;
 use num_complex::Complex32;
 use thiserror::Error;
@@ -302,6 +302,8 @@ pub struct IqChunk {
     pub gap: bool,
     /// The samples are synthesized rather than received or recorded.
     pub simulated: bool,
+    /// UTC time of the first sample; unknown when replaying a recording without dates.
+    pub unix_s: Option<f64>,
     pub iq: IqBlock,
 }
 
@@ -371,6 +373,8 @@ struct Shared {
     counters: Counters,
     disk: Mutex<DiskStatus>,
     want_iq: AtomicBool,
+    /// `core:hw` of recordings of the current source.
+    hw: Mutex<Option<String>>,
     want_audio: AtomicBool,
     /// Counts source stops. Recordings end when it changes, so one file never spans two runs.
     epoch: AtomicU64,
@@ -792,6 +796,7 @@ impl LivePipeline {
             counters: Counters::default(),
             disk: Mutex::new(DiskStatus::default()),
             want_iq: AtomicBool::new(false),
+            hw: Mutex::new(source.backend.recording_hw()),
             want_audio: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
         });
@@ -826,6 +831,7 @@ impl LivePipeline {
             seq: 0,
             lost_block: true,
             settle_samples: 0,
+            sample_clock: SampleClock::default(),
             next_due: Instant::now(),
             rate_window: (Instant::now(), 0),
             dsp: dsp_tx,
@@ -913,6 +919,7 @@ struct CaptureWorker {
     dsp_lost: bool,
     simulated: bool,
     settle_samples: u64,
+    sample_clock: SampleClock,
     next_due: Instant,
     rate_window: (Instant, u64),
     dsp: SyncSender<Arc<IqChunk>>,
@@ -1122,6 +1129,8 @@ impl CaptureWorker {
             status.recovery = None;
             status.no_recovery = None;
         }
+        *lock(&self.shared.hw) = opened.backend.recording_hw();
+        self.sample_clock.reset();
         self.simulated = opened.backend.info().driver == "sim";
         self.reopen = opened.reopen;
         self.source = Some(opened.backend);
@@ -1282,16 +1291,21 @@ impl CaptureWorker {
             return;
         }
         if !self.running {
+            self.sample_clock.reset();
             return;
         }
         if self.settle_samples > 0 {
+            self.sample_clock.reset();
             self.settle_samples = self.settle_samples.saturating_sub(samples);
             bump(&self.shared.counters.settling, 1);
             return;
         }
+        let unix_s = self
+            .sample_clock
+            .date(source.as_ref(), &iq, Some(MAX_CLOCK_LAG_S));
         self.pace(samples);
         self.measure_rate(samples);
-        self.publish(iq);
+        self.publish(iq, unix_s);
     }
 
     fn pace(&mut self, samples: u64) {
@@ -1319,7 +1333,7 @@ impl CaptureWorker {
         }
     }
 
-    fn publish(&mut self, mut iq: IqBlock) {
+    fn publish(&mut self, mut iq: IqBlock, unix_s: Option<f64>) {
         let counters = &self.shared.counters;
         bump(&counters.captured_blocks, 1);
         bump(&counters.captured_samples, iq.samples.len() as u64);
@@ -1342,6 +1356,7 @@ impl CaptureWorker {
             captured_at: Instant::now(),
             gap,
             simulated: self.simulated,
+            unix_s,
             iq,
         });
         self.seq += 1;
@@ -1780,7 +1795,7 @@ impl DiskWorker {
     fn write_iq(&mut self, block: &IqChunk) {
         if let Some(rec) = self.iq.as_mut().filter(|_| block.epoch == self.epoch) {
             rec.track(block.seq);
-            let error = match rec.writer.write_block(&block.iq) {
+            let error = match rec.writer.write_block(&block.iq, block.unix_s) {
                 Ok(()) => (rec.writer.bytes_written() > MAX_RECORDING_BYTES)
                     .then(|| "maximum file size reached".to_string()),
                 Err(err) => Some(err.to_string()),
@@ -1797,6 +1812,7 @@ impl DiskWorker {
         if ring.generation != block.generation {
             // One dump has a single frequency and rate, so history restarts here.
             ring.generation = block.generation;
+            ring.buffer.set_hw(lock(&self.shared.hw).clone());
             let datatype = replay_datatype(&lock(&self.shared.status).device);
             if ring.rate_hz == block.iq.sample_rate_hz && ring.datatype == datatype {
                 ring.buffer.clear();
@@ -1810,7 +1826,7 @@ impl DiskWorker {
             }
         }
         if let Some(ring) = self.replay.as_mut() {
-            ring.buffer.push_block(&block.iq);
+            ring.buffer.push_block(&block.iq, block.unix_s);
         }
     }
 
@@ -1855,13 +1871,14 @@ impl DiskWorker {
     fn allocate_replay(&mut self, seconds: u32) -> Result<(), String> {
         let status = lock(&self.shared.status).clone();
         let datatype = replay_datatype(&status.device);
-        let buffer = InstantReplayBuffer::new(InstantReplayConfig::new(
+        let mut buffer = InstantReplayBuffer::new(InstantReplayConfig::new(
             seconds,
             status.sample_rate_hz,
             status.center_freq_hz,
             datatype,
         ))
         .map_err(|e| e.to_string())?;
+        buffer.set_hw(lock(&self.shared.hw).clone());
         self.replay = Some(ReplayRing {
             buffer,
             seconds,
@@ -1903,7 +1920,9 @@ impl DiskWorker {
                     status.center_freq_hz,
                 )
                 .map_err(|e| e.to_string())?;
-                sink.set_hw(status.device.label.clone());
+                if let Some(hw) = lock(&self.shared.hw).clone() {
+                    sink.set_hw(hw);
+                }
                 sink.flush_meta().map_err(|e| e.to_string())?;
                 let paths = sink.paths().clone();
                 let rec =
@@ -1953,7 +1972,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use cq_dsp::DeEmphasis;
-    use cq_hw::{SigMfSource, SimCarrier, SimDevice};
+    use cq_hw::{now_unix_s, SigMfSource, SimCarrier, SimDevice};
 
     use super::*;
     use crate::LiveMode;
@@ -2359,5 +2378,37 @@ mod tests {
         assert!(dump.samples_written < u64::from(RATE) / 2, "{dump:?}");
         live.configure_replay(None).expect("disable");
         assert!(live.dump_replay(&dir.0.join("r3"), 1.0).is_err());
+    }
+
+    #[test]
+    fn recordings_and_dumps_are_dated_and_name_the_source() {
+        let dir = TempDir::new("dated");
+        let live = LivePipeline::spawn(fm_source(1_000.0), true).expect("spawn");
+        live.configure_replay(Some(15)).expect("configure");
+        std::thread::sleep(Duration::from_millis(1_500));
+        let asked = now_unix_s();
+        let dump = live.dump_replay(&dir.0.join("r"), 1.0).expect("dump");
+        let info = live.start_iq_recording(&dir.0.join("iq")).expect("record");
+        std::thread::sleep(Duration::from_millis(500));
+        live.stop_iq_recording().expect("stop");
+
+        let first = |path: &str| {
+            let source = SigMfSource::open(path).expect("open");
+            assert_eq!(
+                source.meta().global.hw.as_deref(),
+                Some("CQ Deterministic SimDevice")
+            );
+            let text = source.meta().captures[0]
+                .datetime
+                .clone()
+                .expect("datetime");
+            cq_hw::parse_utc(&text).expect("UTC")
+        };
+        // The dump starts one second before it was asked for, the recording when it was.
+        let dumped = first(&dump.meta_path) - asked;
+        assert!((-1.5..-0.7).contains(&dumped), "{dumped}");
+        let meta = info.meta_path.expect("meta").display().to_string();
+        let recorded = first(&meta) - asked;
+        assert!((-0.3..0.5).contains(&recorded), "{recorded}");
     }
 }

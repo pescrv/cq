@@ -873,9 +873,10 @@ fn watch_session_replay_to_decoder_smoke_test() {
     for (seq, chunk) in cw_audio.chunks(1024).enumerate() {
         let samples: Vec<Complex32> = chunk.iter().map(|&x| Complex32::new(x, 0.0)).collect();
         let ts_ns = seq as u64 * 1024 * 1_000_000_000 / u64::from(replay_sr);
-        replay.push_block(&IqBlock::new(
-            samples, 7_020_000, replay_sr, ts_ns, seq as u64, false,
-        ));
+        replay.push_block(
+            &IqBlock::new(samples, 7_020_000, replay_sr, ts_ns, seq as u64, false),
+            None,
+        );
     }
 
     // Trigger SigMF replay dump when WatchMachine enters SatPreWarn.

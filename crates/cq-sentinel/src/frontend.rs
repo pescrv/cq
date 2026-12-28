@@ -9,6 +9,7 @@
 //! declared kinds. [`DecodeSession`] runs one decoder, [`AudioReceiver`] produces 48 kHz audio.
 //! Neither knows where samples come from, so the CLI, `serve` and MCP can share them.
 
+pub use cq_hw::{format_utc, parse_utc};
 use std::collections::VecDeque;
 use std::f64::consts::{PI, TAU};
 use std::fmt;
@@ -1043,58 +1044,6 @@ pub fn plan_lo_hz(target_freq_hz: u64, sample_rate_hz: u32, bandwidth_hz: f64) -
     } else {
         target_freq_hz
     }
-}
-
-/// Formats Unix time as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
-pub fn format_utc(unix_s: f64) -> String {
-    let millis = (unix_s * 1_000.0).round() as i64;
-    let (days, ms) = (millis.div_euclid(86_400_000), millis.rem_euclid(86_400_000));
-    // Civil-from-days (proleptic Gregorian, eras of 400 years starting on 1 March).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        ms / 3_600_000,
-        ms / 60_000 % 60,
-        ms / 1_000 % 60,
-        ms % 1_000
-    )
-}
-
-/// Parses `YYYY-MM-DDTHH:MM:SS[.fff]Z` (the `core:datetime` form used by `SigMF`) to Unix time.
-pub fn parse_utc(text: &str) -> Option<f64> {
-    let (date, time) = text
-        .trim()
-        .strip_suffix(['Z', 'z'])?
-        .split_once(['T', 't', ' '])?;
-    let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
-    let (year, month, day) = (d.next()??, d.next()??, d.next()??);
-    let mut t = time.splitn(3, ':');
-    let hour: i64 = t.next()?.parse().ok()?;
-    let minute: i64 = t.next()?.parse().ok()?;
-    let second: f64 = t.next()?.parse().ok()?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || !(0..=9_999).contains(&year)
-        || !(0..24).contains(&hour)
-        || !(0..60).contains(&minute)
-        || !(0.0..61.0).contains(&second)
-    {
-        return None;
-    }
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
-    Some((days * 86_400 + hour * 3_600 + minute * 60) as f64 + second)
 }
 
 #[cfg(test)]

@@ -4278,7 +4278,7 @@ mod tests {
         let mut sink =
             cq_hw::SigMfSink::create(&stem, cq_hw::SigMfDataType::Ci16Le, 256_000, 433_500_000)
                 .expect("sink");
-        sink.write_block(&sim.read_block(128_000).expect("samples"))
+        sink.write_block(&sim.read_block(128_000).expect("samples"), None)
             .expect("write");
         sink.finish().expect("finish");
 
