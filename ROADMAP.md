@@ -68,6 +68,15 @@ Full table: [README](README.md#current-status); on-air results: [RF verification
 - **Gate**: ≥95% CADU count parity vs SatDump across ≥5 real Meteor-M2 3/4 passes.
 - Releases: unsigned/ad-hoc macOS builds for now (no Apple Developer ID), SignPath Foundation (Windows), `nfpm` `.deb`/`.rpm` + APT repo on `cqradio.app`, Homebrew tap, Scoop, Winget, Tier 2 HIL nightly CI runner.
 
+### Backlog — recordings, display and weak signals (added 2026-12-28)
+
+Not assigned to a release. Item 1 is a defect and comes first.
+
+1. **Capture time in SigMF recordings** (defect): write `core:datetime` in every capture segment. `SigMfSink` passes none today, while `decode` reads it as the start time, so decoding CQ's own recordings gives relative times and the Meteor map overlay (`--tle`) has no pass time. Set `core:hw` on every recording path too. Found by reading the code, not yet reproduced.
+2. **Waterfall and spectrum scale** (Studio): label the level axis in dBFS and show the FFT bin width in Hz.
+3. **Demo from real recordings**: public off-air recordings to replay in Studio and to check decoders, since `sim` sends nothing they can read. Each needs a licence that allows reuse, with author and licence credited; a recording CQ cannot decode (e.g. a Voyager 1 carrier) is shown as spectrum only.
+4. **Weak signals** (exploratory): long spectrum averaging with drift compensation, to tell a very weak signal from nothing received.
+
 ## Explicit Non-Goals
 
 - **Not a GNU Radio replacement**: CQ is an opinionated receiver/workstation/CLI, not an arbitrary visual flowgraph IDE.
