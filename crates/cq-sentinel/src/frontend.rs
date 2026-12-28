@@ -445,10 +445,12 @@ impl StreamSink {
     }
 }
 
-/// Orders duplicate DMR bursts: checksum passed, then fewest sync errors, then best SNR.
-fn burst_quality(event: &DecodedEvent) -> (bool, i64, i32) {
+/// Orders duplicate DMR bursts: checksum passed, then polarity established, then fewest sync
+/// errors, then best SNR.
+fn burst_quality(event: &DecodedEvent) -> (bool, bool, i64, i32) {
     (
         event.payload["crc_valid"] == true,
+        !event.payload["inverted"].is_null(),
         -event.payload["hamming_distance"].as_i64().unwrap_or(48),
         event.snr_db_x10.unwrap_or(i32::MIN),
     )
