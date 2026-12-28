@@ -666,7 +666,7 @@ pub(crate) struct Streamed {
 }
 
 impl Streamed {
-    fn shortfall(&self, requested_s: f64) -> Option<String> {
+    pub(crate) fn shortfall(&self, requested_s: f64) -> Option<String> {
         if self.seconds + 0.001 < requested_s {
             Some(format!(
                 "the source ended after {:.3} s of the {requested_s:.3} s requested",
