@@ -173,12 +173,11 @@ impl DecoderSpec {
     /// decoder modules, so none of them has to fall back to its internal linear resampler.
     pub fn input(&self) -> DecoderInput {
         match self.id {
-            // 9600 bps GMSK, h = 0.5: +/-2.4 kHz. 5 samples/bit.
-            "ais" => DecoderInput::FmDiscriminator {
+            // 9600 bps GMSK, h = 0.5. 5 samples/bit; demodulated coherently from I/Q.
+            "ais" => DecoderInput::ComplexIq {
                 sample_rate_hz: ais::DEMOD_SR_HZ,
                 bandwidth_hz: 18_000,
-                full_scale_hz: 2_400.0,
-                shaping: DiscriminatorShaping::None,
+                normalize_power: false,
             },
             // Direct FSK +/-4.5 kHz at 512/1200/2400 bps; the decoder slices raw samples.
             "pocsag" => DecoderInput::FmDiscriminator {
@@ -272,6 +271,9 @@ pub trait StreamingDecoder: Send {
     fn flush_events(&mut self) -> Vec<DecodedEvent> {
         Vec::new()
     }
+    /// Says that the samples are FM-demodulated audio from another receiver, for a decoder
+    /// that normally takes I/Q (`ais`).
+    fn set_audio_input(&mut self) {}
     /// Tells decoders whose output depends on the RF channel which one they are listening to.
     fn set_channel_freq_hz(&mut self, _freq_hz: u64) {}
     /// Which `LoRa` sync word to accept (`None`: any). Does nothing in other decoders.
