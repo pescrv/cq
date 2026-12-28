@@ -70,7 +70,7 @@ Full table: [README](README.md#current-status); on-air results: [RF verification
 
 ### Backlog — recordings, display and weak signals (added 2026-12-28)
 
-Not assigned to a release. Item 1 is a defect and comes first.
+Not assigned to a release. All four are done on recordings and synthetic signals, none tried on the radio: capture times; dBFS axis and bin width; replay of public recordings ([results](docs/qa/REAL_RECORDINGS.md)); `cq-sentinel weak` (command line only).
 
 1. **Capture time in SigMF recordings** (defect): write `core:datetime` in every capture segment. `SigMfSink` passes none today, while `decode` reads it as the start time, so decoding CQ's own recordings gives relative times and the Meteor map overlay (`--tle`) has no pass time. Set `core:hw` on every recording path too. Found by reading the code, not yet reproduced.
 2. **Waterfall and spectrum scale** (Studio): label the level axis in dBFS and show the FFT bin width in Hz.
