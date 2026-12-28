@@ -35,6 +35,7 @@ export interface SpectrumWaterfallProps {
   connectionState: ConnectionState;
   frameCount: number;
   simulated?: boolean;
+  replay?: boolean;
   stopped?: boolean;
   vfoOffsetHz?: number;
   vfoBandwidthHz?: number;
@@ -54,6 +55,7 @@ export default function SpectrumWaterfall({
   connectionState,
   frameCount,
   simulated = false,
+  replay = false,
   stopped = false,
   vfoOffsetHz = 0,
   vfoBandwidthHz = 0,
@@ -400,7 +402,7 @@ export default function SpectrumWaterfall({
     isConnected && displaySfft ? formatBinWidth(displaySfft.sampleRateHz, displaySfft.binCount) : null;
 
   const spectrumAriaLabel = displaySfft
-    ? `${simulated ? `${tr("app.simulated")} ` : ""}${isFrozen ? `${tr("spectrum.frozen")}. ` : ""}${tr("spectrum.aria", {
+    ? `${simulated ? `${tr("app.simulated")} ` : replay ? `${tr("app.recording")} ` : ""}${isFrozen ? `${tr("spectrum.frozen")}. ` : ""}${tr("spectrum.aria", {
         center: formatAxisFreqMhz(displaySfft.centerFreqHz),
         span: (displaySfft.sampleRateHz / 1_000_000).toFixed(3),
         frames: frameCount,
