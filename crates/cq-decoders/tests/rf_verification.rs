@@ -571,7 +571,7 @@ fn acars_am_msk_golden_oracle() {
     push7(b'1');
     push7(b'1');
     push7(0x02); // STX
-    for &c in b"IB3412 POS 4025N 00342W" {
+    for &c in b"M01AIB3412 POS 4025N 00342W" {
         push7(c);
     }
     push7(0x03); // ETX
