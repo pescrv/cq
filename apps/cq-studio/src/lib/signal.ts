@@ -246,6 +246,16 @@ export function canvasPointToFreqDb(
   return { freqHz, db };
 }
 
+/**
+ * Spacing between adjacent `SFFT` bins (`sampleRate / binCount`), e.g. `"1000 Hz/bin"`.
+ * This is the bin width, not the window's noise bandwidth.
+ */
+export function formatBinWidth(sampleRateHz: number, binCount: number): string | null {
+  if (!Number.isFinite(sampleRateHz) || !Number.isInteger(binCount)) return null;
+  if (sampleRateHz <= 0 || binCount <= 0) return null;
+  return `${Number((sampleRateHz / binCount).toFixed(1))} Hz/bin`;
+}
+
 export function formatAxisFreqMhz(hz: number): string {
   if (!Number.isFinite(hz)) return "— MHz";
   return `${(hz / 1_000_000).toFixed(3)} MHz`;
