@@ -779,7 +779,21 @@ impl DecodeSession {
         if sample_rate_hz == 0 {
             return Err(FrontEndError::InvalidSampleRate);
         }
-        let (rate_hz, fm_deviation_hz) = match spec.input() {
+        // AIS also has a slicer for discriminator audio.
+        let input = match spec.input() {
+            DecoderInput::ComplexIq {
+                sample_rate_hz,
+                bandwidth_hz,
+                ..
+            } if spec.id == "ais" => DecoderInput::FmDiscriminator {
+                sample_rate_hz,
+                bandwidth_hz,
+                full_scale_hz: 2_400.0,
+                shaping: DiscriminatorShaping::None,
+            },
+            input => input,
+        };
+        let (rate_hz, fm_deviation_hz) = match input {
             DecoderInput::FmDiscriminator { sample_rate_hz, .. }
             | DecoderInput::FmAudio { sample_rate_hz, .. }
             | DecoderInput::AmEnvelope { sample_rate_hz, .. }
@@ -792,8 +806,8 @@ impl DecodeSession {
         };
         let (fs, out) = (f64::from(sample_rate_hz), f64::from(rate_hz));
         let nyquist = fs.min(out) / 2.0;
-        Ok(Self {
-            pipelines: vec![Pipeline::new(spec, freq_hz, None, out, time, spec.input())?],
+        let mut session = Self {
+            pipelines: vec![Pipeline::new(spec, freq_hz, None, out, time, input)?],
             audio: Some(AudioInput {
                 resampler: (sample_rate_hz != rate_hz)
                     .then(|| Resampler::new(fs, out, nyquist * 0.9, nyquist * 1.1)),
@@ -801,7 +815,11 @@ impl DecodeSession {
             }),
             time,
             usb_dial_offset_hz: None,
-        })
+        };
+        for decoder in session.stream_decoders() {
+            decoder.set_audio_input();
+        }
+        Ok(session)
     }
 
     /// Frequencies being decoded.
