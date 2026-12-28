@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  isReplayEngineState,
   isSimulatedEngineState,
 } from "../src/lib/simulation.ts";
 
@@ -52,5 +53,14 @@ describe("isSimulatedEngineState", () => {
       isSimulatedEngineState({ ...baseState, selectedSource: "sim" }),
       true,
     );
+  });
+});
+
+describe("isReplayEngineState", () => {
+  it("is true only when the server's driver is a recording", () => {
+    assert.equal(isReplayEngineState(null), false);
+    assert.equal(isReplayEngineState(baseState), false);
+    assert.equal(isReplayEngineState({ ...baseState, live: { driver: "sim" } }), false);
+    assert.equal(isReplayEngineState({ ...baseState, live: { driver: "sigmf" } }), true);
   });
 });

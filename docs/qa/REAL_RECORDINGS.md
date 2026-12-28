@@ -1,0 +1,30 @@
+# Decoders against off-air recordings (2026-12-28)
+
+`cq-sentinel decode --input` on the files in [`fixtures/ATTRIBUTION.md`](../../fixtures/ATTRIBUTION.md).
+ADS-B, AIS, DMR and LoRa were also replayed through `serve --loop`; ADS-B, AIS and DMR
+produced frames there and LoRa none. Reference decoders: dump1090 (output published with
+the capture), multimon-ng (run here), and the gnuais, jt9 and acarsdec results published by
+the WaveShark project (not re-run here).
+
+| Decoder | Recording | CQ | Reference | Verdict |
+| :--- | :--- | :--- | :--- | :--- |
+| ADS-B | `adsb-dublin`, 10 s I/Q | 4661 frames, 58 addresses; 658 of 672 distinct DF17 | dump1090: 4091 frames | **Works**; 6 frames name 2 addresses the reference never proves (probably false) |
+| ADS-B | `adsb-indoor`, 4 s I/Q | 61 frames; 10 of 10 DF17; 19 of 40 distinct frames | dump1090: 89 frames, 40 distinct | **Works**, weak on short replies; 4 frames of address `408053` are probably false |
+| AIS | `ais-nijmegen`, 44 s I/Q | 8 messages, 6 vessels, plausible positions | gnuais: 12 frames; WaveShark: 24, 9 vessels | **Works, misses most** |
+| FT8 | `ft8-audio` | 19 messages, all in jt9's list | jt9: 22 | **Works** (audio) |
+| ACARS | `acars-audio`, 4 channels | 7 messages, registrations and labels match | acarsdec: 7 | **Works** (audio). Defect: `flight` holds the registration, not the flight number |
+| APRS / AX.25 | `packet-natrij-audio` | 1 packet with position | multimon-ng: same | **Works** (audio) |
+| APRS / AX.25 | `packet-stardado-audio` | the one information frame | multimon-ng: same, plus two control frames | **Works** (audio) |
+| POCSAG 2400 | `pocsag-2400-audio` | exact message | multimon-ng: same | **Works** (audio) |
+| POCSAG 1200 | `pocsag-1200-audio` | 4 fragments (`+++TI`, `ME=00`, ...) | multimon-ng: the whole message at address 273040 | **Fails**: text broken up, spurious addresses |
+| POCSAG 512 | `pocsag-512-audio` | nothing | multimon-ng: `512 B SIDE ZZZZZZ` | **Fails** |
+| DMR | `dmr-hotspot`, I/Q | 14 sync hits; voice bursts reported as data, no colour code, talkgroup or ID that holds | capture: talkgroup 9, ID 1234567 | **Fails**: polarity inverted. With the spectrum mirrored the 10 voice superframes read as voice; header slot types still do not decode |
+| LoRa | `lora-meshtastic-a/b/c`, I/Q | nothing from `decode` or `serve` | Meshtastic, SF11, 250 kHz | **Not reachable**: CLI and `serve` are fixed at SF7/125 kHz. The library set to SF11/250 kHz reads all three with valid CRC, sync word `0x2B` |
+| none | `fm-broadcast`, `nfm-pmr446` | | | Spectrum and audio only; audio not checked by ear |
+
+Audio-only rows check the bit-level decoder, not CQ's I/Q front end. `serve` cannot replay
+them: it takes I/Q only, and none was synthesised from audio.
+
+Recordings are replayed by `serve` at real time. On the 2-core build host, under load from
+another build (load average about 11), the dense Dublin capture lost about 40% of decoder
+blocks in `serve`.

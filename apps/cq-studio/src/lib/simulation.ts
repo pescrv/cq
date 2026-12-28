@@ -14,3 +14,8 @@ export function isSimulatedEngineState(
   const source = state.selectedSource?.trim().toLowerCase();
   return Boolean(source && (source === "sim" || source.startsWith("sim:")));
 }
+
+/** The server is replaying a recording: what is shown was not received now. */
+export function isReplayEngineState(state: BridgeRemoteState | null | undefined): boolean {
+  return state?.live?.driver?.trim().toLowerCase() === "sigmf";
+}

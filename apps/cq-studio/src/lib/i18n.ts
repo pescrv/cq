@@ -7,6 +7,7 @@
 export const EN = {
   "lang.label": "Language",
 
+  "app.recording": "RECORDING",
   "app.simulated": "SIMULATED",
   "app.simulatedTitle": "Synthetic signal, not off the air",
   "app.sweeping": "SWEEPING",
@@ -250,6 +251,7 @@ export type Lang = "en" | "es";
 export const ES: Record<Key, string> = {
   "lang.label": "Idioma",
 
+  "app.recording": "GRABACIÓN",
   "app.simulated": "SIMULADO",
   "app.simulatedTitle": "Señal sintética, no es del aire",
   "app.sweeping": "BARRIENDO",
