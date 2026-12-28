@@ -22,6 +22,12 @@ const MAX_SYNC_DIST: u32 = 4;
 /// believed. Noise passes the sync test every few seconds and about a quarter of random words
 /// survive 2-bit correction, but hardly ever with fewer (1.6 %).
 const MIN_CLEAN_CODEWORDS: usize = BATCH_CODEWORDS / 2;
+/// Integration window of the slicer in bits. Off-air discriminator audio carries spikes much
+/// shorter than a bit; without integrating, each one is two false edges for the bit clock.
+const MATCHED_FILTER_BITS: f64 = 0.75;
+/// Time constant of the slicing threshold in bits (not samples: it must be as long at 512 baud
+/// as at 2400, or the threshold follows the data instead of the carrier offset).
+const THRESHOLD_BITS: f64 = 64.0;
 
 const NUMERIC_CHARSET: [char; 16] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '*', 'U', ' ', '-', ']', '[',
@@ -288,7 +294,10 @@ struct BaudTracker {
     baud: u32,
     pll_phase: f64,
     prev_level: bool,
-    dc_mean: f32,
+    dc_mean: f64,
+    /// The last [`MATCHED_FILTER_BITS`] of input, as a ring.
+    window: Vec<f32>,
+    window_pos: usize,
     normal: PolarityDecoder,
     inverted: PolarityDecoder,
 }
@@ -300,6 +309,8 @@ impl BaudTracker {
             pll_phase: 0.0,
             prev_level: false,
             dc_mean: 0.0,
+            window: Vec::new(),
+            window_pos: 0,
             normal: PolarityDecoder::new(baud),
             inverted: PolarityDecoder::new(baud),
         }
@@ -309,6 +320,8 @@ impl BaudTracker {
         self.pll_phase = 0.0;
         self.prev_level = false;
         self.dc_mean = 0.0;
+        self.window.clear();
+        self.window_pos = 0;
         self.normal.reset();
         self.inverted.reset();
     }
@@ -322,8 +335,17 @@ impl BaudTracker {
             return;
         }
         let sample = if sample.is_finite() { sample } else { 0.0 };
-        self.dc_mean = self.dc_mean * 0.998 + sample * 0.002;
-        let level = (sample - self.dc_mean) >= 0.0;
+        let taps = ((sps * MATCHED_FILTER_BITS).round() as usize).max(1);
+        if self.window.len() != taps {
+            self.window = vec![0.0; taps];
+            self.window_pos = 0;
+        }
+        self.window[self.window_pos] = sample;
+        self.window_pos = (self.window_pos + 1) % taps;
+        // Summed afresh so that no rounding error accumulates over a long stream.
+        let filtered = self.window.iter().map(|&x| f64::from(x)).sum::<f64>() / taps as f64;
+        self.dc_mean += (filtered - self.dc_mean) / (sps * THRESHOLD_BITS);
+        let level = filtered >= self.dc_mean;
         if level != self.prev_level {
             self.prev_level = level;
             let err = sps * 0.5 - self.pll_phase;
@@ -488,5 +510,61 @@ mod noise_tests {
         }
         messages += decoder.flush().len();
         assert_eq!(messages, 0);
+    }
+}
+
+#[cfg(test)]
+mod off_air_shape_tests {
+    use super::*;
+    use crate::DecoderRegistry;
+
+    /// Discriminator audio with what the off-air recordings have and a generated signal lacks:
+    /// a spike much shorter than a bit inside every few bits, and a threshold that is not zero.
+    fn audio(baud: u32, rate: u32, text: &str) -> Vec<f32> {
+        // Address 273040 (frame 0), function 3, then 7-bit characters, least significant first.
+        let mut words = vec![encode_codeword((273_040 >> 3) << 2 | 3)];
+        let bits: Vec<u32> = text
+            .bytes()
+            .flat_map(|c| (0..7).map(move |i| u32::from(c >> i) & 1))
+            .collect();
+        for chunk in bits.chunks(20) {
+            let data = (0..20).fold(0, |acc, i| acc << 1 | chunk.get(i).copied().unwrap_or(0));
+            words.push(encode_codeword(1 << 20 | data));
+        }
+        words.resize(BATCH_CODEWORDS, IDLE_CODEWORD);
+        let mut stream: Vec<u32> = (0..576).map(|i| (i + 1) % 2).collect();
+        for w in std::iter::once(SYNC_CODEWORD).chain(words) {
+            stream.extend((0..32).rev().map(|i| w >> i & 1));
+        }
+        let samples = stream.len() as u64 * u64::from(rate) / u64::from(baud);
+        (0..samples + u64::from(rate) / 10)
+            .map(|n| {
+                let at = (n * u64::from(baud) / u64::from(rate)) as usize;
+                let level = stream
+                    .get(at)
+                    .map_or(0.0, |&b| if b == 1 { 0.2 } else { -0.2 });
+                // Two samples of the opposite sign roughly every other bit at 2400 baud.
+                let spike = if n % 23 < 2 { -2.2 * level } else { 0.0 };
+                level + spike + 0.05
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spikes_and_offset_do_not_break_up_a_page_at_any_rate() {
+        let spec = DecoderRegistry.get("pocsag").expect("pocsag").clone();
+        let text = "+++TIME=0008300324+++TIME=0008300324";
+        for baud in [512, 1200, 2400] {
+            for rate in [22_050, 24_000] {
+                let mut decoder = PocsagDecoder::new(spec.clone());
+                let mut found = decoder.process_discriminator(&audio(baud, rate, text), rate);
+                found.extend(decoder.flush());
+                let got: Vec<_> = found
+                    .iter()
+                    .map(|m| (m.baud, m.address, m.text.as_str()))
+                    .collect();
+                assert_eq!(got, [(baud, 273_040, text)], "{baud} baud at {rate} Hz");
+            }
+        }
     }
 }

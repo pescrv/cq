@@ -51,6 +51,24 @@ fn trim_acars_field(raw: &str) -> String {
         .to_string()
 }
 
+/// The flight identifier of a downlink, empty for anything else.
+///
+/// ARINC 618: aircraft number their blocks `0`-`9` (ground stations use letters), and the text of
+/// a downlink starts with a 4-character message sequence number and then the 6-character flight
+/// identifier (airline code and flight number). Uplinks carry neither.
+fn downlink_flight_id(block_id: &str, text_start: u8, text: &str) -> String {
+    let downlink = block_id.bytes().all(|b| b.is_ascii_digit()) && text_start == 0x02;
+    text.get(4..10)
+        .filter(|_| downlink)
+        .map(str::trim)
+        .filter(|id| {
+            id.bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// Decoded ACARS frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcarsFrame {
@@ -59,6 +77,7 @@ pub struct AcarsFrame {
     pub ack: String,
     pub label: String,
     pub block_id: String,
+    /// Empty unless the frame is a downlink that names its flight.
     pub flight: String,
     pub text: String,
     pub snr_db: f32,
@@ -177,20 +196,7 @@ fn verify_and_parse(bytes: &[u8], sig_power_avg: f32) -> Option<AcarsFrame> {
         String::new()
     };
 
-    let mut flight = reg.clone();
-    if text.len() >= 6 {
-        let mut head = String::new();
-        for ch in text.chars().take(12) {
-            if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
-                head.push(ch);
-            } else if !head.is_empty() {
-                break;
-            }
-        }
-        if (4..=7).contains(&head.len()) {
-            flight = head;
-        }
-    }
+    let flight = downlink_flight_id(&block_id, ascii[12], &text);
 
     let pwr = if sig_power_avg.is_finite() {
         sig_power_avg
@@ -421,5 +427,36 @@ impl StreamingDecoder for AcarsDecoder {
         self.frame_count = 0;
         self.elapsed_sec = 0.0;
         self.resample_phase = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame as received: the fields after `SOH`, with parity and block check.
+    fn frame(body: &str) -> AcarsFrame {
+        let mut bytes: Vec<u8> = body.bytes().map(make_odd_parity).collect();
+        let crc = crc16_arinc618(&bytes);
+        bytes.extend_from_slice(&crc.to_le_bytes());
+        verify_and_parse(&bytes, 0.1).expect("frame")
+    }
+
+    #[test]
+    fn flight_is_read_from_downlinks_only() {
+        // Mode, registration, ack, label, block id, STX, sequence number, flight, text, ETX.
+        let down = frame("2.PH-BXR\x155V4\x02S53AKL1681\x03");
+        assert_eq!(
+            (down.reg.as_str(), down.flight.as_str()),
+            ("PH-BXR", "KL1681")
+        );
+        let down = frame("2.F-GTAE\x15H13\x02D65CAF7728#DFB\x03");
+        assert_eq!(down.flight, "AF7728");
+
+        // Uplink (letter block id), even with text of the same shape.
+        assert_eq!(frame("2.LN-DYY5H1A\x02S53AKL1681\x03").flight, "");
+        // No text, and text too short to hold both fields.
+        assert_eq!(frame("2.LN-DYY\x15_d4\x03").flight, "");
+        assert_eq!(frame("2.LN-DYY\x15Q04\x02S46ADY\x03").flight, "");
     }
 }

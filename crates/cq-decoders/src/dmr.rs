@@ -10,7 +10,7 @@
 //!   (`0xCCCC`), plus Reed-Solomon(12,9) over `GF(2^8)` validation for Voice LC Header
 //!   (`0x969696`) and Terminator with LC (`0x999999`).
 //!
-//! Does **not** claim AMBE+2 voice decoding or real-world RF capture parity yet.
+//! Does **not** decode AMBE+2 voice. Off-air parity rests on one hotspot capture\n//! (`docs/qa/REAL_RECORDINGS.md`).
 
 use crate::{DecodedEvent, DecoderSpec, StreamingDecoder};
 
@@ -25,6 +25,12 @@ pub const CACH_DIBITS: usize = 12;
 
 const SYNC_MASK: u64 = 0xFFFF_FFFF_FFFF;
 const DEFAULT_MAX_SYNC_DIST: u32 = 2;
+/// Dibits of a burst received up to the end of its sync field: payload, slot type, sync.
+const LEFT_DIBITS: usize = 49 + 5 + 24;
+/// Dibits that follow the sync field: slot type, payload.
+const RIGHT_DIBITS: usize = 5 + 49;
+/// Without a sync word for this long (2 s), the polarity of the last transmission is forgotten.
+const POLARITY_HOLD_DIBITS: usize = 9_600;
 
 /// ETSI TS 102 361-1 Table 9.2 sync patterns (48-bit MSB-first).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +60,23 @@ impl DmrSyncKind {
 
     pub const fn is_data(self) -> bool {
         matches!(self, Self::BsData | Self::MsData)
+    }
+
+    /// The pattern an FM-inverted receiver reads instead: data and voice sync of one source are
+    /// symbol-wise complements (ETSI TS 102 361-1 §9.1.1).
+    #[must_use]
+    pub const fn complement(self) -> Self {
+        match self {
+            Self::BsData => Self::BsVoice,
+            Self::BsVoice => Self::BsData,
+            Self::MsData => Self::MsVoice,
+            Self::MsVoice => Self::MsData,
+        }
+    }
+
+    #[must_use]
+    pub const fn pattern(self) -> u64 {
+        Self::ALL[self as usize].1
     }
 
     pub const fn is_bs(self) -> bool {
@@ -189,6 +212,9 @@ pub struct DmrBurst {
     pub csbk: Option<DmrCsbk>,
     pub link_control: Option<DmrLinkControl>,
     pub snr_db: f32,
+    /// Whether the FM deviation is inverted with respect to Table 10.3, once a checksum has
+    /// shown which way round the transmission is. `None` until then.
+    pub inverted: Option<bool>,
 }
 
 /// Slices a normalized 4FSK discriminator sample into a 2-bit Gray-coded dibit.
@@ -542,7 +568,8 @@ pub fn bptc_196_96_decode(bits196: &[u8; 196]) -> Option<([u8; 12], u32)> {
 // CRC-CCITT-16 (poly 0x1021, init 0x0000) & Reed-Solomon(12, 9) over GF(2^8)
 // ---------------------------------------------------------------------------
 
-/// Computes unreflected CRC-CCITT-16 (polynomial `0x1021`, initial value `0x0000`).
+/// CRC-CCITT as ETSI TS 102 361-1 §B.3.8 defines it: polynomial `0x1021`, initial remainder
+/// `0x0000`, remainder inverted.
 pub fn crc16_ccitt(data: &[u8]) -> u16 {
     let mut crc = 0x0000u16;
     for &byte in data {
@@ -555,7 +582,7 @@ pub fn crc16_ccitt(data: &[u8]) -> u16 {
             }
         }
     }
-    crc
+    !crc
 }
 
 /// Computes the expected CRC mask for DMR BPTC(196,96) data types carrying CRC-CCITT-16.
@@ -760,19 +787,161 @@ fn estimate_4fsk_snr_db(samples: &[f32]) -> f32 {
 // Streaming decoder
 // ---------------------------------------------------------------------------
 
+/// Offset and deviation of one burst, measured on its sync field, whose 24 symbols are known.
+/// Maps discriminator samples to the nominal symbol levels of [`dibit_to_symbol`].
+#[derive(Debug, Clone, Copy)]
+struct Levels {
+    centre: f32,
+    /// Negative when the deviation is inverted.
+    scale: f32,
+}
+
+impl Levels {
+    const NOMINAL: Self = Self {
+        centre: 0.0,
+        scale: 1.0,
+    };
+
+    /// Fits the samples of a sync field to `kind`. Sync words only use the outer symbols.
+    fn from_sync(samples: &[f32], kind: DmrSyncKind) -> Self {
+        let (mut sum, mut count) = ([0.0f32; 2], [0.0f32; 2]);
+        for (i, &x) in samples.iter().enumerate().take(24) {
+            // Dibit `01` is +3, `11` is -3: the first bit of the pair is the sign.
+            let negative = ((kind.pattern() >> (47 - 2 * i)) & 1) as usize;
+            if x.is_finite() {
+                sum[negative] += x;
+                count[negative] += 1.0;
+            }
+        }
+        let plus = sum[0] / count[0];
+        let minus = sum[1] / count[1];
+        let half = (plus - minus) / 2.0;
+        // Too little deviation to measure (or no finite samples): assume nominal levels.
+        if !half.is_finite() || half.abs() < 0.1 {
+            return Self::NOMINAL;
+        }
+        Self {
+            centre: (plus + minus) / 2.0,
+            scale: 0.75 / half,
+        }
+    }
+
+    fn apply(self, sample: f32) -> f32 {
+        (sample - self.centre) * self.scale
+    }
+}
+
+/// A burst whose sync field has arrived and whose second half is still to come.
 struct PendingBurst {
-    sync_kind: DmrSyncKind,
+    /// The sync word as received.
+    matched: DmrSyncKind,
     sync_hamming_dist: u32,
-    cach: Option<CachTact>,
-    payload_l: [u8; 98],
-    slot_type_l: u32,
-    collected_right: Vec<u8>,
-    right_samples: Vec<f32>,
-    left_err_pow: f64,
-    left_sig_pow: f64,
+    /// Discriminator samples at the symbol instants, ending `RIGHT_DIBITS` after the sync.
+    samples: Vec<f32>,
+    /// Index one past the sync field in `samples`.
+    sync_end: usize,
+}
+
+impl PendingBurst {
+    /// Reads the burst as `kind`, taking levels and polarity from how its sync field fits.
+    fn read(&self, kind: DmrSyncKind) -> DmrBurst {
+        let sync_start = self.sync_end - 24;
+        let levels = Levels::from_sync(&self.samples[sync_start..self.sync_end], kind);
+        let samples: Vec<f32> = self.samples.iter().map(|&x| levels.apply(x)).collect();
+        let dibits: Vec<u8> = samples.iter().map(|&x| slice_dibit(x)).collect();
+
+        let cach = (kind.is_bs() && sync_start >= CACH_DIBITS + 49 + 5).then(|| {
+            let start = sync_start - 5 - 49 - CACH_DIBITS;
+            let cach24 = dibits[start..start + CACH_DIBITS]
+                .iter()
+                .fold(0u32, |acc, &d| (acc << 2) | u32::from(d));
+            cach_tact_decode(cach_extract_tact(cach24))
+        });
+        let mut burst = DmrBurst {
+            sync_kind: kind,
+            sync_hamming_dist: self.sync_hamming_dist,
+            cach: cach.flatten(),
+            slot_type: None,
+            bptc_errors: None,
+            payload_bytes: None,
+            crc_valid: None,
+            csbk: None,
+            link_control: None,
+            snr_db: estimate_4fsk_snr_db(&samples[sync_start..self.sync_end]),
+            inverted: None,
+        };
+        if !kind.is_data() {
+            return burst;
+        }
+
+        let slot_l = sync_start - 5;
+        let pay_l = slot_l - 49;
+        let slot20 = dibits[slot_l..sync_start]
+            .iter()
+            .chain(&dibits[self.sync_end..self.sync_end + 5])
+            .fold(0u32, |acc, &d| (acc << 2) | u32::from(d));
+        let mut bits196 = [0u8; 196];
+        let payload = dibits[pay_l..slot_l]
+            .iter()
+            .chain(&dibits[self.sync_end + 5..self.sync_end + RIGHT_DIBITS]);
+        for (pair, &d) in bits196.chunks_exact_mut(2).zip(payload) {
+            pair[0] = (d >> 1) & 1;
+            pair[1] = d & 1;
+        }
+        burst.snr_db = estimate_4fsk_snr_db(&samples[pay_l..self.sync_end + RIGHT_DIBITS]);
+        burst.slot_type = decode_slot_type(slot20);
+        if let Some((bytes, errs)) = bptc_196_96_decode(&bits196) {
+            burst.bptc_errors = Some(errs);
+            burst.payload_bytes = Some(bytes);
+            if let Some(st) = burst.slot_type {
+                burst.crc_valid = verify_bptc_crc16(&bytes, st.data_type)
+                    .or_else(|| verify_lc_rs12_9(&bytes, st.data_type));
+                let valid = burst.crc_valid == Some(true);
+                burst.csbk =
+                    (st.data_type == DmrDataType::Csbk && valid).then(|| parse_csbk(&bytes));
+                burst.link_control = (matches!(
+                    st.data_type,
+                    DmrDataType::VoiceLcHeader | DmrDataType::TerminatorLc
+                ) && valid)
+                    .then(|| parse_link_control(&bytes));
+            }
+        }
+        burst
+    }
+
+    /// Decides which way round the burst is and reads it. A passed checksum settles it and is
+    /// remembered in `inverted`; otherwise `inverted` (normal if unknown) is believed, because a
+    /// voice sync alone looks exactly like an inverted data sync.
+    fn finish(&self, inverted: &mut Option<bool>) -> DmrBurst {
+        let data_kind = if self.matched.is_data() {
+            self.matched
+        } else {
+            self.matched.complement()
+        };
+        let data = self.read(data_kind);
+        let mut burst = if data.crc_valid == Some(true) {
+            *inverted = Some(data_kind != self.matched);
+            data
+        } else {
+            let kind = if *inverted == Some(true) {
+                self.matched.complement()
+            } else {
+                self.matched
+            };
+            if kind == data_kind {
+                data
+            } else {
+                self.read(kind)
+            }
+        };
+        burst.inverted = *inverted;
+        burst
+    }
 }
 
 /// Clean-room DMR Tier II streaming decoder (sync, CACH, Slot Type, BPTC, CRC-CCITT/RS).
+///
+/// Accepts either FM polarity: see [`DmrBurst::inverted`].
 pub struct DmrDecoder {
     spec: DecoderSpec,
     max_sync_dist: u32,
@@ -780,11 +949,12 @@ pub struct DmrDecoder {
     symbol_acc: f64,
     shift: u64,
     seen_bits: usize,
-    /// Rolling history of recent dibits (before the current dibit).
-    dibit_hist: Vec<u8>,
+    /// Rolling history of symbol-instant samples, the current one last.
     sample_hist: Vec<f32>,
     pending: Option<PendingBurst>,
     cooldown_dibits: usize,
+    inverted: Option<bool>,
+    dibits_since_sync: usize,
     frame_count: u64,
     elapsed_sec: f64,
 }
@@ -804,10 +974,11 @@ impl DmrDecoder {
             symbol_acc: 0.0,
             shift: 0,
             seen_bits: 0,
-            dibit_hist: Vec::with_capacity(HIST_CAP),
             sample_hist: Vec::with_capacity(HIST_CAP),
             pending: None,
             cooldown_dibits: 0,
+            inverted: None,
+            dibits_since_sync: 0,
             frame_count: 0,
             elapsed_sec: 0.0,
         }
@@ -817,138 +988,65 @@ impl DmrDecoder {
         self.frame_count
     }
 
-    fn push_history(&mut self, dibit: u8, sample: f32) {
-        if self.dibit_hist.len() == HIST_CAP {
-            self.dibit_hist.remove(0);
+    fn push_symbol(&mut self, sample: f32) -> Option<DmrBurst> {
+        if self.sample_hist.len() == HIST_CAP {
             self.sample_hist.remove(0);
         }
-        self.dibit_hist.push(dibit);
         self.sample_hist.push(sample);
-    }
+        self.dibits_since_sync += 1;
+        if self.dibits_since_sync > POLARITY_HOLD_DIBITS {
+            self.inverted = None;
+        }
 
-    fn extract_cach_before_sync(&self) -> Option<CachTact> {
-        // Current history ends with: [CACH 12] [payload_l 49] [slot_l 5] [sync 24] = 90 dibits.
-        let need = CACH_DIBITS + 49 + 5 + 24;
-        if self.dibit_hist.len() < need {
+        if let Some(pending) = &mut self.pending {
+            pending.samples.push(sample);
+            if pending.samples.len() < pending.sync_end + RIGHT_DIBITS {
+                return None;
+            }
+            let pending = self.pending.take()?;
+            self.seen_bits = 0;
+            self.shift = 0;
+            self.cooldown_dibits = 0;
+            return Some(pending.finish(&mut self.inverted));
+        }
+
+        self.cooldown_dibits = self.cooldown_dibits.saturating_sub(1);
+        self.shift = ((self.shift << 2) | u64::from(slice_dibit(sample))) & SYNC_MASK;
+        self.seen_bits = self.seen_bits.saturating_add(2);
+        if self.cooldown_dibits > 0 || self.seen_bits < SYNC_BITS {
             return None;
         }
-        let start = self.dibit_hist.len() - need;
-        let mut cach24 = 0u32;
-        for &d in &self.dibit_hist[start..start + CACH_DIBITS] {
-            cach24 = (cach24 << 2) | u32::from(d & 0x03);
-        }
-        cach_tact_decode(cach_extract_tact(cach24))
-    }
+        let (matched, sync_hamming_dist) = match_sync(self.shift, self.max_sync_dist)?;
+        self.dibits_since_sync = 0;
+        self.seen_bits = 0;
 
-    fn build_pending_burst(
-        &self,
-        sync_kind: DmrSyncKind,
-        sync_hamming_dist: u32,
-        cach: Option<CachTact>,
-    ) -> PendingBurst {
-        let sync_start = self.dibit_hist.len() - 24;
-        let slot_l_start = sync_start - 5;
-        let pay_l_start = slot_l_start - 49;
-
-        let mut payload_l = [0u8; 98];
-        for (i, &d) in self.dibit_hist[pay_l_start..slot_l_start]
-            .iter()
-            .enumerate()
-        {
-            payload_l[i * 2] = (d >> 1) & 1;
-            payload_l[i * 2 + 1] = d & 1;
-        }
-        let mut slot_type_l = 0u32;
-        for &d in &self.dibit_hist[slot_l_start..sync_start] {
-            slot_type_l = (slot_type_l << 2) | u32::from(d & 0x03);
+        // Voice syncs wait for the whole burst too: they may be inverted data syncs.
+        if self.sample_hist.len() >= LEFT_DIBITS {
+            self.pending = Some(PendingBurst {
+                matched,
+                sync_hamming_dist,
+                samples: self.sample_hist.clone(),
+                sync_end: self.sample_hist.len(),
+            });
+            return None;
         }
 
-        let mut left_sig_pow = 0.0f64;
-        let mut left_err_pow = 0.0f64;
-        for &s in &self.sample_hist[pay_l_start..] {
-            if !s.is_finite() {
-                left_err_pow = f64::NAN;
-                break;
-            }
-            let ideal = f64::from(dibit_to_symbol(slice_dibit(s)));
-            let err = f64::from(s) - ideal;
-            left_sig_pow += ideal * ideal;
-            left_err_pow += err * err;
-        }
-
-        PendingBurst {
-            sync_kind,
+        // The stream began inside this burst: only its sync field is complete.
+        self.cooldown_dibits = 24;
+        let sync_start = self.sample_hist.len().saturating_sub(24);
+        Some(DmrBurst {
+            sync_kind: matched,
             sync_hamming_dist,
-            cach,
-            payload_l,
-            slot_type_l,
-            collected_right: Vec::with_capacity(54),
-            right_samples: Vec::with_capacity(54),
-            left_err_pow,
-            left_sig_pow,
-        }
-    }
-
-    fn finish_pending(pending: &PendingBurst) -> DmrBurst {
-        let mut slot20 = pending.slot_type_l << 10;
-        let mut bits196 = [0u8; 196];
-        bits196[..98].copy_from_slice(&pending.payload_l);
-        // First 5 dibits of collected_right are slot_type_r (10 bits).
-        for (i, &d) in pending.collected_right[..5].iter().enumerate() {
-            slot20 |= u32::from(d & 0x03) << (8 - i * 2);
-        }
-        // Remaining 49 dibits are payload_r (98 bits).
-        for (i, &d) in pending.collected_right[5..54].iter().enumerate() {
-            bits196[98 + i * 2] = (d >> 1) & 1;
-            bits196[98 + i * 2 + 1] = d & 1;
-        }
-
-        let mut sig_pow = pending.left_sig_pow;
-        let mut err_pow = pending.left_err_pow;
-        for &s in &pending.right_samples {
-            if !s.is_finite() {
-                err_pow = f64::NAN;
-                break;
-            }
-            let ideal = f64::from(dibit_to_symbol(slice_dibit(s)));
-            let err = f64::from(s) - ideal;
-            sig_pow += ideal * ideal;
-            err_pow += err * err;
-        }
-        let snr_db = finalize_4fsk_snr_db(sig_pow, err_pow);
-
-        let slot_type = decode_slot_type(slot20);
-        let bptc = bptc_196_96_decode(&bits196);
-
-        let (bptc_errors, payload_bytes, crc_valid, csbk, link_control) = match (slot_type, bptc) {
-            (Some(st), Some((bytes, errs))) => {
-                let crc_valid = verify_bptc_crc16(&bytes, st.data_type)
-                    .or_else(|| verify_lc_rs12_9(&bytes, st.data_type));
-                let csbk = (st.data_type == DmrDataType::Csbk && crc_valid == Some(true))
-                    .then(|| parse_csbk(&bytes));
-                let lc = (matches!(
-                    st.data_type,
-                    DmrDataType::VoiceLcHeader | DmrDataType::TerminatorLc
-                ) && crc_valid == Some(true))
-                .then(|| parse_link_control(&bytes));
-                (Some(errs), Some(bytes), crc_valid, csbk, lc)
-            }
-            (_, Some((bytes, errs))) => (Some(errs), Some(bytes), None, None, None),
-            _ => (None, None, None, None, None),
-        };
-
-        DmrBurst {
-            sync_kind: pending.sync_kind,
-            sync_hamming_dist: pending.sync_hamming_dist,
-            cach: pending.cach,
-            slot_type,
-            bptc_errors,
-            payload_bytes,
-            crc_valid,
-            csbk,
-            link_control,
-            snr_db,
-        }
+            cach: None,
+            slot_type: None,
+            bptc_errors: None,
+            payload_bytes: None,
+            crc_valid: None,
+            csbk: None,
+            link_control: None,
+            snr_db: estimate_4fsk_snr_db(&self.sample_hist[sync_start..]),
+            inverted: self.inverted,
+        })
     }
 
     /// Processes normalized 4FSK discriminator samples and returns decoded DMR bursts.
@@ -965,65 +1063,9 @@ impl DmrDecoder {
         let mut idx = self.symbol_acc;
 
         while (idx as usize) < samples.len() {
-            let sample = samples[idx as usize];
-            let dibit = slice_dibit(sample);
-            self.push_history(dibit, sample);
-
-            if let Some(ref mut pending) = self.pending {
-                pending.collected_right.push(dibit);
-                pending.right_samples.push(sample);
-                if pending.collected_right.len() == 54 {
-                    let done = self.pending.take().expect("pending burst");
-                    let burst = Self::finish_pending(&done);
-                    self.frame_count += 1;
-                    out.push(burst);
-                    self.seen_bits = 0;
-                    self.shift = 0;
-                    self.cooldown_dibits = 0;
-                }
-                idx += sps;
-                continue;
-            }
-
-            if self.cooldown_dibits > 0 {
-                self.cooldown_dibits -= 1;
-            }
-
-            self.shift = ((self.shift << 2) | u64::from(dibit)) & SYNC_MASK;
-            self.seen_bits = self.seen_bits.saturating_add(2);
-
-            if self.cooldown_dibits == 0 && self.seen_bits >= SYNC_BITS {
-                if let Some((kind, dist)) = match_sync(self.shift, self.max_sync_dist) {
-                    let cach = if kind.is_bs() {
-                        self.extract_cach_before_sync()
-                    } else {
-                        None
-                    };
-
-                    if kind.is_data() && self.dibit_hist.len() >= 49 + 5 + 24 {
-                        self.pending = Some(self.build_pending_burst(kind, dist, cach));
-                        self.seen_bits = 0;
-                    } else {
-                        // Voice burst sync (or short fixture without left payload).
-                        let sync_start = self.sample_hist.len().saturating_sub(24);
-                        let snr_db = estimate_4fsk_snr_db(&self.sample_hist[sync_start..]);
-                        self.frame_count += 1;
-                        out.push(DmrBurst {
-                            sync_kind: kind,
-                            sync_hamming_dist: dist,
-                            cach,
-                            slot_type: None,
-                            bptc_errors: None,
-                            payload_bytes: None,
-                            crc_valid: None,
-                            csbk: None,
-                            link_control: None,
-                            snr_db,
-                        });
-                        self.seen_bits = 0;
-                        self.cooldown_dibits = 24;
-                    }
-                }
+            if let Some(burst) = self.push_symbol(samples[idx as usize]) {
+                self.frame_count += 1;
+                out.push(burst);
             }
             idx += sps;
         }
@@ -1054,6 +1096,9 @@ impl StreamingDecoder for DmrDecoder {
                     "sync_kind": b.sync_kind.as_str(),
                     "hamming_distance": b.sync_hamming_dist,
                 });
+                if let Some(inverted) = b.inverted {
+                    payload["inverted"] = serde_json::json!(inverted);
+                }
                 if let Some(cach) = b.cach {
                     payload["cach"] = serde_json::json!({
                         "at": cach.at,
@@ -1124,10 +1169,11 @@ impl StreamingDecoder for DmrDecoder {
         self.symbol_acc = 0.0;
         self.shift = 0;
         self.seen_bits = 0;
-        self.dibit_hist.clear();
         self.sample_hist.clear();
         self.pending = None;
         self.cooldown_dibits = 0;
+        self.inverted = None;
+        self.dibits_since_sync = 0;
         self.frame_count = 0;
         self.elapsed_sec = 0.0;
     }
@@ -1188,6 +1234,88 @@ mod tests {
         let (dec, errs) = bptc_196_96_decode(&coded).expect("bptc decode with 3 errors");
         assert_eq!(dec, payload);
         assert!(errs >= 3);
+    }
+
+    #[test]
+    fn crc_ccitt_is_inverted_as_in_annex_b() {
+        // Initial remainder 0, inverted remainder: the catalogued CRC-16/GSM check value.
+        assert_eq!(crc16_ccitt(b"123456789"), 0xCE3C);
+    }
+
+    /// An MS voice transmission: LC header, one voice sync burst, terminator. Levels are
+    /// `deviation` times nominal, shifted by `offset`.
+    fn transmission(deviation: f32, offset: f32) -> Vec<f32> {
+        let lc = |dt| {
+            let mask = rs_mask_for_type(dt).expect("mask");
+            let mut p = rs12_9_encode(&[0, 0, 0, 0, 0, 9, 0x12, 0xD6, 0x87]);
+            for (byte, m) in p[9..].iter_mut().zip(mask) {
+                *byte ^= m;
+            }
+            build_data_burst_dibits(DmrSyncKind::MsData, 1, dt, &p, None)
+        };
+        // A voice burst: 54 dibits of vocoder bits either side of the sync.
+        let mut voice: Vec<u8> = (0..BURST_DIBITS).map(|i| (i % 4) as u8).collect();
+        for (i, d) in voice[54..78].iter_mut().enumerate() {
+            *d = ((DmrSyncKind::MsVoice.pattern() >> (46 - 2 * i)) & 3) as u8;
+        }
+        let mut out = vec![offset; 200];
+        for burst in [
+            lc(DmrDataType::VoiceLcHeader),
+            voice,
+            lc(DmrDataType::TerminatorLc),
+        ] {
+            for d in burst {
+                let level = dibit_to_symbol(d) * deviation + offset;
+                out.extend(std::iter::repeat_n(level, 10));
+            }
+            out.extend(std::iter::repeat_n(offset, 120));
+        }
+        out
+    }
+
+    #[test]
+    fn either_polarity_and_any_deviation_give_the_talkgroup() {
+        let spec = crate::DecoderRegistry.get("dmr").expect("dmr").clone();
+        // Nominal, inverted, and the off-air hotspot's case: inverted and 3.2 times too wide.
+        for (deviation, offset) in [(1.0, 0.0), (-1.0, 0.0), (-3.2, 0.3), (0.8, -0.1)] {
+            let mut dec = DmrDecoder::new(spec.clone());
+            let bursts = dec.process_discriminator(&transmission(deviation, offset), 48_000);
+            let kinds: Vec<_> = bursts.iter().map(|b| b.sync_kind).collect();
+            assert_eq!(
+                kinds,
+                [
+                    DmrSyncKind::MsData,
+                    DmrSyncKind::MsVoice,
+                    DmrSyncKind::MsData
+                ],
+                "deviation {deviation}"
+            );
+            for burst in &bursts {
+                assert_eq!(
+                    burst.inverted,
+                    Some(deviation < 0.0),
+                    "deviation {deviation}"
+                );
+            }
+            for burst in [&bursts[0], &bursts[2]] {
+                assert_eq!(burst.slot_type.map(|s| s.color_code), Some(1));
+                let lc = burst.link_control.as_ref().expect("link control");
+                assert_eq!(
+                    (lc.dst_id, lc.src_id),
+                    (9, 1_234_567),
+                    "deviation {deviation}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn data_and_voice_syncs_are_complements() {
+        for (kind, pattern) in DmrSyncKind::ALL {
+            assert_eq!(kind.pattern(), pattern);
+            // Complementing every symbol flips the sign bit of each dibit.
+            assert_eq!(kind.complement().pattern(), pattern ^ 0xAAAA_AAAA_AAAA);
+        }
     }
 
     #[test]
