@@ -1137,6 +1137,17 @@ tr.stale {
   cursor: pointer;
 }
 
+.row-link {
+  margin-left: 6px;
+  color: inherit;
+  opacity: 0.6;
+  text-decoration: none;
+}
+
+.row-link:hover {
+  opacity: 1;
+}
+
 td.message {
   overflow-wrap: anywhere;
 }
