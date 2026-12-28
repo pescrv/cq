@@ -1,0 +1,310 @@
+{
+  "recordings": [
+    {
+      "id": "adsb-indoor",
+      "title": "ADS-B, 4 s, indoor antenna",
+      "author": "WaveShark project (v0l/waveshark)",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_page": "https://github.com/v0l/waveshark/blob/28089d7a14baffbdf275f37d3df299adcf2b3fe0/testdata/LICENSE.md",
+      "url": "https://nostr.download/fc3821a72532469b2ef001daf324b2492786467a164144f7aa5491e4b65fdb58.xz",
+      "sha256": "fc3821a72532469b2ef001daf324b2492786467a164144f7aa5491e4b65fdb58",
+      "decoders": [
+        "adsb"
+      ],
+      "iq": {
+        "datatype": "cu8",
+        "sample_rate": 2400000,
+        "center_freq": 1090000000
+      },
+      "convert": [
+        "xz"
+      ],
+      "reference": {
+        "url": "https://nostr.download/828edd77556b0738af2c90ffac0e56e5714154dc88e0426a4f80d6cfa929cdbd.txt",
+        "sha256": "828edd77556b0738af2c90ffac0e56e5714154dc88e0426a4f80d6cfa929cdbd"
+      }
+    },
+    {
+      "id": "adsb-dublin",
+      "title": "ADS-B, 10 s, Dublin approach",
+      "author": "WaveShark project (v0l/waveshark)",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_page": "https://github.com/v0l/waveshark/blob/28089d7a14baffbdf275f37d3df299adcf2b3fe0/testdata/LICENSE.md",
+      "url": "https://nostr.download/f4b197f408b1f2173b044f92ac26ccba4c5ee3a73dd092758e097ddcf789feb4.xz",
+      "sha256": "f4b197f408b1f2173b044f92ac26ccba4c5ee3a73dd092758e097ddcf789feb4",
+      "decoders": [
+        "adsb"
+      ],
+      "iq": {
+        "datatype": "cu8",
+        "sample_rate": 2400000,
+        "center_freq": 1090000000
+      },
+      "convert": [
+        "xz"
+      ],
+      "reference": {
+        "url": "https://nostr.download/58d86d96cb01de453c0919c253b1480e3b5730d893621428657d1d4d2324d207.txt",
+        "sha256": "58d86d96cb01de453c0919c253b1480e3b5730d893621428657d1d4d2324d207"
+      }
+    },
+    {
+      "id": "ais-nijmegen",
+      "title": "AIS, 44 s, the Waal at Nijmegen",
+      "author": "WaveShark project (v0l/waveshark)",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_page": "https://github.com/v0l/waveshark/blob/28089d7a14baffbdf275f37d3df299adcf2b3fe0/testdata/LICENSE.md",
+      "url": "https://nostr.download/3caaac9675213a9defab1b4bdbb3c22dce209affd0c8c1b60d5c6f2c1d5d4d35.xz",
+      "sha256": "3caaac9675213a9defab1b4bdbb3c22dce209affd0c8c1b60d5c6f2c1d5d4d35",
+      "decoders": [
+        "ais"
+      ],
+      "iq": {
+        "datatype": "cu8",
+        "sample_rate": 768000,
+        "center_freq": 162000000
+      },
+      "convert": [
+        "xz"
+      ]
+    },
+    {
+      "id": "dmr-hotspot",
+      "title": "DMR transmission from a hotspot, 433.900 MHz",
+      "author": "WaveShark project (v0l/waveshark)",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_page": "https://github.com/v0l/waveshark/blob/28089d7a14baffbdf275f37d3df299adcf2b3fe0/testdata/LICENSE.md",
+      "url": "https://nostr.download/800f4371a08cc940b40c10fc10f1373c7eff226f90246facc3eeac750ddc96f3.xz",
+      "sha256": "800f4371a08cc940b40c10fc10f1373c7eff226f90246facc3eeac750ddc96f3",
+      "decoders": [
+        "dmr"
+      ],
+      "iq": {
+        "datatype": "cu8",
+        "sample_rate": 2048000,
+        "center_freq": 433450000
+      },
+      "convert": [
+        "xz"
+      ]
+    },
+    {
+      "id": "lora-meshtastic-a",
+      "title": "Meshtastic LongFast packet (a), LoRa SF11/250 kHz",
+      "author": "WaveShark project (v0l/waveshark)",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_page": "https://github.com/v0l/waveshark/blob/28089d7a14baffbdf275f37d3df299adcf2b3fe0/testdata/LICENSE.md",
+      "url": "https://nostr.download/f611e1b1cf53c90b011aff5010ce23308dd88b6894682315cfffd6cfe35ff27e.xz",
+      "sha256": "f611e1b1cf53c90b011aff5010ce23308dd88b6894682315cfffd6cfe35ff27e",
+      "decoders": [
+        "lora"
+      ],
+      "iq": {
+        "datatype": "ci16_le",
+        "sample_rate": 2000000,
+        "center_freq": 869525000
+      },
+      "convert": [
+        "xz"
+      ]
+    },
+    {
+      "id": "lora-meshtastic-b",
+      "title": "Meshtastic LongFast packet (b), LoRa SF11/250 kHz",
+      "author": "WaveShark project (v0l/waveshark)",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_page": "https://github.com/v0l/waveshark/blob/28089d7a14baffbdf275f37d3df299adcf2b3fe0/testdata/LICENSE.md",
+      "url": "https://nostr.download/5d91adfd2e6c5100cf1754ea08690ad986c9ad9c97ed1721c985edbb55bc2a86.xz",
+      "sha256": "5d91adfd2e6c5100cf1754ea08690ad986c9ad9c97ed1721c985edbb55bc2a86",
+      "decoders": [
+        "lora"
+      ],
+      "iq": {
+        "datatype": "ci16_le",
+        "sample_rate": 2000000,
+        "center_freq": 869525000
+      },
+      "convert": [
+        "xz"
+      ]
+    },
+    {
+      "id": "lora-meshtastic-c",
+      "title": "Meshtastic LongFast packet (c), LoRa SF11/250 kHz",
+      "author": "WaveShark project (v0l/waveshark)",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_page": "https://github.com/v0l/waveshark/blob/28089d7a14baffbdf275f37d3df299adcf2b3fe0/testdata/LICENSE.md",
+      "url": "https://nostr.download/a7e8b687689e5aaf6cb5ece0d69431c793ac6a6cfe6d8ac4df1c0f0cc11236cf.xz",
+      "sha256": "a7e8b687689e5aaf6cb5ece0d69431c793ac6a6cfe6d8ac4df1c0f0cc11236cf",
+      "decoders": [
+        "lora"
+      ],
+      "iq": {
+        "datatype": "cu8",
+        "sample_rate": 2400000,
+        "center_freq": 869000000
+      },
+      "convert": [
+        "xz"
+      ]
+    },
+    {
+      "id": "fm-broadcast",
+      "title": "Broadcast FM with RDS, 18 s",
+      "author": "WaveShark project (v0l/waveshark)",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_page": "https://github.com/v0l/waveshark/blob/28089d7a14baffbdf275f37d3df299adcf2b3fe0/testdata/LICENSE.md",
+      "url": "https://nostr.download/8ce11d7d31bfa4208de002090f34a1f5a99447744eedfbe1922c8c35ff65a7d3.xz",
+      "sha256": "8ce11d7d31bfa4208de002090f34a1f5a99447744eedfbe1922c8c35ff65a7d3",
+      "decoders": [],
+      "iq": {
+        "datatype": "cu8",
+        "sample_rate": 1024000,
+        "center_freq": 92400000
+      },
+      "convert": [
+        "xz"
+      ]
+    },
+    {
+      "id": "nfm-pmr446",
+      "title": "PMR446 voice, 446.049 MHz, 6 s",
+      "author": "WaveShark project (v0l/waveshark)",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "source_page": "https://github.com/v0l/waveshark/blob/28089d7a14baffbdf275f37d3df299adcf2b3fe0/testdata/LICENSE.md",
+      "url": "https://nostr.download/9f74a09ed04446b90db006c86136bd99e7070a227b58c01c576faa514f6da793.xz",
+      "sha256": "9f74a09ed04446b90db006c86136bd99e7070a227b58c01c576faa514f6da793",
+      "decoders": [],
+      "iq": {
+        "datatype": "cu8",
+        "sample_rate": 512000,
+        "center_freq": 446000000
+      },
+      "convert": [
+        "xz",
+        "cs8_to_cu8"
+      ]
+    },
+    {
+      "id": "acars-audio",
+      "title": "ACARS, four channels of AM-demodulated audio",
+      "author": "Thierry Leconte (acarsdec test.wav)",
+      "license": "LGPL-2.0-only",
+      "license_url": "https://github.com/TLeconte/acarsdec/blob/339f63eb91a890cfe5b199ad70814cfe86702d1e/LICENSE",
+      "source_page": "https://github.com/TLeconte/acarsdec/tree/339f63eb91a890cfe5b199ad70814cfe86702d1e",
+      "url": "https://raw.githubusercontent.com/TLeconte/acarsdec/339f63eb91a890cfe5b199ad70814cfe86702d1e/test.wav",
+      "sha256": "752acabede3f96e8f137567e8218fe3cd9aab61130b9198d0cbce6cf2cf53b80",
+      "decoders": [
+        "acars"
+      ],
+      "audio": {
+        "channels": 4
+      }
+    },
+    {
+      "id": "ft8-audio",
+      "title": "FT8, one 20 m slot of SSB audio",
+      "author": "WSJT-X developers (samples/FT8)",
+      "license": "GPL-3.0",
+      "license_url": "https://github.com/WSJTX/wsjtx/blob/00b0e4c1c92ff409bcce633a241409441a010340/COPYING",
+      "source_page": "https://github.com/WSJTX/wsjtx/tree/00b0e4c1c92ff409bcce633a241409441a010340/samples/FT8",
+      "url": "https://raw.githubusercontent.com/WSJTX/wsjtx/00b0e4c1c92ff409bcce633a241409441a010340/samples/FT8/210703_133430.wav",
+      "sha256": "9feb99c275770a6618538026da7decc6b09eb6cf63121e5168fa86dcdf00c2f5",
+      "decoders": [
+        "ft8"
+      ],
+      "audio": {
+        "channels": 1
+      }
+    },
+    {
+      "id": "pocsag-512-audio",
+      "title": "POCSAG 512 bps pager transmission, demodulated audio",
+      "author": "Wikimedia Commons user CubeTunnel",
+      "license": "Public domain (PD-ineligible)",
+      "license_url": "https://commons.wikimedia.org/wiki/Template:PD-ineligible",
+      "source_page": "https://commons.wikimedia.org/wiki/File:POCSAG_sample_-_512_bps.flac",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/db/POCSAG_sample_-_512_bps.flac",
+      "sha256": "f9b99b07194bcc48291ae8bafeb3bb38117c1802bd65059e10415888249ef68b",
+      "decoders": [
+        "pocsag"
+      ],
+      "audio": {
+        "channels": 1
+      }
+    },
+    {
+      "id": "pocsag-1200-audio",
+      "title": "POCSAG 1200 bps pager transmission, demodulated audio",
+      "author": "Wikimedia Commons user CubeTunnel",
+      "license": "Public domain (PD-ineligible)",
+      "license_url": "https://commons.wikimedia.org/wiki/Template:PD-ineligible",
+      "source_page": "https://commons.wikimedia.org/wiki/File:POCSAG_sample_-_1200_bps.flac",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/4/45/POCSAG_sample_-_1200_bps.flac",
+      "sha256": "4f9c0a644aec9ded6f6843b9b18030007ef1412deefc73c8ecc21152a45618f0",
+      "decoders": [
+        "pocsag"
+      ],
+      "audio": {
+        "channels": 1
+      }
+    },
+    {
+      "id": "pocsag-2400-audio",
+      "title": "POCSAG 2400 bps pager transmission, demodulated audio",
+      "author": "Wikimedia Commons user CubeTunnel",
+      "license": "Public domain (PD-ineligible)",
+      "license_url": "https://commons.wikimedia.org/wiki/Template:PD-ineligible",
+      "source_page": "https://commons.wikimedia.org/wiki/File:POCSAG_sample_-_2400_bps.flac",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/9/9c/POCSAG_sample_-_2400_bps.flac",
+      "sha256": "b2237bf5633c2119cf9a7c0bc84f1a6a30a1c2a5dd4b975b43acbc227dc957b0",
+      "decoders": [
+        "pocsag"
+      ],
+      "audio": {
+        "channels": 1
+      }
+    },
+    {
+      "id": "packet-stardado-audio",
+      "title": "Packet radio 1200 Bd, audio",
+      "author": "Denis Apel (Stardado)",
+      "license": "CC-BY-SA-2.0-DE",
+      "license_url": "https://creativecommons.org/licenses/by-sa/2.0/de/",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Packet-radio-simple-stardado.ogg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/16/Packet-radio-simple-stardado.ogg",
+      "sha256": "b2dc28eefddf6a1091200dbed74a7460d9803907145a36c21fe5c1ef1dee8ed9",
+      "decoders": [
+        "aprs"
+      ],
+      "audio": {
+        "channels": 1
+      }
+    },
+    {
+      "id": "packet-natrij-audio",
+      "title": "AFSK 1200 Bd packet, audio",
+      "author": "Natrij (Wikimedia Commons, author assumed by Commons)",
+      "license": "CC-BY-SA-3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "source_page": "https://commons.wikimedia.org/wiki/File:AFSK_1200_baud.ogg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/2/27/AFSK_1200_baud.ogg",
+      "sha256": "4177710a3d357fe7799fb2e9b3761bb606fbedacf2f2a3d568c0dc10b7451252",
+      "decoders": [
+        "aprs"
+      ],
+      "audio": {
+        "channels": 1
+      }
+    }
+  ]
+}

@@ -104,6 +104,8 @@ pub struct ServeConfig {
     pub device: Option<String>,
     pub center_freq_hz: Option<u64>,
     pub sample_rate_hz: Option<u32>,
+    /// Start a replayed recording again when it ends, instead of stopping.
+    pub loop_recordings: bool,
     /// Token clients must present. Required to bind outside loopback.
     pub token: Option<Token>,
     pub allow_origins: Vec<String>,
@@ -207,6 +209,8 @@ struct LoadedRecording {
 
 /// Shared mutable backend state exposed over WebSocket RPC and `rigctl` TCP.
 pub struct ServeState {
+    /// Replayed recordings start again when they end.
+    loop_recordings: bool,
     pub started_at: Instant,
     pub ws_port: u16,
     pub clients: usize,
@@ -313,9 +317,15 @@ fn inspect_recording(path: &str) -> Result<LoadedRecording, HwError> {
 }
 
 /// Factory replaying a recording from its beginning, labelled with the given parameters.
-fn recording_factory(path: String, center_freq_hz: u64, sample_rate_hz: u32) -> SourceFactory {
+fn recording_factory(
+    path: String,
+    center_freq_hz: u64,
+    sample_rate_hz: u32,
+    looping: bool,
+) -> SourceFactory {
     Arc::new(move |_, _| {
         let mut source = SigMfSource::open(&path)?;
+        source.set_loop(looping);
         source.tune(center_freq_hz)?;
         source.set_sample_rate(sample_rate_hz)?;
         Ok(LiveSource::new(
@@ -434,6 +444,7 @@ impl ServeState {
         let live = LivePipeline::spawn(source, true).expect("spawning the live pipeline threads");
 
         let state = Self {
+            loop_recordings: false,
             started_at: Instant::now(),
             ws_port,
             clients: 0,
@@ -978,6 +989,7 @@ impl ServeState {
                 path.to_string(),
                 recording.center_freq_hz,
                 recording.sample_rate_hz,
+                self.loop_recordings,
             )),
             center_freq_hz: recording.center_freq_hz,
             sample_rate_hz: recording.sample_rate_hz,
@@ -3178,6 +3190,7 @@ fn configured_source(uri: &DeviceUri, cfg: &ServeConfig) -> Result<KnownSource, 
                 path.clone(),
                 recording.center_freq_hz,
                 recording.sample_rate_hz,
+                cfg.loop_recordings,
             )),
             center_freq_hz: recording.center_freq_hz,
             sample_rate_hz: recording.sample_rate_hz,
@@ -3318,6 +3331,7 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         ..known
     }];
     state.source_params = initial_source_params(&uri);
+    state.loop_recordings = cfg.loop_recordings;
     if let Some(dir) = state.data_dir.clone() {
         state.decoders.hub.persist_history_in(dir);
     }
@@ -4271,6 +4285,40 @@ mod tests {
     }
 
     #[test]
+    fn a_looping_replay_runs_past_the_end_of_its_recording() {
+        let dir = TempDir::new();
+        let stem = dir.0.join("short");
+        let mut sim = SimDevice::multi_carrier_preset(433_500_000, 256_000, 3);
+        let mut sink =
+            cq_hw::SigMfSink::create(&stem, cq_hw::SigMfDataType::Ci16Le, 256_000, 433_500_000)
+                .expect("sink");
+        sink.write_block(&sim.read_block(25_600).expect("samples"))
+            .expect("write");
+        sink.finish().expect("finish");
+
+        let mut st = sim_state(&dir);
+        st.loop_recordings = true;
+        let path = stem.display().to_string();
+        rpc(
+            &mut st,
+            "sigmf.load",
+            json!({"path": path, "autoStart": true}),
+        )
+        .expect("sigmf.load");
+
+        // A tenth of a second of samples, watched for half a second.
+        thread::sleep(Duration::from_millis(500));
+        let status = st.live.status();
+        assert!(status.running);
+        assert_eq!(status.last_error, None);
+        // Starting again is not a gap in what was received.
+        assert_eq!(st.live.stats().source_discontinuities, 0);
+        st.live
+            .latest_frame(None, Duration::from_secs(2))
+            .expect("still sending frames");
+    }
+
+    #[test]
     fn a_loaded_recording_replaces_the_source_and_replays_after_its_end() {
         let dir = TempDir::new();
         let stem = dir.0.join("tone");
@@ -4624,6 +4672,7 @@ mod tests {
             allow_origins: Vec::new(),
             allow_hosts: Vec::new(),
             allow_unauthenticated_rigctl: false,
+            loop_recordings: false,
         };
 
         let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
@@ -4680,6 +4729,7 @@ mod tests {
             allow_origins: Vec::new(),
             allow_hosts: Vec::new(),
             allow_unauthenticated_rigctl: false,
+            loop_recordings: false,
         };
         let exit = run_serve_with_shutdown(cfg, &ServeShutdownHandle::new());
         assert_eq!(exit, ExitCode::FAILURE);
@@ -4717,6 +4767,7 @@ mod tests {
             allow_origins: Vec::new(),
             allow_hosts: Vec::new(),
             allow_unauthenticated_rigctl: false,
+            loop_recordings: false,
         };
 
         let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));
@@ -4985,6 +5036,7 @@ mod tests {
             allow_origins: Vec::new(),
             allow_hosts: Vec::new(),
             allow_unauthenticated_rigctl: false,
+            loop_recordings: false,
         };
 
         let handle = thread::spawn(move || run_serve_with_shutdown(cfg, &shutdown));

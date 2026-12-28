@@ -1323,7 +1323,9 @@ impl CaptureWorker {
         let counters = &self.shared.counters;
         bump(&counters.captured_blocks, 1);
         bump(&counters.captured_samples, iq.samples.len() as u64);
-        if iq.discontinuity {
+        // In a paced source the only break is a looping recording starting again: the decoders
+        // must see it (below), but nothing was lost.
+        if iq.discontinuity && self.clock == SourceClock::Device {
             bump(&counters.source_gaps, 1);
         }
         // Recordings may switch frequency between capture segments.

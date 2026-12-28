@@ -62,7 +62,7 @@ import {
   buildDiagnosticsSnapshot,
   type SimgHistoryDiagnostics,
 } from "./lib/sessionDiagnostics";
-import { isSimulatedEngineState } from "./lib/simulation";
+import { isReplayEngineState, isSimulatedEngineState } from "./lib/simulation";
 import {
   getWsEndpointPresets,
   matchWsEndpointPreset,
@@ -499,6 +499,7 @@ export default function App() {
   const isSourceRunning = Boolean(engineState?.running);
   const isSimulated = isSimulatedEngineState(engineState);
   isSimulatedRef.current = isSimulated;
+  const isReplay = isReplayEngineState(engineState);
 
   useEffect(() => {
     if (
@@ -647,6 +648,7 @@ export default function App() {
         selectedSource: engineState?.selectedSource ?? null,
         running: engineState ? engineState.running : null,
         simulated: isSimulated,
+        replay: isReplay,
         activeDecoderCount,
         totalDecoderCount,
         decoderEventCount: Object.values(history).reduce((n, h) => n + h.events.length, 0),
@@ -671,6 +673,7 @@ export default function App() {
       history,
       engineState,
       frameCount,
+      isReplay,
       isSimulated,
       pingRttMs,
       simgHistoryStats,
@@ -881,6 +884,11 @@ export default function App() {
               {tr("app.simulated")}
             </span>
           )}
+          {isConnected && isReplay && (
+            <span className="badge badge-simulated" role="status">
+              {tr("app.recording")}
+            </span>
+          )}
           {isConnected && recovering && (
             <span className="badge badge-loss" role="status">
               {tr("conn.reconnecting")}
@@ -976,6 +984,7 @@ export default function App() {
           connectionState={connState}
           frameCount={frameCount}
           simulated={isSimulated}
+          replay={isReplay}
           vfoOffsetHz={activeVfo?.offset ?? 0}
           vfoBandwidthHz={activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0}
           onAutoRange={({ minDb, maxDb }) => runRpc((c) => c.setFftRange(minDb, maxDb), false)}

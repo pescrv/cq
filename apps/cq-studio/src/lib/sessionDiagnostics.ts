@@ -43,6 +43,7 @@ export interface DiagnosticsSnapshotInput {
   selectedSource?: string | null;
   running?: boolean | null;
   simulated?: boolean;
+  replay?: boolean;
   activeDecoderCount?: number | null;
   totalDecoderCount?: number | null;
   decoderEventCount?: number | null;
@@ -70,6 +71,8 @@ export interface DiagnosticsSnapshot {
     source: string | null;
     running: boolean | null;
     simulated: boolean;
+    /** Present when the source is a recording being replayed. */
+    replay?: true;
   };
   audio: {
     enabled: boolean;
@@ -197,6 +200,7 @@ export function buildDiagnosticsSnapshot(input: DiagnosticsSnapshotInput): Diagn
       source,
       running: typeof input.running === "boolean" ? input.running : null,
       simulated: Boolean(input.simulated),
+      ...(input.replay ? { replay: true as const } : {}),
     },
     audio: {
       enabled: Boolean(input.audio.enabled),
@@ -266,6 +270,9 @@ export function formatDiagnosticsText(snapshot: DiagnosticsSnapshot): string {
   }
   if (snapshot.radio.simulated) {
     radioMeta.push("SIMULATED");
+  }
+  if (snapshot.radio.replay) {
+    radioMeta.push("RECORDING");
   }
   const radioLine =
     radioMeta.length > 0 ? `${radioParts.join(" ")} (${radioMeta.join(", ")})` : radioParts.join(" ");
