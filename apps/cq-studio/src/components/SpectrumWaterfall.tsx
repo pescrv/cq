@@ -9,6 +9,7 @@ import {
   computeSpectrumLayout,
   dbToLutIndex,
   formatAxisFreqMhz,
+  formatBinWidth,
   formatCursorFreqMhz,
   frequencyToX,
   normalizeDb,
@@ -267,7 +268,7 @@ export default function SpectrumWaterfall({
     for (let i = 0; i <= gridRows; i += 1) {
       const y = SPECTRUM_TOP_PAD + (specH / gridRows) * i;
       const db = dbMax - (dbSpan / gridRows) * i;
-      if (i > 0) ctx.fillText(`${db.toFixed(0)}`, SPECTRUM_LEFT_PAD - 6, y);
+      ctx.fillText(`${db.toFixed(0)}`, SPECTRUM_LEFT_PAD - 6, y);
     }
 
     // Vertical frequency grid + axis ticks
@@ -359,8 +360,13 @@ export default function SpectrumWaterfall({
     ctx.fillStyle = "#8b949e";
     ctx.textAlign = "right";
     ctx.textBaseline = "top";
-    ctx.fillText("dBFS", SPECTRUM_LEFT_PAD - 6, SPECTRUM_TOP_PAD + 2);
     ctx.fillText("WF", SPECTRUM_LEFT_PAD - 6, wfTop + 2);
+    // Level axis title, reading bottom to top beside the tick values
+    ctx.translate(9, SPECTRUM_TOP_PAD + specH / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("dBFS", 0, 0);
     ctx.restore();
   }, [displaySfft, size, vfoOffsetHz, vfoBandwidthHz, activeRange.minDb, activeRange.maxDb, activeLut, isFrozen]);
 
@@ -389,6 +395,9 @@ export default function SpectrumWaterfall({
     const hit = computeFreqFromEvent(e);
     if (hit) onTune(hit.freqHz);
   };
+
+  const binWidth =
+    isConnected && displaySfft ? formatBinWidth(displaySfft.sampleRateHz, displaySfft.binCount) : null;
 
   const spectrumAriaLabel = displaySfft
     ? `${simulated ? `${tr("app.simulated")} ` : ""}${isFrozen ? `${tr("spectrum.frozen")}. ` : ""}${tr("spectrum.aria", {
@@ -458,6 +467,8 @@ export default function SpectrumWaterfall({
           onMouseLeave={() => setCursor(null)}
           onClick={handleClick}
         />
+
+        {binWidth && <span className="mono spectrum-bin-width">{binWidth}</span>}
 
         {(!isConnected || !displaySfft) && (
           <div className="spectrum-empty">

@@ -22,6 +22,7 @@ import {
   dbToPercent,
   dbToSUnit,
   formatAxisFreqMhz,
+  formatBinWidth,
   formatCursorFreqMhz,
   formatDbfs,
   frequencyToX,
@@ -231,6 +232,13 @@ describe("SpectrumWaterfall colormap and coordinate helpers", () => {
     assert.equal(formatCursorFreqMhz(137_100_123), "137.100123 MHz");
     assert.equal(formatAxisFreqMhz(Number.NaN), "— MHz");
     assert.equal(formatCursorFreqMhz(Number.POSITIVE_INFINITY), "— MHz");
+
+    assert.equal(formatBinWidth(2_048_000, 2048), "1000 Hz/bin");
+    assert.equal(formatBinWidth(2_048_000, 1024), "2000 Hz/bin");
+    assert.equal(formatBinWidth(2_400_000, 2048), "1171.9 Hz/bin");
+    assert.equal(formatBinWidth(250_000, 4096), "61 Hz/bin");
+    assert.equal(formatBinWidth(2_048_000, 0), null);
+    assert.equal(formatBinWidth(Number.NaN, 1024), null);
   });
 });
 
