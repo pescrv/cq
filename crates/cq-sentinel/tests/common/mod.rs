@@ -5,6 +5,8 @@
 use std::f64::consts::TAU;
 use std::path::{Path, PathBuf};
 
+use cq_decoders::meteor_lrpt as lrpt;
+
 pub type Iq = Vec<(f64, f64)>;
 
 pub fn fixture(name: &str) -> (Vec<f64>, f64) {
@@ -149,4 +151,38 @@ pub fn write_aprs_sigmf(dir: &Path, rate: u32, aprs_hz: u64) -> (PathBuf, u64) {
     std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap())
         .expect("write sigmf-meta");
     (meta_path, center_hz)
+}
+
+/// Frames of Meteor-M N2-4 as `SatDump` saved them, on air again at 72 kbaud.
+pub fn meteor(rate: u32) -> Iq {
+    let mut cadus =
+        include_bytes!("../../../cq-decoders/tests/fixtures/meteor/n2-4_lines.cadu").to_vec();
+    for cadu in cadus.chunks_exact_mut(lrpt::CADU_LEN) {
+        // The satellite randomizes what follows the marker; the same operation undoes it.
+        let payload = (&mut cadu[4..]).try_into().expect("payload");
+        lrpt::ccsds_derandomize_inplace(payload);
+    }
+    let symbols: Vec<(f32, f32)> =
+        lrpt::conv_encode_bytes(&lrpt::nrzm_encode_bytes(&cadus), false, 64)
+            .into_iter()
+            .map(|(i, q)| (f32::from(i.signum()), f32::from(q.signum())))
+            .collect();
+    let iq = lrpt::oqpsk_modulate_symbols(&symbols, 4, lrpt::RRC_ALPHA);
+    // From four samples per symbol to `rate`.
+    let step = 4.0 * 72_000.0 / f64::from(rate);
+    let count = ((iq.len() / 2 - 4) as f64 / step) as usize;
+    (0..count)
+        .map(|n| {
+            let at = 1.0 + n as f64 * step;
+            let (base, frac) = (at as usize, at.fract());
+            let rail = |r: usize| {
+                let p = [0, 1, 2, 3].map(|k| f64::from(iq[2 * (base + k - 1) + r]));
+                // Catmull-Rom interpolation
+                let cubic = 3.0 * (p[1] - p[2]) + p[3] - p[0];
+                let square = 2.0 * p[0] - 5.0 * p[1] + 4.0 * p[2] - p[3];
+                p[1] + 0.5 * frac * (p[2] - p[0] + frac * (square + frac * cubic))
+            };
+            (rail(0), rail(1))
+        })
+        .collect()
 }

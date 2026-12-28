@@ -9,6 +9,7 @@ pub mod rtl_tcp;
 pub mod sigmf;
 pub mod sim;
 pub mod spyserver;
+mod time;
 
 #[cfg(feature = "hw-rtlsdr")]
 pub mod rtlsdr;
@@ -71,6 +72,7 @@ pub use spyserver::{
     STREAM_FORMAT_INVALID, STREAM_FORMAT_UINT8, STREAM_MODE_AF_ONLY, STREAM_MODE_FFT_ONLY,
     STREAM_MODE_IQ_FFT, STREAM_MODE_IQ_ONLY,
 };
+pub use time::{format_utc, now_unix_s, parse_utc, BlockTime, SampleClock, MAX_CLOCK_LAG_S};
 
 /// Hardware layer errors.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -204,6 +206,17 @@ pub trait SdrBackend: Send {
     fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), HwError>;
     fn set_gain(&mut self, gain_db: Option<f32>) -> Result<(), HwError>;
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError>;
+
+    /// Time of the block [`Self::read_block`] returned last. Sources that replay a recording
+    /// must override this, so that a copy keeps the original time instead of the present.
+    fn block_time(&self) -> BlockTime {
+        BlockTime::Now
+    }
+
+    /// `core:hw` of a recording of this source. Replaying sources must return the original.
+    fn recording_hw(&self) -> Option<String> {
+        Some(self.info().label.clone())
+    }
 }
 
 /// Legal amateur allocation table enforced at the lowest TX hardware boundary.
