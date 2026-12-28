@@ -11,7 +11,7 @@ the WaveShark project (not re-run here).
 | :--- | :--- | :--- | :--- | :--- |
 | ADS-B | `adsb-dublin`, 10 s I/Q | 4661 frames, 58 addresses; 658 of 672 distinct DF17 | dump1090: 4091 frames | **Works**; 6 frames name 2 addresses the reference never proves (probably false) |
 | ADS-B | `adsb-indoor`, 4 s I/Q | 61 frames; 10 of 10 DF17; 19 of 40 distinct frames | dump1090: 89 frames, 40 distinct | **Works**, weak on short replies; 4 frames of address `408053` are probably false |
-| AIS | `ais-nijmegen`, 44 s I/Q | 8 messages, 6 vessels, plausible positions | gnuais: 12 frames; WaveShark: 24, 9 vessels | **Works, misses most** |
+| AIS | `ais-nijmegen`, 44 s I/Q | 61 messages, 19 vessels; every position is within 7 km of Nijmegen (W43; before: 8) | gnuais: 12 frames; WaveShark: 24, 9 vessels | **Works** |
 | FT8 | `ft8-audio` | 19 messages, all in jt9's list | jt9: 22 | **Works** (audio) |
 | ACARS | `acars-audio`, 4 channels | 7 messages, registrations and labels match; flight identifier on the 6 downlinks, none on the uplink | acarsdec: 7 | **Works** (audio) |
 | APRS / AX.25 | `packet-natrij-audio` | 1 packet with position | multimon-ng: same | **Works** (audio) |

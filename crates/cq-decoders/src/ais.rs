@@ -1,11 +1,16 @@
 //! Clean-room AIS (ITU-R M.1371, 9600 bps GMSK) streaming decoder.
 //!
-//! Processes FM discriminator audio at 48 kHz (5 samples/bit, resampling internally when
-//! another sample rate is supplied), with Gaussian BT=0.4 matched filtering, DC tracking,
-//! DPLL clock recovery, NRZI decoding, HDLC flag/bit-unstuffing, CRC-16/CCITT validation,
-//! and message parsing for Types 1/2/3 (Position Report) and Type 5 (Static & Voyage Data).
+//! Takes complex baseband at 48 kHz (5 samples/bit) and demodulates it coherently (see
+//! `iq.rs`). Audio that another receiver already FM-demodulated goes through a simpler
+//! discriminator slicer with DC tracking and DPLL clock recovery. Both end in NRZI decoding,
+//! HDLC flag/bit-unstuffing, CRC-16/CCITT validation and message parsing for Types 1/2/3
+//! (Position Report) and Type 5 (Static & Voyage Data).
+
+mod hdlc;
+mod iq;
 
 use crate::{DecodedEvent, DecoderSpec, StreamingDecoder};
+use hdlc::Deframer;
 
 pub const DEMOD_SR_HZ: u32 = 48_000;
 const SPS: usize = 5;
@@ -119,12 +124,9 @@ pub struct AisDecoder {
     prev_level: bool,
     last_sampled_level: bool,
     pll_phase: f64,
-    flag_shift: u8,
-    in_frame: bool,
-    ones_count: u8,
-    cur_byte: u8,
-    cur_bit_pos: u8,
-    frame_bytes: Vec<u8>,
+    deframer: Deframer,
+    iq: iq::IqReceiver,
+    audio_input: bool,
     packet_count: u64,
     tuned_freq_hz: u64,
     elapsed_sec: f64,
@@ -142,12 +144,9 @@ impl AisDecoder {
             prev_level: false,
             last_sampled_level: false,
             pll_phase: 0.0,
-            flag_shift: 0,
-            in_frame: false,
-            ones_count: 0,
-            cur_byte: 0,
-            cur_bit_pos: 0,
-            frame_bytes: Vec::with_capacity(256),
+            deframer: Deframer::default(),
+            iq: iq::IqReceiver::new(),
+            audio_input: false,
             packet_count: 0,
             tuned_freq_hz,
             elapsed_sec: 0.0,
@@ -221,73 +220,28 @@ impl AisDecoder {
             self.pll_phase -= SPS as f64;
             let nrzi_bit = u8::from(level == self.last_sampled_level);
             self.last_sampled_level = level;
-            self.push_hdlc_bit(nrzi_bit, out);
-        }
-    }
-
-    fn push_hdlc_bit(&mut self, bit: u8, out: &mut Vec<AisMessage>) {
-        self.flag_shift = (self.flag_shift << 1) | (bit & 1);
-        if self.flag_shift == 0x7E {
-            if self.in_frame && self.cur_bit_pos == 7 && self.frame_bytes.len() >= 16 {
-                if let Some(msg) = self.verify_and_parse_frame() {
+            if let Some(frame) = self.deframer.push(nrzi_bit) {
+                let msg = (frame.len() >= 14).then(|| frame.to_vec());
+                if let Some(msg) = msg.and_then(|f| self.parse(&f)) {
                     self.packet_count += 1;
                     out.push(msg);
                 }
             }
-            self.in_frame = true;
-            self.ones_count = 0;
-            self.cur_byte = 0;
-            self.cur_bit_pos = 0;
-            self.frame_bytes.clear();
-            return;
-        }
-        if !self.in_frame {
-            return;
-        }
-
-        if bit == 1 {
-            self.ones_count += 1;
-            if self.ones_count >= 7 {
-                self.in_frame = false;
-                self.frame_bytes.clear();
-                return;
-            }
-        } else {
-            if self.ones_count == 5 {
-                self.ones_count = 0;
-                return;
-            }
-            self.ones_count = 0;
-        }
-
-        self.cur_byte = (self.cur_byte >> 1) | if bit != 0 { 0x80 } else { 0 };
-        self.cur_bit_pos += 1;
-        if self.cur_bit_pos == 8 {
-            if self.frame_bytes.len() >= 256 {
-                self.in_frame = false;
-                self.frame_bytes.clear();
-            } else {
-                self.frame_bytes.push(self.cur_byte);
-            }
-            self.cur_byte = 0;
-            self.cur_bit_pos = 0;
         }
     }
 
-    fn verify_and_parse_frame(&self) -> Option<AisMessage> {
-        let len = self.frame_bytes.len();
-        if len < 16 {
-            return None;
-        }
-        let rx_fcs =
-            u16::from(self.frame_bytes[len - 2]) | (u16::from(self.frame_bytes[len - 1]) << 8);
-        if crc16_ccitt_ais(&self.frame_bytes[..len - 2]) != rx_fcs {
-            return None;
-        }
+    /// Processes interleaved I/Q of one channel, centred within a few kHz of the carrier.
+    pub fn process_iq(&mut self, iq: &[f32], sample_rate_hz: u32) -> Vec<AisMessage> {
+        let frames = self.iq.push(iq, sample_rate_hz);
+        let out: Vec<AisMessage> = frames.iter().filter_map(|f| self.parse(f)).collect();
+        self.packet_count += out.len() as u64;
+        out
+    }
 
+    /// `ais_bytes` is a frame that passed its checksum, without the checksum.
+    fn parse(&self, ais_bytes: &[u8]) -> Option<AisMessage> {
         // HDLC sends each byte least significant bit first and `push_hdlc_bit` already undid
         // that, so the ITU-R M.1371 fields read most significant bit first from here.
-        let ais_bytes = &self.frame_bytes[..len - 2];
         let total_bits = ais_bytes.len() * 8;
         if total_bits < 40 {
             return None;
@@ -347,10 +301,17 @@ impl StreamingDecoder for AisDecoder {
 
     fn push_audio_or_iq(&mut self, samples: &[f32], sample_rate_hz: u32) -> Vec<DecodedEvent> {
         let ts = self.elapsed_sec;
+        // I/Q samples are interleaved pairs.
+        let per_sample = if self.audio_input { 1 } else { 2 };
         if sample_rate_hz > 0 {
-            self.elapsed_sec += samples.len() as f64 / f64::from(sample_rate_hz);
+            self.elapsed_sec += (samples.len() / per_sample) as f64 / f64::from(sample_rate_hz);
         }
-        self.process_discriminator(samples, sample_rate_hz)
+        let messages = if self.audio_input {
+            self.process_discriminator(samples, sample_rate_hz)
+        } else {
+            self.process_iq(samples, sample_rate_hz)
+        };
+        messages
             .into_iter()
             .map(|m| DecodedEvent {
                 decoder_id: self.spec.id.to_string(),
@@ -376,6 +337,10 @@ impl StreamingDecoder for AisDecoder {
         self.set_tuned_freq_hz(freq_hz);
     }
 
+    fn set_audio_input(&mut self) {
+        self.audio_input = true;
+    }
+
     fn reset(&mut self) {
         self.fir_hist = [0.0; 5];
         self.fir_pos = 0;
@@ -383,12 +348,8 @@ impl StreamingDecoder for AisDecoder {
         self.prev_level = false;
         self.last_sampled_level = false;
         self.pll_phase = 0.0;
-        self.flag_shift = 0;
-        self.in_frame = false;
-        self.ones_count = 0;
-        self.cur_byte = 0;
-        self.cur_bit_pos = 0;
-        self.frame_bytes.clear();
+        self.deframer = Deframer::default();
+        self.iq = iq::IqReceiver::new();
         self.packet_count = 0;
         self.elapsed_sec = 0.0;
         self.resample_phase = 0.0;

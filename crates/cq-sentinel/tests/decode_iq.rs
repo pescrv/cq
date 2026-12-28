@@ -188,8 +188,8 @@ fn bits_lsb_first(bytes: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-#[test]
-fn ais_published_message_decodes_on_both_channels() {
+/// GMSK audio (+/-1) of one published AIS position report, at `fs` (a multiple of 9600 Hz).
+fn ais_sentence_audio(fs: f64) -> Vec<f64> {
     // The position report used as an example in the gpsd AIVDM documentation.
     let sixbit: Vec<u8> = "177KQJ5000G?tO`K>RA1wUbN0TKH"
         .bytes()
@@ -230,8 +230,7 @@ fn ais_published_message_decodes_on_both_channels() {
     bits.extend([0; 8]);
 
     // NRZI, then a Gaussian filter (BT 0.4) before the FM modulator.
-    let fs = 240_000.0;
-    let sps = 25usize;
+    let sps = (fs / 9_600.0) as usize;
     let mut level = 1.0;
     let nrzi: Vec<f64> = bits
         .iter()
@@ -247,25 +246,49 @@ fn ais_published_message_decodes_on_both_channels() {
         .map(|k| (-0.5 * (f64::from(k) / sigma).powi(2)).exp())
         .collect();
     let sum: f64 = taps.iter().sum();
-    let shaped: Vec<f64> = nrzi
-        .windows(taps.len())
+    nrzi.windows(taps.len())
         .map(|w| w.iter().zip(&taps).map(|(x, h)| x * h).sum::<f64>() / sum)
-        .collect();
-    let burst = fm(&shaped, fs, 2_400.0);
+        .collect()
+}
+
+fn check_ais_report(report: &Value) -> Vec<u64> {
+    let mut freqs: Vec<u64> = Vec::new();
+    for event in events(report) {
+        let p = &event["payload"];
+        assert_eq!(p["mmsi"], "477553000", "{event}");
+        assert!((p["lat"].as_f64().expect("lat") - 47.582_833).abs() < 1e-5);
+        assert!((p["lon"].as_f64().expect("lon") + 122.345_833).abs() < 1e-5);
+        freqs.push(event["freq_hz"].as_u64().expect("freq"));
+    }
+    freqs.sort_unstable();
+    freqs
+}
+
+/// Sends the report on channel A and then on B, `carrier_error_hz` off and with noise.
+fn decode_ais(carrier_error_hz: f64, amplitude: f64, noise_rms: f64) -> Value {
+    let fs = 240_000.0;
+    let burst = fm(&ais_sentence_audio(fs), fs, 2_400.0);
     let gap = vec![(0.0, 0.0); 6_000];
     let on_a = shift(
         &[&gap[..], &burst, &gap, &gap, &gap].concat(),
         fs,
-        -25_000.0,
+        -25_000.0 + carrier_error_hz,
     );
-    let on_b = shift(&[&gap[..], &gap, &gap, &burst, &gap].concat(), fs, 25_000.0);
+    let on_b = shift(
+        &[&gap[..], &gap, &gap, &burst, &gap].concat(),
+        fs,
+        25_000.0 + carrier_error_hz,
+    );
     let both: Iq = on_a
         .iter()
         .zip(&on_b)
         .map(|(a, b)| (a.0 + b.0, a.1 + b.1))
         .collect();
 
-    let file = TempFile::new("ais.cu8", &cu8(&both, 0.3, 0.1));
+    let file = TempFile::new(
+        &format!("ais{carrier_error_hz}.cu8"),
+        &cu8(&both, amplitude, noise_rms),
+    );
     let (ok, stdout, stderr) = run(&[
         "decode",
         "--decoder",
@@ -279,17 +302,56 @@ fn ais_published_message_decodes_on_both_channels() {
         "--json",
     ]);
     assert!(ok, "{stderr}");
-    let report: Value = serde_json::from_str(&stdout).expect("json");
-    let mut freqs: Vec<u64> = Vec::new();
-    for event in events(&report) {
-        let p = &event["payload"];
-        assert_eq!(p["mmsi"], "477553000", "{event}");
-        assert!((p["lat"].as_f64().expect("lat") - 47.582_833).abs() < 1e-5);
-        assert!((p["lon"].as_f64().expect("lon") + 122.345_833).abs() < 1e-5);
-        freqs.push(event["freq_hz"].as_u64().expect("freq"));
+    serde_json::from_str(&stdout).expect("json")
+}
+
+#[test]
+fn ais_published_message_decodes_on_both_channels() {
+    let report = decode_ais(0.0, 0.3, 0.1);
+    assert_eq!(check_ais_report(&report), [161_975_000, 162_025_000]);
+}
+
+#[test]
+fn ais_decodes_weak_signals_with_a_carrier_error() {
+    // Eb/N0 of about 10 dB (25 samples per bit), and about 12 ppm of tuning error.
+    for carrier_error_hz in [-2_000.0, 2_000.0] {
+        let report = decode_ais(carrier_error_hz, 0.1, 0.158);
+        assert_eq!(check_ais_report(&report), [161_975_000, 162_025_000]);
     }
-    freqs.sort_unstable();
-    assert_eq!(freqs, [161_975_000, 162_025_000]);
+}
+
+#[test]
+fn ais_decodes_from_discriminator_audio() {
+    let audio = ais_sentence_audio(48_000.0);
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + 2 * audio.len() as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes()); // PCM
+    wav.extend(1u16.to_le_bytes()); // mono
+    wav.extend(48_000u32.to_le_bytes());
+    wav.extend(96_000u32.to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend((2 * audio.len() as u32).to_le_bytes());
+    for x in audio {
+        wav.extend(((x * 16_000.0) as i16).to_le_bytes());
+    }
+    let file = TempFile::new("ais.wav", &wav);
+    let (ok, stdout, stderr) = run(&[
+        "decode",
+        "--decoder",
+        "ais",
+        "--input",
+        file.path(),
+        "--freq",
+        "161975000",
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(check_ais_report(&report), [161_975_000]);
 }
 
 #[test]
