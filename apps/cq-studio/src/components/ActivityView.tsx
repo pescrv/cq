@@ -308,6 +308,19 @@ export default function ActivityView(props: ActivityViewProps) {
                           <button type="button" className="row-select">
                             {t.name}
                           </button>
+                          {module === "adsb" && (
+                            <a
+                              className="row-link"
+                              href={`https://www.planespotters.net/hex/${encodeURIComponent(t.id.toUpperCase())}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="planespotters.net"
+                              aria-label={`${t.name} planespotters.net`}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              ↗
+                            </a>
+                          )}
                         </td>
                         {columns.rest.map((c) => (
                           <td className="mono" key={c.head}>
