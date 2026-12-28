@@ -175,6 +175,12 @@ enum Commands {
         /// another 0xNN, or `any`.
         #[arg(long)]
         sync_word: Option<String>,
+        /// `LoRa` spreading factor, 7 (the default) to 12. It has to match the transmitter.
+        #[arg(long = "sf", alias = "spreading-factor")]
+        spreading_factor: Option<u8>,
+        /// `LoRa` bandwidth in Hz: 31250, 62500, 125000 (the default), 250000 or 500000.
+        #[arg(long = "bw", alias = "bandwidth")]
+        bandwidth_hz: Option<u32>,
         /// Centre frequency of the IQ recording in Hz, when its metadata does not say.
         #[arg(long)]
         center_freq: Option<u64>,
@@ -247,9 +253,10 @@ enum Commands {
     },
     /// Record IQ to `SigMF` v1.0.0 with optional pre-trigger Instant Replay dump.
     Record {
-        /// Center frequency in Hz.
-        #[arg(long, default_value_t = 145_775_000)]
-        freq: u64,
+        /// Center frequency in Hz (default 145775000). A `SigMF` source keeps the frequency it
+        /// was recorded at.
+        #[arg(long)]
+        freq: Option<u64>,
         /// Sample rate in Hz.
         #[arg(long, alias = "rate", default_value_t = 2_048_000)]
         sample_rate: u32,
@@ -485,6 +492,8 @@ fn main() -> ExitCode {
             sample_rate,
             freq,
             sync_word,
+            spreading_factor,
+            bandwidth_hz,
             center_freq,
             start_utc,
             duration_ms,
@@ -500,6 +509,8 @@ fn main() -> ExitCode {
             sample_rate,
             freq_hz: freq,
             sync_word: sync_word.as_deref(),
+            spreading_factor,
+            bandwidth_hz,
             center_freq_hz: center_freq,
             start_utc: start_utc.as_deref(),
             duration_ms,

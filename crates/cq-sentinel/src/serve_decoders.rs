@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cq_decoders::lora::parse_sync_word;
+use cq_decoders::lora::{parse_sync_word, LoraModulation};
 use cq_decoders::meteor_lrpt::{MsuMrImager, SimgComposer};
 use cq_decoders::{DecodedEvent, DecoderRegistry, DecoderSpec};
 use cq_engine::{IqChunk, IqSubscription, LiveHandle};
@@ -207,6 +207,8 @@ struct Status {
     /// `LoRa` sync word the client chose; the outer `None` is the decoder's default.
     #[allow(clippy::option_option)]
     sync_word: Option<Option<u8>>,
+    /// `LoRa` spreading factor and bandwidth a client chose. Unlike the rest, outlives the run.
+    modulation: Option<LoraModulation>,
     frequencies: Vec<u64>,
     messages: u64,
     dropped: u64,
@@ -247,9 +249,11 @@ fn open_session(
     center_hz: u64,
     target_hz: Option<u64>,
     time: TimeBase,
+    modulation: Option<LoraModulation>,
 ) -> Result<DecodeSession, String> {
-    let session = DecodeSession::for_iq(spec, rate_hz, center_hz, target_hz, time)
-        .map_err(|e| e.to_string())?;
+    let session =
+        DecodeSession::for_modulated_iq(spec, rate_hz, center_hz, target_hz, time, modulation)
+            .map_err(|e| e.to_string())?;
     // With no target, AIS falls back to the centre when neither of its channels fits.
     if spec.id == "ais"
         && target_hz.is_none()
@@ -267,6 +271,40 @@ fn open_session(
 }
 
 // --- The set of decoders ---
+
+/// What a client may choose about `LoRa` when enabling it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LoraChoice<'a> {
+    pub sync_word: Option<&'a str>,
+    pub spreading_factor: Option<u8>,
+    pub bandwidth_hz: Option<u32>,
+}
+
+/// The sync word and modulation a [`LoraChoice`] stands for; `None` leaves each as it is.
+#[allow(clippy::option_option)]
+type LoraSettings = (Option<Option<u8>>, Option<LoraModulation>);
+
+impl LoraChoice<'_> {
+    /// Checks what was chosen for decoder `id`; what was not named stays as `kept`.
+    fn parse(self, id: &str, kept: Option<LoraModulation>) -> Result<LoraSettings, String> {
+        let sync_word = self.sync_word.map(parse_sync_word).transpose()?;
+        if sync_word.is_some() && id != "lora" {
+            return Err("it has no sync word".to_string());
+        }
+        if self.spreading_factor.is_none() && self.bandwidth_hz.is_none() {
+            return Ok((sync_word, kept));
+        }
+        if id != "lora" {
+            return Err("it has no spreading factor or bandwidth".to_string());
+        }
+        let old = kept.unwrap_or_default();
+        let modulation = LoraModulation::new(
+            self.spreading_factor.unwrap_or(old.spreading_factor),
+            self.bandwidth_hz.unwrap_or(old.bandwidth_hz),
+        )?;
+        Ok((sync_word, Some(modulation)))
+    }
+}
 
 /// What it takes to start a decoder again.
 struct Suspended {
@@ -349,6 +387,10 @@ impl Decoders {
                         device.min_freq_hz,
                         device.max_freq_hz,
                     ),
+                    spreading_factor: (d.spec.id == "lora")
+                        .then(|| status.modulation.unwrap_or_default().spreading_factor),
+                    bandwidth_hz: (d.spec.id == "lora")
+                        .then(|| status.modulation.unwrap_or_default().bandwidth_hz),
                 }
             })
             .collect()
@@ -357,12 +399,12 @@ impl Decoders {
     /// Start decoder `id`; `freq_hz` falls back to `vfo_hz`, except for AIS.
     ///
     /// Returns the channels being decoded. Asking again for a running decoder on the same
-    /// frequency and sync word (or without them) changes nothing.
+    /// frequency and `LoRa` settings (or without them) changes nothing.
     pub fn enable(
         &mut self,
         id: &str,
         freq_hz: Option<u64>,
-        sync_word: Option<&str>,
+        lora: LoraChoice<'_>,
         vfo_hz: u64,
         live: &LiveHandle,
     ) -> Result<Vec<u64>, String> {
@@ -371,23 +413,26 @@ impl Decoders {
             lock(&decoder.status).last_error = Some(why.clone());
             Err(why)
         };
-        let sync_word = match sync_word.map(parse_sync_word).transpose() {
-            Ok(Some(_)) if id != "lora" => {
-                return refuse(format!("cannot enable {id}: it has no sync word"))
-            }
+        let kept = lock(&decoder.status).modulation;
+        let (sync_word, modulation) = match lora.parse(id, kept) {
             Ok(parsed) => parsed,
             Err(why) => return refuse(format!("cannot enable {id}: {why}")),
         };
-        let sync_word = {
+        let (sync_word, running_target) = {
             let status = lock(&decoder.status);
-            if status.run.is_some()
+            let running = status.run.is_some();
+            if running
                 && freq_hz.is_none_or(|f| status.frequencies == [f])
                 && sync_word.is_none_or(|w| status.sync_word == Some(w))
+                && modulation.unwrap_or_default() == status.modulation.unwrap_or_default()
             {
                 return Ok(status.frequencies.clone());
             }
-            // Changing only the frequency keeps the sync word of the running decoder.
-            sync_word.or(status.run.as_ref().and(status.sync_word))
+            // Changing one thing keeps the others of the running decoder.
+            (
+                sync_word.or(status.run.as_ref().and(status.sync_word)),
+                status.target_hz.filter(|_| running),
+            )
         };
         let source = live.status();
         if !source.running {
@@ -407,10 +452,19 @@ impl Decoders {
                 "cannot enable {id}: at most {MAX_ACTIVE_DECODERS} decoders can run at once"
             ));
         }
-        let target = freq_hz.or((id != "ais").then_some(vfo_hz));
+        let target = freq_hz
+            .or(running_target)
+            .or((id != "ais").then_some(vfo_hz));
         let (center, rate) = (source.center_freq_hz, source.sample_rate_hz);
-        let frequencies = match open_session(decoder.spec, rate, center, target, TimeBase::Relative)
-        {
+        let opened = open_session(
+            decoder.spec,
+            rate,
+            center,
+            target,
+            TimeBase::Relative,
+            modulation,
+        );
+        let frequencies = match opened {
             Ok(session) => session.channel_freqs_hz(),
             Err(why) => return refuse(format!("cannot enable {id}: {why}")),
         };
@@ -423,6 +477,7 @@ impl Decoders {
             blocks: live.subscribe_iq(IQ_QUEUE_BLOCKS),
             target_hz: target,
             sync_word,
+            modulation,
             session: None,
             tuned: ((center, rate), false),
             imager: MsuMrImager::default(),
@@ -445,6 +500,7 @@ impl Decoders {
             run: Some(run),
             target_hz: target,
             sync_word,
+            modulation,
             frequencies: frequencies.clone(),
             ..Status::default()
         };
@@ -497,7 +553,10 @@ impl Decoders {
             let _ = self.enable(
                 old.id,
                 old.target_hz,
-                sync_word.as_deref(),
+                LoraChoice {
+                    sync_word: sync_word.as_deref(),
+                    ..LoraChoice::default()
+                },
                 source.center_freq_hz,
                 live,
             );
@@ -518,6 +577,7 @@ impl Decoders {
                 now.0,
                 status.target_hz,
                 TimeBase::Relative,
+                status.modulation,
             ) {
                 Ok(session) => status.frequencies = session.channel_freqs_hz(),
                 Err(why) => stop_draining(&mut status, &why),
@@ -566,6 +626,7 @@ struct Worker {
     target_hz: Option<u64>,
     #[allow(clippy::option_option)]
     sync_word: Option<Option<u8>>,
+    modulation: Option<LoraModulation>,
     session: Option<Stretch>,
     /// Centre and rate of the latest samples, and whether they were simulated.
     tuned: ((u64, u32), bool),
@@ -649,6 +710,7 @@ impl Worker {
                 block.iq.center_freq_hz,
                 self.target_hz,
                 TimeBase::Utc(now - age),
+                self.modulation,
             )?;
             let mut status = lock(&self.decoder.status);
             if !self.cancelled() && status.run.is_some() {

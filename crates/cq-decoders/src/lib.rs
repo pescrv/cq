@@ -156,6 +156,19 @@ impl DecoderInput {
 }
 
 impl DecoderSpec {
+    /// [`Self::input`], with the channel `modulation` needs when this is the `lora` decoder.
+    pub fn input_for(&self, modulation: Option<lora::LoraModulation>) -> DecoderInput {
+        match modulation.filter(|_| self.id == "lora") {
+            // One sample per chip.
+            Some(m) => DecoderInput::ComplexIq {
+                sample_rate_hz: m.bandwidth_hz,
+                bandwidth_hz: m.bandwidth_hz,
+                normalize_power: false,
+            },
+            None => self.input(),
+        }
+    }
+
     /// Declares what this decoder's sample input really is. Rates are the native rates of the
     /// decoder modules, so none of them has to fall back to its internal linear resampler.
     pub fn input(&self) -> DecoderInput {
@@ -263,6 +276,9 @@ pub trait StreamingDecoder: Send {
     fn set_channel_freq_hz(&mut self, _freq_hz: u64) {}
     /// Which `LoRa` sync word to accept (`None`: any). Does nothing in other decoders.
     fn set_sync_word(&mut self, _sync_word: Option<u8>) {}
+    /// Spreading factor and bandwidth of `LoRa`; drops what was buffered. The input rate becomes
+    /// the bandwidth, see [`DecoderSpec::input_for`]. Does nothing in other decoders.
+    fn set_modulation(&mut self, _modulation: lora::LoraModulation) {}
     /// Lines of pictures completed since the last call.
     fn take_image(&mut self) -> Vec<meteor_lrpt::MsuMrOutput> {
         Vec::new()

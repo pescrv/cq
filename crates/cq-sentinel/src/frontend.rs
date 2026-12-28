@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 use std::f64::consts::{PI, TAU};
 use std::fmt;
 
+use cq_decoders::lora::LoraModulation;
 use cq_decoders::meteor_lrpt::{MsuMrImager, MsuMrOutput};
 use cq_decoders::{
     DecodedEvent, DecoderInput, DecoderKind, DecoderRegistry, DecoderSpec, DiscriminatorShaping,
@@ -609,8 +610,8 @@ impl Pipeline {
         channelizer: Option<Channelizer>,
         rate_hz: f64,
         time: TimeBase,
+        input: DecoderInput,
     ) -> Result<Self, FrontEndError> {
-        let input = spec.input();
         let sink = match spec.kind {
             DecoderKind::Streaming => StreamSink::new(spec, input, rate_hz).map(Sink::Stream),
             DecoderKind::UtcWindowed => WindowSink::new(spec, rate_hz, time).map(Sink::Window),
@@ -685,10 +686,29 @@ impl DecodeSession {
         target_freq_hz: Option<u64>,
         time: TimeBase,
     ) -> Result<Self, FrontEndError> {
+        Self::for_modulated_iq(
+            spec,
+            sample_rate_hz,
+            center_freq_hz,
+            target_freq_hz,
+            time,
+            None,
+        )
+    }
+
+    /// [`Self::for_iq`] with the spreading factor and bandwidth of `lora`; `None` is its default.
+    pub fn for_modulated_iq(
+        spec: &DecoderSpec,
+        sample_rate_hz: u32,
+        center_freq_hz: u64,
+        target_freq_hz: Option<u64>,
+        time: TimeBase,
+        modulation: Option<LoraModulation>,
+    ) -> Result<Self, FrontEndError> {
         if sample_rate_hz == 0 {
             return Err(FrontEndError::InvalidSampleRate);
         }
-        let input = spec.input();
+        let input = spec.input_for(modulation);
         let bandwidth = input.rf_bandwidth_hz();
         let (rate, shift) = match input {
             DecoderInput::FmDiscriminator { sample_rate_hz, .. }
@@ -720,10 +740,10 @@ impl DecodeSession {
                 )?;
                 let channelizer = Channelizer::new(sample_rate_hz, offset, bandwidth, rate);
                 let out_rate = channelizer.output_rate_hz();
-                Pipeline::new(spec, freq, Some(channelizer), out_rate, time)
+                Pipeline::new(spec, freq, Some(channelizer), out_rate, time, input)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
+        let mut session = Self {
             pipelines,
             audio: None,
             time,
@@ -731,7 +751,13 @@ impl DecodeSession {
                 DecoderInput::UsbAudio { dial_offset_hz, .. } => Some(f64::from(dial_offset_hz)),
                 _ => None,
             },
-        })
+        };
+        if let Some(modulation) = modulation {
+            for decoder in session.stream_decoders() {
+                decoder.set_modulation(modulation);
+            }
+        }
+        Ok(session)
     }
 
     /// Which `LoRa` sync word to accept (`None`: any); only the `lora` decoder has one.
@@ -765,7 +791,7 @@ impl DecodeSession {
         let (fs, out) = (f64::from(sample_rate_hz), f64::from(rate_hz));
         let nyquist = fs.min(out) / 2.0;
         Ok(Self {
-            pipelines: vec![Pipeline::new(spec, freq_hz, None, out, time)?],
+            pipelines: vec![Pipeline::new(spec, freq_hz, None, out, time, spec.input())?],
             audio: Some(AudioInput {
                 resampler: (sample_rate_hz != rate_hz)
                     .then(|| Resampler::new(fs, out, nyquist * 0.9, nyquist * 1.1)),

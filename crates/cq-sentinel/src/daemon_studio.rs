@@ -268,7 +268,7 @@ fn start_activity(client: &mut Client, id: &str, freq_hz: Option<u64>) -> Result
         } else {
             let width = match id {
                 "adsb" => 2_000_000.0,
-                "lora" => 125_000.0,
+                "lora" => target["bandwidthHz"].as_f64().unwrap_or(125_000.0),
                 "meteor-lrpt" => 150_000.0,
                 "noaa-apt" => 40_000.0,
                 _ => 12_500.0,

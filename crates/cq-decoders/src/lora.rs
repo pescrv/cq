@@ -31,6 +31,46 @@ pub fn parse_sync_word(text: &str) -> Result<Option<u8>, String> {
         .ok_or_else(|| format!("invalid sync word '{text}': use 0x12, 0x34, another 0xNN or any"))
 }
 
+/// Channel bandwidths [`LoraModulation`] accepts, Hz.
+pub const BANDWIDTHS_HZ: [u32; 5] = [31_250, 62_500, 125_000, 250_000, 500_000];
+
+/// The settings a receiver has to share with a transmitter: nothing is detected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoraModulation {
+    pub spreading_factor: u8,
+    pub bandwidth_hz: u32,
+}
+
+impl Default for LoraModulation {
+    fn default() -> Self {
+        let config = LoraConfig::default();
+        Self {
+            spreading_factor: config.spreading_factor,
+            bandwidth_hz: config.bandwidth_hz,
+        }
+    }
+}
+
+impl LoraModulation {
+    /// Refuses what this decoder does not receive.
+    pub fn new(spreading_factor: u8, bandwidth_hz: u32) -> Result<Self, String> {
+        if !(7..=12).contains(&spreading_factor) {
+            return Err(format!(
+                "invalid spreading factor {spreading_factor}: use 7 to 12"
+            ));
+        }
+        if !BANDWIDTHS_HZ.contains(&bandwidth_hz) {
+            return Err(format!(
+                "invalid bandwidth {bandwidth_hz} Hz: use 31250, 62500, 125000, 250000 or 500000"
+            ));
+        }
+        Ok(Self {
+            spreading_factor,
+            bandwidth_hz,
+        })
+    }
+}
+
 /// `LoRa` CSS modulation configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoraConfig {
@@ -1096,6 +1136,15 @@ impl LoraDecoder {
 impl StreamingDecoder for LoraDecoder {
     fn set_sync_word(&mut self, sync_word: Option<u8>) {
         self.config.sync_word = sync_word;
+    }
+
+    fn set_modulation(&mut self, modulation: LoraModulation) {
+        let config = LoraConfig {
+            spreading_factor: modulation.spreading_factor,
+            bandwidth_hz: modulation.bandwidth_hz,
+            ..self.config
+        };
+        *self = Self::with_config(self.spec.clone(), config);
     }
 
     fn spec(&self) -> &DecoderSpec {

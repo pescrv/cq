@@ -150,10 +150,15 @@ export function restoreSteps(state: BridgeRemoteState, saved: RadioSettings | nu
  * centre, so the channel goes a quarter of the sample rate below it when it fits there; the
  * server mixes it down from `freqHz`. Same rule as `plan_lo_hz` in cq-sentinel.
  */
-export function centreFor(module: string, channelHz: number, rateHz: number): number {
+export function centreFor(
+  module: string,
+  channelHz: number,
+  rateHz: number,
+  widthHz = CHANNEL_WIDTH_HZ[module] ?? 12_500,
+): number {
   // The centre between the two AIS channels already carries neither.
   if (module === "ais") return channelHz;
-  const half = (CHANNEL_WIDTH_HZ[module] ?? 12_500) / 2;
+  const half = widthHz / 2;
   const shift = Math.round(rateHz / 4);
   return half < shift && shift + half < 0.42 * rateHz ? channelHz + shift : channelHz;
 }
@@ -189,7 +194,7 @@ export function switchSteps(
   let rate = target.onVfo ? state.sampleRate : saved?.sampleRateHz || state.sampleRate;
   if (dec.module === "adsb" && rate < ADSB_MIN_RATE_HZ) rate = ADSB_RATE_HZ;
   if (rate !== state.sampleRate) steps.push({ type: "sampleRate", hz: rate });
-  const centre = centreFor(dec.module, channel, rate);
+  const centre = centreFor(dec.module, channel, rate, dec.bandwidthHz);
   if (centre !== state.centerFreq) steps.push({ type: "tune", hz: centre });
   steps.push(...offsetStep(state, channel - centre));
   // AIS uses two channels: the server picks both when none is named.

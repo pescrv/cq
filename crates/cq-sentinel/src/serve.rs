@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::history;
-use crate::serve_decoders::{Decoders, EventHub, Outbox};
+use crate::serve_decoders::{Decoders, EventHub, LoraChoice, Outbox};
 use cq_dsp::{CwModulator, DeEmphasis, WindowType};
 use cq_engine::{
     AudioChunk, ChannelSettings, DeviceArbiter, LiveError, LiveFrame, LiveHandle, LiveMode,
@@ -1063,7 +1063,7 @@ impl ServeState {
         id: &str,
         enabled: bool,
         freq_hz: Option<u64>,
-        sync_word: Option<&str>,
+        lora: LoraChoice<'_>,
     ) -> Result<Vec<u64>, String> {
         if !enabled {
             return self.decoders.disable(id).map(|()| Vec::new());
@@ -1075,8 +1075,7 @@ impl ServeState {
             .find(|v| v.name == self.selected_vfo)
             .map_or(0.0, |v| v.offset);
         let vfo_hz = (self.center_freq_hz + offset).round().max(0.0) as u64;
-        self.decoders
-            .enable(id, freq_hz, sync_word, vfo_hz, &self.live)
+        self.decoders.enable(id, freq_hz, lora, vfo_hz, &self.live)
     }
 
     /// Level of the selected VFO, waiting briefly right after a change.
@@ -2323,8 +2322,16 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
         )
         .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
         BridgeRpcCall::DecodersSetEnabled(p) => {
-            let outcome =
-                state.set_decoder(&p.instance, p.enabled, p.freq_hz, p.sync_word.as_deref());
+            let outcome = state.set_decoder(
+                &p.instance,
+                p.enabled,
+                p.freq_hz,
+                LoraChoice {
+                    sync_word: p.sync_word.as_deref(),
+                    spreading_factor: p.spreading_factor,
+                    bandwidth_hz: p.bandwidth_hz,
+                },
+            );
             respond_after(
                 id,
                 outcome.as_ref().map(|_| ()).map_err(Clone::clone),
@@ -2345,7 +2352,16 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
                 );
             }
             let enabled = p.enabled.unwrap_or(true);
-            let outcome = state.set_decoder(&p.module, enabled, p.freq_hz, p.sync_word.as_deref());
+            let outcome = state.set_decoder(
+                &p.module,
+                enabled,
+                p.freq_hz,
+                LoraChoice {
+                    sync_word: p.sync_word.as_deref(),
+                    spreading_factor: p.spreading_factor,
+                    bandwidth_hz: p.bandwidth_hz,
+                },
+            );
             respond_after(
                 id,
                 outcome.as_ref().map(|_| ()).map_err(Clone::clone),

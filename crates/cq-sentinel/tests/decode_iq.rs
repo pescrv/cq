@@ -675,3 +675,57 @@ fn lora_sync_word_is_selectable() {
     ]);
     assert!(!ok);
 }
+
+/// A Meshtastic packet off the air, see the fixture's README.
+#[test]
+fn lora_spreading_factor_and_bandwidth_are_selectable() {
+    let capture =
+        include_bytes!("../../cq-decoders/tests/fixtures/lora/meshtastic_sf11_bw250_250ksps.cs8");
+    let cu8: Vec<u8> = capture.iter().map(|b| b.wrapping_add(128)).collect();
+    let file = TempFile::new("meshtastic.cu8", &cu8);
+    let decode = |decoder: &str, extra: &[&str]| {
+        let mut args = vec![
+            "decode",
+            "--decoder",
+            decoder,
+            "--input",
+            file.path(),
+            "--sample-rate",
+            "250000",
+            "--center-freq",
+            "869525000",
+            "--sync-word",
+            "0x2B",
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    };
+    for (params, packets) in [
+        (&["--sf", "11", "--bw", "250000"][..], 1),
+        (&[][..], 0),
+        (&["--sf", "11"][..], 0),
+        (&["--bw", "250000"][..], 0),
+    ] {
+        let (ok, stdout, stderr) = decode("lora", params);
+        assert!(ok, "{params:?}: {stderr}");
+        let report: Value = serde_json::from_str(stdout.trim()).expect("json");
+        let found = events(&report);
+        assert_eq!(found.len(), packets, "{params:?}: {stdout}");
+        if let Some(event) = found.first() {
+            assert_eq!(event["payload"]["crc_valid"], true, "{stdout}");
+            assert_eq!(event["payload"]["payload_len"], 24, "{stdout}");
+        }
+    }
+    for (params, why) in [
+        (&["--sf", "6"][..], "spreading factor"),
+        (&["--bw", "200000"][..], "bandwidth"),
+    ] {
+        let (ok, stdout, stderr) = decode("lora", params);
+        assert!(!ok, "{params:?}: {stdout}");
+        assert!(
+            format!("{stdout}{stderr}").contains(why),
+            "{stdout}{stderr}"
+        );
+    }
+}

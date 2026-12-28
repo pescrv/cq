@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DecoderStatus, SFFT } from "../bridge/types";
+import type { DecoderStatus, LoraModulation, SFFT } from "../bridge/types";
 import { moduleLabel } from "../lib/activity";
 import { aprsComment, describePayload } from "../lib/describe";
 import { CHANNEL_WIDTH_HZ, channelHasSignal } from "../lib/bandSignal";
@@ -13,6 +13,9 @@ import TrackMap from "./TrackMap";
 import { tr, type Key } from "../lib/i18n";
 
 const SIGNAL_HOLD_MS = 10_000;
+
+const LORA_SF = [7, 8, 9, 10, 11, 12];
+const LORA_BW_HZ = [31_250, 62_500, 125_000, 250_000, 500_000];
 
 interface ActivityViewProps {
   module: string;
@@ -34,6 +37,7 @@ interface ActivityViewProps {
   /** Start receiving: the radio goes to this activity. */
   onReceive: () => void;
   onSetQth: () => void;
+  onSetLora: (modulation: LoraModulation, freqHz: number) => void;
 }
 
 interface Column {
@@ -92,7 +96,7 @@ export default function ActivityView(props: ActivityViewProps) {
     const on = decoder?.frequencies?.length ? decoder.frequencies : [decoder?.defaultFrequency];
     return on.filter((f): f is number => f !== undefined);
   }, [decoder?.frequencies, decoder?.defaultFrequency]);
-  const width = CHANNEL_WIDTH_HZ[module] ?? 12_500;
+  const width = decoder?.bandwidthHz ?? CHANNEL_WIDTH_HZ[module] ?? 12_500;
 
   const [lastSfftMs, setLastSfftMs] = useState(0);
   const [lastSignalMs, setLastSignalMs] = useState(0);
@@ -165,6 +169,24 @@ export default function ActivityView(props: ActivityViewProps) {
     </div>
   );
 
+  const sf = decoder?.spreadingFactor;
+  const bw = decoder?.bandwidthHz;
+  const loraSelect = (label: string, value: number, options: number[], text: (v: number) => string, set: (v: number) => LoraModulation) => (
+    <select
+      className="spectrum-select"
+      aria-label={label}
+      value={value}
+      disabled={props.busy || !enabled}
+      onChange={(e) => props.onSetLora(set(Number(e.target.value)), freqs[0])}
+    >
+      {options.map((v) => (
+        <option key={v} value={v}>
+          {text(v)}
+        </option>
+      ))}
+    </select>
+  );
+
   const back = (
     <button type="button" className="btn status-stop" disabled={props.busy} onClick={props.onStop}>
       {props.backLabel}
@@ -204,6 +226,12 @@ export default function ActivityView(props: ActivityViewProps) {
           <span className={`listen${enabled && receiving ? " listen-on" : ""}`}>
             {tr(enabled && receiving ? "view.listening" : "view.notListening")}
           </span>
+          {sf !== undefined && bw !== undefined && (
+            <>
+              {loraSelect("SF", sf, LORA_SF, (v) => `SF${v}`, (v) => ({ spreadingFactor: v, bandwidthHz: bw }))}
+              {loraSelect("BW", bw, LORA_BW_HZ, (v) => `${v / 1000} kHz`, (v) => ({ spreadingFactor: sf, bandwidthHz: v }))}
+            </>
+          )}
           <span className="mono">{count} msg</span>
           {lastMs !== undefined && <span className="mono muted">{tr("view.ago", { age: formatAge(nowMs - lastMs) })}</span>}
           <span className={receiving && signal ? "signal-yes" : "muted"}>
