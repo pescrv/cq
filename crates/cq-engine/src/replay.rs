@@ -1,11 +1,12 @@
 //! `SigMF` v1.0.0 pre-trigger Instant Replay ring buffer (15–60 s configurable, bounded memory).
 
+use std::collections::VecDeque;
 use std::path::Path;
 
 use cq_dsp::IqBlock;
 use cq_hw::{
-    complex_to_ci16_le, complex_to_cu8, HwError, SigMfAnnotation, SigMfDataType, SigMfPathPair,
-    SigMfSink,
+    complex_to_ci16_le, complex_to_cu8, format_utc, HwError, SigMfAnnotation, SigMfDataType,
+    SigMfPathPair, SigMfSink,
 };
 use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
@@ -95,7 +96,13 @@ pub struct InstantReplayBuffer {
     filled_samples: usize,
     total_samples_pushed: u64,
     last_center_freq_hz: u64,
+    /// `(sample number since creation, UTC time of that sample)`, one per contiguous run.
+    times: VecDeque<(u64, f64)>,
+    hw: Option<String>,
 }
+
+/// Departure from the sample count that means time is not contiguous.
+const TIME_JUMP_S: f64 = 0.002;
 
 impl InstantReplayBuffer {
     /// Allocate a bounded pre-trigger replay ring buffer after validating duration and RAM cap.
@@ -140,6 +147,8 @@ impl InstantReplayBuffer {
             filled_samples: 0,
             total_samples_pushed: 0,
             last_center_freq_hz,
+            times: VecDeque::new(),
+            hw: None,
         })
     }
 
@@ -166,12 +175,39 @@ impl InstantReplayBuffer {
     pub fn clear(&mut self) {
         self.write_pos = 0;
         self.filled_samples = 0;
+        self.times.clear();
     }
 
-    /// Push a wideband [`IqBlock`] into the circular ring buffer (zero heap allocation).
-    pub fn push_block(&mut self, block: &IqBlock) {
+    /// Set the `core:hw` of dumps.
+    pub fn set_hw(&mut self, hw: Option<String>) {
+        self.hw = hw;
+    }
+
+    /// Push a wideband [`IqBlock`], whose first sample was taken at `unix_s` (if known), into
+    /// the circular ring buffer. Allocates only when time jumps.
+    pub fn push_block(&mut self, block: &IqBlock, unix_s: Option<f64>) {
         self.last_center_freq_hz = block.center_freq_hz;
+        if let Some(t) = unix_s {
+            let at = self.total_samples_pushed;
+            if self
+                .time_of(at)
+                .is_none_or(|expected| (t - expected).abs() > TIME_JUMP_S)
+            {
+                self.times.push_back((at, t));
+            }
+        }
         self.push_samples(&block.samples);
+        // Forget runs that have been overwritten entirely.
+        let oldest = self.total_samples_pushed - self.filled_samples as u64;
+        while self.times.get(1).is_some_and(|&(at, _)| at <= oldest) {
+            self.times.pop_front();
+        }
+    }
+
+    /// UTC time of sample number `sample`, from the run that contains it.
+    fn time_of(&self, sample: u64) -> Option<f64> {
+        let &(at, t) = self.times.iter().rev().find(|&&(at, _)| at <= sample)?;
+        Some(t + (sample - at) as f64 / f64::from(self.config.sample_rate_hz))
     }
 
     /// Push raw complex IQ samples into the circular ring buffer (zero heap allocation).
@@ -237,6 +273,14 @@ impl InstantReplayBuffer {
             self.config.duration_secs
         ));
         sink.set_author("cq-engine");
+        if let Some(hw) = &self.hw {
+            sink.set_hw(hw.clone());
+        }
+        // The window starts in the past: date it by when its first sample was taken.
+        let window_start = self.total_samples_pushed - count as u64;
+        if let Some(t) = self.time_of(window_start) {
+            sink.set_start_time(t);
+        }
 
         if let Some(label) = trigger_label {
             sink.add_annotation(SigMfAnnotation {
@@ -257,8 +301,27 @@ impl InstantReplayBuffer {
         // The ring already holds the on-disk encoding, so the window is one or two raw slices.
         let bps = self.bytes_per_sample;
         let first = count.min(cap - start);
-        sink.write_encoded(&self.ring[start * bps..(start + first) * bps])?;
-        sink.write_encoded(&self.ring[..(count - first) * bps])?;
+        let head = &self.ring[start * bps..(start + first) * bps];
+        let tail = &self.ring[..(count - first) * bps];
+        // Split the two slices wherever time jumps, to start a capture segment there.
+        let mut written = 0;
+        let jumps = self
+            .times
+            .iter()
+            .filter(|&&(at, _)| at > window_start)
+            .map(|&(at, t)| ((at - window_start) as usize, Some(t)))
+            .chain([(count, None)]);
+        for (end, time) in jumps {
+            let (from, to) = (written * bps, end * bps);
+            sink.write_encoded(&head[from.min(head.len())..to.min(head.len())])?;
+            sink.write_encoded(
+                &tail[from.saturating_sub(head.len())..to.saturating_sub(head.len())],
+            )?;
+            written = end;
+            if let Some(t) = time {
+                sink.record_capture(self.last_center_freq_hz, Some(format_utc(t)));
+            }
+        }
         sink.finish()?;
 
         let duration_ms =
@@ -383,5 +446,50 @@ mod tests {
         assert_eq!(tiny.samples_written, 1);
         let _ = fs::remove_file(&tiny.meta_path);
         let _ = fs::remove_file(&tiny.data_path);
+    }
+
+    #[test]
+    fn dump_is_dated_when_its_first_sample_was_taken() {
+        let cfg = InstantReplayConfig::new(15, 100, 145_775_000, SigMfDataType::Cu8);
+        let mut buf = InstantReplayBuffer::new(cfg).expect("buffer");
+        buf.set_hw(Some("test radio".to_string()));
+        let block = IqBlock::new(
+            vec![Complex32::new(0.0, 0.0); 500],
+            145_775_000,
+            100,
+            0,
+            0,
+            false,
+        );
+        let t0 = 1_767_225_600.0; // 2026-01-01T00:00:00Z
+                                  // 20 s of signal, 30 s of silence from the receiver, then 5 s more.
+        for at in [0.0, 5.0, 10.0, 15.0, 50.0] {
+            buf.push_block(&block, Some(t0 + at));
+        }
+        let stem = std::env::temp_dir().join(format!("cq-replay-time-{}", std::process::id()));
+        let dump = |seconds| {
+            buf.dump_last(&stem, seconds, None).expect("dump");
+            let source = SigMfSource::open(&stem).expect("open");
+            assert_eq!(source.meta().global.hw.as_deref(), Some("test radio"));
+            source
+                .meta()
+                .captures
+                .iter()
+                .map(|c| (c.sample_start, c.datetime.clone().unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        // The ring holds 15 s: 10 s from before the gap and 5 s after it.
+        assert_eq!(
+            dump(15.0),
+            [
+                (0, "2026-01-01T00:00:10.000Z".to_string()),
+                (1_000, "2026-01-01T00:00:50.000Z".to_string()),
+            ]
+        );
+        assert_eq!(dump(7.0)[0].1, "2026-01-01T00:00:18.000Z");
+        assert_eq!(dump(2.0), [(0, "2026-01-01T00:00:53.000Z".to_string())]);
+        let pair = SigMfPathPair::resolve(&stem);
+        let _ = fs::remove_file(pair.meta);
+        let _ = fs::remove_file(pair.data);
     }
 }

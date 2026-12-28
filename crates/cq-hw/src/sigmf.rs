@@ -13,6 +13,7 @@ use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::time::{format_utc, parse_utc, BlockTime};
 use crate::{HwError, SdrBackend};
 
 /// Current `SigMF` specification version emitted by [`SigMfSink`].
@@ -119,6 +120,10 @@ pub fn complex_to_ci16_le(s: Complex32) -> [u8; 4] {
     let q = to_i16(s.im).to_le_bytes();
     [i[0], i[1], q[0], q[1]]
 }
+
+/// Departure from the sample count that starts a new capture segment. `core:datetime` is
+/// written with millisecond resolution.
+pub(crate) const TIME_JUMP_S: f64 = 0.002;
 
 /// `SigMF` v1.0.0 `global` object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -367,6 +372,7 @@ pub struct SigMfSource {
     center_freq_hz: u64,
     capture_idx: usize,
     sample_cursor: u64,
+    block_start: u64,
     sequence: u64,
     loop_on_eof: bool,
     scratch: Vec<u8>,
@@ -450,6 +456,7 @@ impl SigMfSource {
             center_freq_hz,
             capture_idx: 0,
             sample_cursor: 0,
+            block_start: 0,
             sequence: 0,
             loop_on_eof: false,
             scratch: Vec::new(),
@@ -493,6 +500,19 @@ impl SigMfSource {
     /// Total number of complex samples read so far.
     pub fn samples_read(&self) -> u64 {
         self.sample_cursor
+    }
+
+    /// Recorded UTC time of a sample, from the last capture at or before it that is dated.
+    fn recorded_unix_s(&self, sample: u64) -> Option<f64> {
+        let (start, unix_s) = self
+            .meta
+            .captures
+            .iter()
+            .take_while(|c| c.sample_start <= sample)
+            .filter_map(|c| Some((c.sample_start, parse_utc(c.datetime.as_deref()?)?)))
+            .last()?;
+        // The file's own rate: `set_sample_rate` only changes what playback reports.
+        Some(unix_s + (sample - start) as f64 / self.meta.global.sample_rate?)
     }
 
     fn advance_capture_freq(&mut self) {
@@ -555,6 +575,14 @@ impl SdrBackend for SigMfSource {
         Ok(())
     }
 
+    fn block_time(&self) -> BlockTime {
+        BlockTime::Recorded(self.recorded_unix_s(self.block_start))
+    }
+
+    fn recording_hw(&self) -> Option<String> {
+        self.meta.global.hw.clone()
+    }
+
     fn read_block(&mut self, num_samples: usize) -> Result<IqBlock, HwError> {
         let bps = self.datatype.bytes_per_sample();
         let requested_bytes = num_samples.checked_mul(bps).ok_or_else(|| {
@@ -567,6 +595,7 @@ impl SdrBackend for SigMfSource {
         }
         self.scratch.resize(requested_bytes, 0);
 
+        let first_sample = self.sample_cursor;
         let mut samples = Vec::with_capacity(num_samples);
         let mut discontinuity = false;
         let mut remaining_bytes = requested_bytes;
@@ -615,6 +644,8 @@ impl SdrBackend for SigMfSource {
         }
 
         self.advance_capture_freq();
+        // A block that wrapped to the start of a looped file is dated by its first sample.
+        self.block_start = first_sample;
         let timestamp_ns = ((u128::from(self.sample_cursor) * 1_000_000_000u128)
             / u128::from(self.sample_rate_hz)) as u64;
         self.sample_cursor = self.sample_cursor.saturating_add(samples.len() as u64);
@@ -685,6 +716,13 @@ impl SigMfSink {
         self.meta.global.hw = Some(hw.into());
     }
 
+    /// Date the first capture segment: UTC time of the first sample.
+    pub fn set_start_time(&mut self, unix_s: f64) {
+        if let Some(first) = self.meta.captures.first_mut() {
+            first.datetime = Some(format_utc(unix_s));
+        }
+    }
+
     /// Set `global.core:author`.
     pub fn set_author(&mut self, author: impl Into<String>) {
         self.meta.global.author = Some(author.into());
@@ -711,13 +749,39 @@ impl SigMfSink {
         });
     }
 
-    /// Stream an [`IqBlock`] into `.sigmf-data`, automatically emitting a new capture
-    /// entry whenever `block.center_freq_hz` changes.
-    pub fn write_block(&mut self, block: &IqBlock) -> Result<(), HwError> {
-        if block.center_freq_hz != self.last_freq_hz {
-            self.record_capture(block.center_freq_hz, None);
+    /// Stream an [`IqBlock`] whose first sample was taken at `unix_s` (if known) into
+    /// `.sigmf-data`. A new capture segment starts whenever `block.center_freq_hz` changes or
+    /// the time does not follow on from the previous samples.
+    pub fn write_block(&mut self, block: &IqBlock, unix_s: Option<f64>) -> Result<(), HwError> {
+        let retuned = block.center_freq_hz != self.last_freq_hz;
+        let dated = unix_s.map(format_utc);
+        if self.samples_written == 0 {
+            // Nothing precedes this block, so it describes the first segment.
+            self.meta.captures.truncate(1);
+            if let Some(first) = self.meta.captures.first_mut() {
+                first.frequency = Some(block.center_freq_hz as f64);
+                first.datetime = dated;
+                self.last_freq_hz = block.center_freq_hz;
+            }
+        } else if retuned || unix_s.is_some_and(|t| self.jumps_to(t)) {
+            self.record_capture(block.center_freq_hz, dated);
         }
         self.write_samples(&block.samples)
+    }
+
+    /// Whether the next sample, taken at `unix_s`, leaves a gap or overlap in time.
+    fn jumps_to(&self, unix_s: f64) -> bool {
+        let Some(rate) = self.meta.global.sample_rate else {
+            return false;
+        };
+        self.meta
+            .captures
+            .last()
+            .and_then(|c| Some((c.sample_start, parse_utc(c.datetime.as_deref()?)?)))
+            .is_some_and(|(start, t0)| {
+                let expected = t0 + (self.samples_written - start) as f64 / rate;
+                (unix_s - expected).abs() > TIME_JUMP_S
+            })
     }
 
     /// Stream raw complex IQ samples into `.sigmf-data`.
@@ -914,14 +978,10 @@ mod tests {
             sink.set_description("CQ round-trip test");
             sink.set_hw("SimDevice");
             sink.write_samples(&samples[..64]).expect("write first");
-            sink.write_block(&IqBlock::new(
-                samples[64..].to_vec(),
-                438_800_000,
-                2_048_000,
-                0,
-                1,
-                false,
-            ))
+            sink.write_block(
+                &IqBlock::new(samples[64..].to_vec(), 438_800_000, 2_048_000, 0, 1, false),
+                None,
+            )
             .expect("write second");
             sink.add_annotation(SigMfAnnotation {
                 sample_start: 16,
@@ -1252,5 +1312,57 @@ mod tests {
         fs::write(&trunc_pair.data, [0u8; 5]).expect("truncate mid-sample");
         assert!(matches!(src.read_block(2), Err(HwError::InvalidSigMf(_))));
         cleanup_pair(&trunc_pair);
+    }
+
+    #[test]
+    fn capture_segments_are_dated_and_read_back() {
+        let stem = unique_temp_stem("dated");
+        let mut sink =
+            SigMfSink::create(&stem, SigMfDataType::Cu8, 1_000, 100_000_000).expect("sink");
+        let block = |freq| {
+            IqBlock::new(
+                vec![Complex32::new(0.0, 0.0); 500],
+                freq,
+                1_000,
+                0,
+                0,
+                false,
+            )
+        };
+        let t0 = 1_767_225_600.0; // 2026-01-01T00:00:00Z
+        sink.write_block(&block(100_000_000), Some(t0))
+            .expect("first");
+        sink.write_block(&block(100_000_000), Some(t0 + 0.5))
+            .expect("contiguous");
+        sink.write_block(&block(101_000_000), Some(t0 + 1.0))
+            .expect("retuned");
+        sink.write_block(&block(101_000_000), Some(t0 + 9.0))
+            .expect("after a gap");
+        let meta = sink.finish().expect("finish");
+        let segments: Vec<_> = meta
+            .captures
+            .iter()
+            .map(|c| (c.sample_start, c.datetime.clone().unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            segments,
+            [
+                (0, "2026-01-01T00:00:00.000Z".to_string()),
+                (1_000, "2026-01-01T00:00:01.000Z".to_string()),
+                (1_500, "2026-01-01T00:00:09.000Z".to_string()),
+            ]
+        );
+
+        let mut source = SigMfSource::open(&stem).expect("open");
+        for expected in [0.0, 0.5, 1.0, 9.0] {
+            source.read_block(500).expect("read");
+            assert_eq!(
+                source.block_time(),
+                BlockTime::Recorded(Some(t0 + expected))
+            );
+        }
+        let pair = SigMfPathPair::resolve(&stem);
+        let _ = fs::remove_file(pair.meta);
+        let _ = fs::remove_file(pair.data);
     }
 }
