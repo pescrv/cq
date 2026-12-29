@@ -460,14 +460,15 @@ export default function App() {
   const full = level === "full";
   const stationTune = useStationTune(clientRef, refreshState, setLastError);
 
-  // In Full a frequency is that of the VFO; elsewhere it is the centre of the capture.
+  // Every level shows and tunes the frequency being heard (the VFO, not the capture centre).
+  const activeVfoOffset = engineState?.vfos.find((v) => v.name === engineState.selectedVfo)?.offset ?? 0;
   const handleTune = useCallback(
     (freqHz: number) => {
       seekCancelRef.current?.();
       if (full) stationTune.tune(freqHz);
-      else runRpc((c) => c.tune(freqHz, engineState?.selectedVfo));
+      else runRpc((c) => c.tune(freqHz - activeVfoOffset, engineState?.selectedVfo));
     },
-    [full, stationTune.tune, runRpc, engineState?.selectedVfo],
+    [full, stationTune.tune, runRpc, activeVfoOffset, engineState?.selectedVfo],
   );
 
   const handleSetMode = useCallback(
@@ -483,12 +484,12 @@ export default function App() {
       if (!client) return;
       seekCancelRef.current?.();
       setLastError(null);
-      void (full ? tuneInSpan(client, entry.freqHz) : client.tune(entry.freqHz, engineState?.selectedVfo))
+      void (full ? tuneInSpan(client, entry.freqHz) : client.tune(entry.freqHz - activeVfoOffset, engineState?.selectedVfo))
         .then(() => client.setRadioMode(entry.mode, engineState?.radio.instance))
         .then(() => refreshState(client))
         .catch((err) => setLastError(err instanceof Error ? err.message : String(err)));
     },
-    [full, engineState?.selectedVfo, engineState?.radio.instance, refreshState],
+    [full, activeVfoOffset, engineState?.selectedVfo, engineState?.radio.instance, refreshState],
   );
 
   const handleSetSquelch = (enabled: boolean, levelDb: number) => {
@@ -647,8 +648,12 @@ export default function App() {
 
   const activeVfo = engineState?.vfos.find((v) => v.name === engineState.selectedVfo);
   const centerFreq = engineState?.centerFreq;
-  // Where the dial is going, so that a held key or button keeps stepping from there.
-  const dialHz = full && engineState ? (stationTune.pendingHz ?? stationHz(engineState)) : centerFreq;
+  // Every level displays the frequency being heard (the selected VFO).
+  const dialHz = engineState
+    ? full
+      ? (stationTune.pendingHz ?? stationHz(engineState))
+      : stationHz(engineState)
+    : undefined;
   const activeMode = (engineState?.radio.mode?.toUpperCase() ?? "NFM") as DemodMode;
   const totalDecoderCount = engineState?.decoders?.length ?? 0;
   const activeDecoderCount = useMemo(
@@ -1076,7 +1081,7 @@ export default function App() {
         )}
 
         <div className="conn-controls">
-          {offline && connectionForm(tr("app.wsUrl"))}
+          {offline && full && connectionForm(tr("app.wsUrl"))}
           {waiting && (
             <>
               <span className="conn-wait mono" role="status">
@@ -1116,6 +1121,51 @@ export default function App() {
       </header>
       )}
 
+      {!field && !full && isConnected && tuner.locked && (
+        <div className="ownership-strip" role="status">
+          <div className="ownership-strip-info">
+            {tuner.owner === "sweep" ? (
+              <>
+                <span className="pill-lock">{tr("app.sweeping")}</span>
+                {dialHz !== undefined && <span className="mono">{formatFreqShortMhz(dialHz)} MHz</span>}
+              </>
+            ) : (
+              tuner.module && (
+                <>
+                  <span className="pill-lock">
+                    {tr("simple.lockedBy", { name: moduleLabel(tuner.module) })}
+                  </span>
+                  <span className="mono">
+                    {(() => {
+                      const d = decoders.find((item) => item.module === tuner.module);
+                      const f = d?.frequencies?.[0] ?? d?.defaultFrequency ?? dialHz;
+                      return f !== undefined ? `${formatFreqShortMhz(f)} MHz` : "—";
+                    })()}
+                    {resumeAudioRef.current ? ` · ${tr("simple.audioPaused")}` : ""}
+                  </span>
+                </>
+              )
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn-xs btn-primary"
+            disabled={pending !== undefined}
+            onClick={() =>
+              tuner.owner === "sweep" ? runRpc((c) => c.stopSweep()) : void selectActivity(null)
+            }
+          >
+            {tuner.owner === "sweep"
+              ? radio
+                ? tr("simple.stopSweepTo", { freq: formatFreqShortMhz(radio.stationHz) })
+                : tr("simple.stopSweep")
+              : radio
+                ? tr("simple.returnTo", { freq: formatFreqShortMhz(radio.stationHz) })
+                : tr("simple.returnRadio")}
+          </button>
+        </div>
+      )}
+
       {!field && errorStrip}
 
       {!field && (
@@ -1129,7 +1179,7 @@ export default function App() {
             squelchLevelDb={engineState?.radio.squelchLevel ?? -60}
           />
           <VfoControls
-            engineState={full && engineState ? { ...engineState, centerFreq: dialHz! } : engineState}
+            engineState={engineState && dialHz !== undefined ? { ...engineState, centerFreq: dialHz } : engineState}
             connected={isConnected}
             audioEnabled={audio.enabled}
             audioMuted={audio.muted}
@@ -1142,6 +1192,7 @@ export default function App() {
             onSetMode={handleSetMode}
             onSetSquelch={handleSetSquelch}
             onSetGain={handleSetGain}
+            onSetAgc={(on) => runRpc((c) => c.setSourceParam("agc", on, engineState?.selectedSource))}
             onToggleAudio={handleToggleAudio}
             onToggleMute={audio.setMuted}
             onSetVolume={audio.setVolume}
@@ -1177,7 +1228,21 @@ export default function App() {
       </main>
       )}
 
-      {!field && offline && <div className="offline muted">{tr("app.notConnected")}</div>}
+      {!field && offline && (
+        full ? (
+          <div className="offline muted">{tr("app.notConnected")}</div>
+        ) : (
+          <div className="offline-stage">
+            <div className="offline-box">
+              <div className="offline-box-head">
+                <strong className="mono">{tr("app.notConnected")}</strong>
+                <span className="pill-offline">{tr("simple.offline")}</span>
+              </div>
+              {connectionForm(tr("app.wsUrl"))}
+            </div>
+          </div>
+        )
+      )}
 
       {!field && view !== null && (
         <ActivityView
@@ -1192,6 +1257,7 @@ export default function App() {
           backLabel={view === module || module === null ? backLabel : `← ${moduleLabel(module)}`}
           busy={pending !== undefined}
           looking={tuner.browsing !== null && !decoders.find((d) => d.module === view)?.enabled}
+          radioHz={radio?.stationHz ?? (tuner.owner === "radio" ? (dialHz ?? null) : null)}
           losing={losing.any}
           onStop={() => (view === module ? void selectActivity(null) : setBrowsing(null))}
           onClear={() => setHistory(({ [view]: _, ...rest }) => rest)}

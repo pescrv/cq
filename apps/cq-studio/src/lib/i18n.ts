@@ -152,6 +152,18 @@ export const EN = {
   "vfo.squelchLevel": "Squelch threshold in dBFS",
   "vfo.rfGain": "RF Gain",
   "vfo.rfGainControl": "RF gain control",
+  "vfo.hardwareAgc": "Hardware AGC",
+
+  "simple.lockedBy": "LOCKED BY {name}",
+  "simple.returnTo": "← Return to {freq} MHz",
+  "simple.returnRadio": "← Return to Radio",
+  "simple.stopSweep": "Stop sweep",
+  "simple.stopSweepTo": "Stop → {freq} MHz",
+  "simple.audioPaused": "Audio paused",
+  "simple.viewing": "Viewing",
+  "simple.radioAt": "Radio: {freq} MHz",
+  "simple.tuneAndDecode": "Tune {freq} & Decode",
+  "simple.offline": "OFFLINE",
 
   "smeter.label": "Signal strength",
 
@@ -451,6 +463,18 @@ export const ES: Record<Key, string> = {
   "vfo.squelchLevel": "Umbral de squelch en dBFS",
   "vfo.rfGain": "Ganancia RF",
   "vfo.rfGainControl": "Control de ganancia RF",
+  "vfo.hardwareAgc": "AGC hardware",
+
+  "simple.lockedBy": "BLOQUEADO POR {name}",
+  "simple.returnTo": "← Volver a {freq} MHz",
+  "simple.returnRadio": "← Volver a Radio",
+  "simple.stopSweep": "Parar barrido",
+  "simple.stopSweepTo": "Parar → {freq} MHz",
+  "simple.audioPaused": "Audio en pausa",
+  "simple.viewing": "Viendo",
+  "simple.radioAt": "Radio: {freq} MHz",
+  "simple.tuneAndDecode": "Sintonizar {freq} y decodificar",
+  "simple.offline": "SIN CONEXIÓN",
 
   "smeter.label": "Intensidad de señal",
 
