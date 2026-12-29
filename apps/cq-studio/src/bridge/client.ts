@@ -32,8 +32,24 @@ import type {
   SIMG,
   SMTR,
   ThinStreamPacket,
-  LoraModulation,
+  HardwareSourceSchema,
+  HistoryAnswer,
+  HistoryQuery,
+  LoraOptions,
+  RadioState,
+  RecordingInfo,
+  RecordingsList,
+  ReplayConfig,
+  ReplayDumpResult,
+  SigmfLoadResult,
+  SigmfState,
+  SweepRequest,
+  SweepStatus,
+  VfoSummary,
+  WatchedWindow,
+  WindowRequest,
 } from "./types";
+import { expectShape, type Shape } from "./shape";
 
 const THIN_STREAM_HEADER_LEN = 16;
 const THIN_STREAM_VERSION = 1;
@@ -273,6 +289,8 @@ export function decodeBridgeBinaryFrame(buffer: ArrayBuffer | Uint8Array): Bridg
 export interface CqBridgeClientCallbacks {
   onConnectionState?: (state: ConnectionState, detail?: string) => void;
   onFrame?: (frame: BridgeBinaryFrame) => void;
+  /** `SCON` frames, which also reach `onFrame`. `serve` sends one after `source.start` only. */
+  onConstellation?: (frame: SCON) => void;
   onBinaryBytes?: (byteLength: number) => void;
   onEvent?: (event: BridgeRpcEvent) => void;
   onError?: (error: Error) => void;
@@ -295,6 +313,29 @@ interface PendingRpc {
 }
 
 const DEFAULT_WS_URL = LOCAL_DEFAULT_WS_URL;
+
+/** Opening a source takes the server up to 12 s, and writing a replay dump can be slow. */
+const SLOW_RPC_TIMEOUT_MS = 20_000;
+
+const RECORDING_SHAPE: Shape = {
+  active: "boolean",
+  dataPath: "string",
+  metaPath: "string?",
+  samples: "number",
+  sampleRate: "number",
+  durationSec: "number",
+  droppedBlocks: "number",
+  endReason: "string?",
+};
+const SWEEP_SHAPE: Shape = { active: "boolean", startHz: "number?", endHz: "number?" };
+const VFO_SHAPE: Shape = { name: "string", offset: "number", bandwidth: "number", reference: "number" };
+
+/** The server takes whole hertz and milliseconds, and refuses fields it does not know. */
+function whole(request: object): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(request).map(([key, value]) => [key, typeof value === "number" ? Math.round(value) : value]),
+  );
+}
 
 export class CqBridgeClient {
   private ws: WebSocket | null = null;
@@ -383,6 +424,7 @@ export class CqBridgeClient {
         try {
           const frame = decodeBridgeBinaryFrame(event.data);
           this.callbacks.onFrame?.(frame);
+          if (frame.magic === "SCON") this.callbacks.onConstellation?.(frame);
         } catch (err) {
           this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
         }
@@ -467,7 +509,11 @@ export class CqBridgeClient {
   }
 
   /** Send a typed JSON-RPC request over the active WebSocket. */
-  call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
+  call<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs = this.rpcTimeoutMs,
+  ): Promise<T> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error(`Cannot send ${method}: WebSocket is not open`));
     }
@@ -480,8 +526,8 @@ export class CqBridgeClient {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`RPC timeout after ${this.rpcTimeoutMs}ms: ${method}`));
-      }, this.rpcTimeoutMs);
+        reject(new Error(`RPC timeout after ${timeoutMs}ms: ${method}`));
+      }, timeoutMs);
 
       this.pending.set(id, {
         resolve: (value) => resolve(value as T),
@@ -532,8 +578,8 @@ export class CqBridgeClient {
     return this.call<{ running: boolean }>("source.stop");
   }
 
-  stopSweep(): Promise<unknown> {
-    return this.call("sweep.stop");
+  stopSweep(): Promise<SweepStatus> {
+    return this.request("sweep.stop", SWEEP_SHAPE);
   }
 
   tune(freq: number, vfo?: string, mode?: string): Promise<{ centerFreq: number }> {
@@ -587,7 +633,7 @@ export class CqBridgeClient {
     instance: string,
     enabled: boolean,
     freqHz?: number,
-    lora?: LoraModulation,
+    lora?: LoraOptions,
   ): Promise<unknown> {
     const params: Record<string, unknown> = { instance, enabled, ...lora };
     if (freqHz !== undefined) params.freqHz = freqHz;
@@ -608,6 +654,159 @@ export class CqBridgeClient {
     fftRate?: number;
   }): Promise<unknown> {
     return this.call("frontend.configure", params);
+  }
+
+  /** Make another source the receiver. `name` is one of `engine.getState().sources`. */
+  selectSource(name: string): Promise<{ selected: string }> {
+    return this.request("source.select", { selected: "string" }, { name }, SLOW_RPC_TIMEOUT_MS);
+  }
+
+  /** The active source's controls. `serve` does not scan for new devices. */
+  refreshDevices(source?: string): Promise<HardwareSourceSchema> {
+    return this.request(
+      "source.refreshDevices",
+      { source: "string", running: "boolean", devices: "array", sampleRates: "array", controls: "array" },
+      { source },
+    );
+  }
+
+  /** `offset` in Hz from the centre; NFM and the mode's bandwidth by default. */
+  vfoCreate(name: string, options: { offset?: number; mode?: string; bandwidth?: number } = {}): Promise<{ name: string }> {
+    return this.request("vfo.create", { name: "string" }, { name, ...options });
+  }
+
+  vfoRemove(name: string): Promise<{ removed: string; selected: string }> {
+    return this.request("vfo.remove", { removed: "string", selected: "string" }, { name });
+  }
+
+  vfoSelect(name: string): Promise<{ selected: string }> {
+    return this.request("vfo.select", { selected: "string" }, { name });
+  }
+
+  /** The selected VFO when `vfo` is left out. */
+  vfoSetBandwidth(bandwidth: number, vfo?: string): Promise<VfoSummary> {
+    return this.request("vfo.setBandwidth", VFO_SHAPE, { bandwidth, vfo });
+  }
+
+  /** 0 (off), 50 or 75 microseconds. */
+  setDeemphasis(us: 0 | 50 | 75, radioName?: string): Promise<RadioState> {
+    return this.request("radio.setDeemphasis", { available: "boolean", deemphasisUs: "number" }, { us, radioName });
+  }
+
+  /** Record the demodulated audio to a WAV file in the server's data directory. */
+  recorderStart(): Promise<RecordingInfo> {
+    return this.request("recorder.start", RECORDING_SHAPE);
+  }
+
+  recorderStop(): Promise<RecordingInfo> {
+    return this.request("recorder.stop", RECORDING_SHAPE, undefined, SLOW_RPC_TIMEOUT_MS);
+  }
+
+  /** Record IQ as SigMF in the server's data directory. */
+  sigmfStart(): Promise<SigmfState> {
+    return this.request("sigmf.start", { active: "boolean", metaPath: "string?", dataPath: "string?", samples: "number?" });
+  }
+
+  sigmfStop(): Promise<SigmfState & RecordingInfo> {
+    return this.request("sigmf.stop", RECORDING_SHAPE, undefined, SLOW_RPC_TIMEOUT_MS);
+  }
+
+  /** Replay a recording on the server as its source. `path` is a path on the server. */
+  sigmfLoad(path: string, autoStart?: boolean): Promise<SigmfLoadResult> {
+    return this.request(
+      "sigmf.load",
+      {
+        active: "boolean",
+        running: "boolean",
+        source: "string",
+        metaPath: "string",
+        dataPath: "string",
+        samples: "number",
+        centerFreq: "number",
+        sampleRate: "number",
+      },
+      { path, autoStart },
+      SLOW_RPC_TIMEOUT_MS,
+    );
+  }
+
+  recordingsList(): Promise<RecordingsList> {
+    return this.request("recordings.list", { directory: "string", total: "number", files: "array" });
+  }
+
+  /** `seconds` is 15..=60. */
+  replayConfigure(config: { enabled?: boolean; seconds?: number }): Promise<ReplayConfig> {
+    return this.request("replay.configure", { enabled: "boolean", seconds: "number", bufferBytes: "number" }, whole(config));
+  }
+
+  /** Write the last `seconds` of the replay buffer as SigMF. */
+  replayDumpLast(seconds?: number): Promise<ReplayDumpResult> {
+    return this.request(
+      "replay.dumpLast",
+      { metaPath: "string", dataPath: "string", samples: "number", durationSec: "number" },
+      whole({ seconds }),
+      SLOW_RPC_TIMEOUT_MS,
+    );
+  }
+
+  sweepStart(request: SweepRequest): Promise<SweepStatus> {
+    return this.request("sweep.start", SWEEP_SHAPE, whole(request));
+  }
+
+  sweepStatus(): Promise<SweepStatus> {
+    return this.request("sweep.status", SWEEP_SHAPE);
+  }
+
+  windowWatch(request: WindowRequest): Promise<WatchedWindow> {
+    return this.request(
+      "window.watch",
+      {
+        centerHz: "number",
+        sampleRateHz: "number",
+        loHz: "number",
+        hiHz: "number",
+        blindLoHz: "number",
+        blindHiHz: "number",
+        previous: "object",
+      },
+      whole(request),
+    );
+  }
+
+  historyQuery(query: HistoryQuery = {}): Promise<HistoryAnswer> {
+    return this.request(
+      "history.query",
+      {
+        nowMs: "number",
+        sinceMs: "number",
+        untilMs: "number",
+        monitoredSeconds: "number",
+        monitored: "array",
+        monitoredDecoders: "array",
+        detector: "object",
+        forgottenBeforeMs: "object",
+        messageCount: "number",
+        messages: "array",
+        signalCount: "number",
+        steadySignalCount: "number",
+        signals: "array",
+        coverage: "array",
+        lastPicture: "object?",
+        range: "object?",
+        simulated: "boolean?",
+      },
+      whole(query),
+    );
+  }
+
+  /** `call`, rejecting an answer that lacks what the caller is typed to get. */
+  private async request<T>(
+    method: string,
+    shape: Shape,
+    params?: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<T> {
+    return expectShape<T>(method, shape, await this.call(method, params, timeoutMs));
   }
 
   private handleTextMessage(raw: string): void {

@@ -81,6 +81,12 @@ npm run tauri:build
 
 `npm test` runs [`scripts/run-tests.mjs`](scripts/run-tests.mjs), which bundles the tests in [`tests/`](tests/) with Vite's `esbuild` and runs them with Node's `node:test`.
 
+`scripts/rpc-integration.mjs` checks the bridge client's source, VFO, recording, sweep, history and LoRa calls against a real server, which it starts with `--device sim` on a free port and stops afterwards:
+
+```bash
+CQ_SENTINEL_BIN=/path/to/cq-sentinel node scripts/rpc-integration.mjs
+```
+
 ## Custom CSS Themes
 
 CQ Studio exposes `:root` CSS custom properties in [`src/styles.css`](src/styles.css) for surfaces, borders, text, accents, the VFO readout, the signal meter (`--smeter-*`), buttons, and badges. You can switch themes using **Theme** in the **Settings** dialog or via the `?theme=<url>` query parameter.
