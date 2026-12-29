@@ -2,6 +2,7 @@ import { useState } from "react";
 import { tr } from "../lib/i18n";
 import type { Qth } from "../lib/qth";
 import LanguageSelect from "./LanguageSelect";
+import LevelSwitcher from "./LevelSwitcher";
 import QthSettings from "./QthSettings";
 import SettingsModal from "./SettingsModal";
 
@@ -34,6 +35,7 @@ export default function FirstLaunchModal(props: FirstLaunchModalProps) {
           <input className="url-input" value={url} spellCheck={false} onChange={(e) => setUrl(e.target.value)} />
         </label>
       </form>
+      <LevelSwitcher />
       <LanguageSelect />
       <QthSettings qth={props.qth} onChange={props.onQthChange} />
       <button type="submit" form="cq-first-server" className="btn btn-primary">

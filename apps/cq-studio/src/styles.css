@@ -955,6 +955,54 @@ th {
   color: var(--danger);
 }
 
+/* Level switcher */
+.level-segments {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.level-segments button {
+  padding: 5px 9px;
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  font: 600 12px var(--font-sans);
+  cursor: pointer;
+}
+
+.level-segments button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.level-select {
+  display: none;
+}
+
+@media (max-width: 899px) {
+  .level-segments {
+    display: none;
+  }
+
+  .level-select {
+    display: block;
+    min-height: 30px;
+  }
+}
+
+@media (max-width: 520px) {
+  .topbar .conn-controls {
+    flex-wrap: wrap;
+  }
+
+  .topbar .conn-form {
+    flex: 1 1 100%;
+    padding-top: 8px;
+  }
+}
+
 /* Activity tabs */
 .tabs {
   display: flex;
