@@ -218,6 +218,19 @@ export function removeBookmark(
 }
 
 /**
+ * Rename a bookmark by id. Returns the original list if the label is empty.
+ */
+export function renameBookmark(
+  list: readonly BookmarkEntry[],
+  id: string,
+  newLabel: string,
+): BookmarkEntry[] {
+  const label = newLabel.trim().slice(0, MAX_BOOKMARK_LABEL_LEN);
+  if (!label) return [...list];
+  return list.map((entry) => (entry.id === id ? { ...entry, label } : entry));
+}
+
+/**
  * Serialize user bookmarks to JSON string.
  */
 export function serializeBookmarks(entries: readonly BookmarkEntry[]): string {
