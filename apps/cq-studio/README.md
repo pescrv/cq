@@ -83,7 +83,7 @@ npm run tauri:build
 
 ## Custom CSS Themes
 
-CQ Studio exposes `:root` CSS custom properties in [`src/styles.css`](src/styles.css) for surfaces, borders, text, accents, the VFO readout, the S-meter, buttons, and badges. You can switch themes using **Theme** in the **Settings** dialog or via the `?theme=<url>` query parameter.
+CQ Studio exposes `:root` CSS custom properties in [`src/styles.css`](src/styles.css) for surfaces, borders, text, accents, the VFO readout, the signal meter (`--smeter-*`), buttons, and badges. You can switch themes using **Theme** in the **Settings** dialog or via the `?theme=<url>` query parameter.
 
 - **Built-in Yaesu theme:** Select **Yaesu FT-710 / DX** in Settings, or open Studio with `?theme=./themes/yaesu.css`. The stylesheet lives at [`public/themes/yaesu.css`](public/themes/yaesu.css) and doubles as a standalone, copy-pasteable snippet with no external assets.
 - **Remote CSS snippet (e.g., raw GitHub Gist):** Host a CSS file overriding `:root` variables (and optional class rules), select **Custom CSS URL…** in Settings, paste the raw `https://` URL (for example `https://gist.githubusercontent.com/<user>/<id>/raw/yaesu.css`), and click **Apply** — or open Studio with `?theme=https://gist.githubusercontent.com/<user>/<id>/raw/yaesu.css`.

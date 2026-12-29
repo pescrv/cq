@@ -75,6 +75,7 @@ export const EN = {
 
   "theme.section": "Studio theme",
   "theme.label": "Theme",
+  "theme.light": "Light",
   "theme.preset": "Theme preset",
   "theme.default": "Default",
   "theme.custom": "Custom CSS URL…",
@@ -319,6 +320,7 @@ export const ES: Record<Key, string> = {
 
   "theme.section": "Tema de Studio",
   "theme.label": "Tema",
+  "theme.light": "Claro",
   "theme.preset": "Tema predefinido",
   "theme.default": "Por defecto",
   "theme.custom": "URL de CSS propia…",

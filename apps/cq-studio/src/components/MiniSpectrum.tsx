@@ -33,14 +33,14 @@ export default function MiniSpectrum({ sfft, freqsHz, widthHz }: MiniSpectrumPro
     const hi = Math.max(floor + 40, sorted[sorted.length - 1] + 4);
     const x = (hz: number) => ((hz - sfft.centerFreqHz) / sfft.sampleRateHz + 0.5) * w;
 
-    ctx.fillStyle = "rgba(94, 234, 212, 0.16)";
+    ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
     for (const freq of freqsHz) {
       const width = Math.max(3, (widthHz / sfft.sampleRateHz) * w);
       ctx.fillRect(x(freq) - width / 2, 0, width, h);
     }
 
     ctx.beginPath();
-    ctx.strokeStyle = "#5eead4";
+    ctx.strokeStyle = "#38bdf8";
     // One vertical value per pixel, keeping peaks: bursts are narrower than a pixel.
     for (let px = 0; px < w; px += 1) {
       const from = Math.floor((px / w) * sfft.bins.length);
@@ -53,7 +53,7 @@ export default function MiniSpectrum({ sfft, freqsHz, widthHz }: MiniSpectrumPro
     }
     ctx.stroke();
 
-    ctx.fillStyle = "#8b949e";
+    ctx.fillStyle = "#8d97a6";
     ctx.font = "10px ui-monospace, monospace";
     ctx.textBaseline = "top";
     ctx.fillText(formatAxisFreqMhz(sfft.centerFreqHz - sfft.sampleRateHz / 2), 4, 3);

@@ -13,6 +13,7 @@ import {
   type ThemePresetId,
 } from "../lib/themeLoader";
 import { tr } from "../lib/i18n";
+import { applyColorMode, loadColorMode, saveColorMode } from "../lib/colorMode";
 
 type ThemeStatus =
   | { kind: "default" }
@@ -43,6 +44,14 @@ export default function ThemeControl() {
   const [status, setStatus] = useState<ThemeStatus>(() =>
     initial.url ? { kind: "loading", url: initial.url } : { kind: "default" },
   );
+
+  const [light, setLight] = useState(() => loadColorMode() === "light");
+  const toggleLight = () => {
+    const mode = light ? "dark" : "light";
+    applyColorMode(mode);
+    saveColorMode(mode);
+    setLight(!light);
+  };
 
   const applyUrl = (
     rawUrl: string,
@@ -135,6 +144,14 @@ export default function ThemeControl() {
   return (
     <section className="theme-bar" aria-label={tr("theme.section")}>
       <div className="theme-controls">
+        <button
+          type="button"
+          className={`btn btn-xs${light ? " spectrum-btn-active" : ""}`}
+          aria-pressed={light}
+          onClick={toggleLight}
+        >
+          {tr("theme.light")}
+        </button>
         <label className="theme-label mono muted" htmlFor="cq-theme-preset">
           {tr("theme.label")}
         </label>
