@@ -7,6 +7,7 @@ import type {
   BridgeRpcEvent,
   ConnectionState,
   DemodMode,
+  SCON,
   SFFT,
   SIMG,
   SMTR,
@@ -19,7 +20,11 @@ import FieldShell, { type FieldTab } from "./components/field/FieldShell";
 import Hosted, { useHostNode } from "./components/Hosted";
 import { useFieldDefaults } from "./hooks/useFieldDefaults";
 import FirstLaunchModal from "./components/FirstLaunchModal";
+import CommandPalette from "./components/full/CommandPalette";
 import FrequencyDial from "./components/full/FrequencyDial";
+import FullDecoders from "./components/full/FullDecoders";
+import FullHistory from "./components/full/FullHistory";
+import FullMap from "./components/full/FullMap";
 import FullRadio from "./components/full/FullRadio";
 import { useStationTune } from "./components/full/useStationTune";
 import GamepadControl from "./components/GamepadControl";
@@ -48,7 +53,15 @@ import {
   type RadioSettings,
   type Target,
 } from "./lib/activity";
-import { formatFreqShortMhz, type BookmarkEntry } from "./lib/bookmarks";
+import { formatFreqShortMhz, loadBookmarks, type BookmarkEntry } from "./lib/bookmarks";
+import { computeAutoDbRange } from "./lib/autoRange";
+import {
+  activeDecoderCount as countEnabledDecoders,
+  buildPaletteItems,
+  resolveFullShortcut,
+  type CommandPaletteAction,
+  type FullWorkspaceTab,
+} from "./lib/fullWorkspace";
 import { extractEventRow, mergeHistory } from "./lib/history";
 import { parseRetryDelayMs } from "./lib/connectionHealth";
 import { tidyError } from "./lib/describe";
@@ -124,6 +137,10 @@ export default function App() {
   const [engineState, setEngineState] = useState<BridgeRemoteState | null>(null);
   const [lastSfft, setLastSfft] = useState<SFFT | null>(null);
   const [lastSmtr, setLastSmtr] = useState<SMTR | null>(null);
+  const [lastScon, setLastScon] = useState<SCON | null>(null);
+  const [fullTab, setFullTab] = useState<FullWorkspaceTab>("radio");
+  const [fullDecoderModule, setFullDecoderModule] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const simgSinkRef = useRef<((tile: SIMG) => void) | null>(null);
   const [history, setHistory] = useState<History>({});
   const [simgHistoryStats, setSimgHistoryStats] = useState<SimgHistoryDiagnostics>({
@@ -305,6 +322,7 @@ export default function App() {
             setEngineState(null);
             setLastSfft(null);
             setLastSmtr(null);
+            setLastScon(null);
             audio.reset();
           }
         },
@@ -322,6 +340,9 @@ export default function App() {
               break;
             case "SMTR":
               setLastSmtr(frame);
+              break;
+            case "SCON":
+              setLastScon(frame);
               break;
             case "SAUD":
               audio.pushFrame(frame);
@@ -609,7 +630,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [settled, remember]);
 
-  const clocked = view !== null || field;
+  const clocked = view !== null || field || (full && (fullTab === "decoders" || fullTab === "map"));
   useEffect(() => {
     if (!clocked) return;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -828,10 +849,132 @@ export default function App() {
     await refreshState(client);
   };
 
+  const handlePaletteAction = useCallback(
+    (action: CommandPaletteAction) => {
+      switch (action.type) {
+        case "tune":
+          setFullTab("radio");
+          handleTune(action.freqHz);
+          break;
+        case "workspace":
+          setFullTab(action.tab);
+          break;
+        case "bookmark":
+          setFullTab("radio");
+          handleSelectBookmark(action.entry);
+          break;
+        case "decoder":
+          setFullDecoderModule(action.module);
+          setFullTab("decoders");
+          break;
+        case "mode":
+          handleSetMode(action.mode);
+          break;
+        case "toggle_source":
+          if (engineState?.running || recovering) void handleStopSource();
+          else handleStartSource();
+          break;
+        case "toggle_mute":
+          audio.setMuted(!audio.muted);
+          break;
+        case "toggle_freeze": {
+          const btns = document.querySelectorAll<HTMLButtonElement>(".full-spectrum .spectrum-toolbar button");
+          for (const b of btns) {
+            if (b.textContent === tr("spectrum.freeze") || b.textContent === tr("spectrum.resume")) {
+              b.click();
+              break;
+            }
+          }
+          break;
+        }
+        case "auto_db": {
+          const btns = document.querySelectorAll<HTMLButtonElement>(".full-spectrum .spectrum-toolbar button");
+          let clicked = false;
+          for (const b of btns) {
+            if (b.textContent === tr("spectrum.autoDb")) {
+              b.click();
+              clicked = true;
+              break;
+            }
+          }
+          if (!clicked && lastSfft) {
+            const next = computeAutoDbRange(lastSfft.bins);
+            if (next) runRpc((c) => c.setFftRange(next.minDb, next.maxDb), false);
+          }
+          break;
+        }
+        case "toggle_sigmf":
+          runRpc((c) => (engineState?.sigmf?.active ? c.sigmfStop() : c.sigmfStart()));
+          break;
+        case "add_bookmark":
+          setFullTab("radio");
+          setBookmarkFormOpen(true);
+          break;
+        case "open_settings":
+          setSettingsOpen(true);
+          break;
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [audio, engineState?.running, engineState?.sigmf?.active, handleSelectBookmark, handleSetMode, handleTune, lastSfft, recovering, runRpc],
+  );
+
+  const paletteItems = useMemo(() => {
+    if (!full) return [];
+    let bookmarks: BookmarkEntry[] = [];
+    try {
+      bookmarks = loadBookmarks(window.localStorage);
+    } catch {
+      bookmarks = [];
+    }
+    return buildPaletteItems({
+      bookmarks,
+      decoders,
+      running: Boolean(engineState?.running),
+      muted: audio.muted,
+      frozen: waterfallFrozen,
+      sigmfActive: Boolean(engineState?.sigmf?.active),
+    });
+  }, [audio.muted, decoders, engineState?.running, engineState?.sigmf?.active, full, paletteOpen, waterfallFrozen]);
+
   useEffect(() => {
     const onKeyDown = (ev: globalThis.KeyboardEvent) => {
       // A modal owns the keyboard (and its native Escape) while open.
       if (settingsOpen || firstLaunch) return;
+
+      if (full) {
+        const fullAction = resolveFullShortcut(ev, {
+          modalOpen: settingsOpen || firstLaunch,
+          paletteOpen,
+        });
+        if (fullAction) {
+          ev.preventDefault();
+          if (fullAction.type === "palette") {
+            setPaletteOpen((v) => !v);
+          } else if (fullAction.type === "workspace") {
+            setFullTab(fullAction.tab);
+          } else if (fullAction.type === "mode") {
+            if (isConnected) handleSetMode(fullAction.mode);
+          } else if (fullAction.type === "bookmark") {
+            handlePaletteAction({ type: "add_bookmark" });
+          } else if (fullAction.type === "freeze") {
+            handlePaletteAction({ type: "toggle_freeze" });
+          } else if (fullAction.type === "auto_db") {
+            handlePaletteAction({ type: "auto_db" });
+          } else if (fullAction.type === "sigmf_toggle") {
+            if (isConnected) handlePaletteAction({ type: "toggle_sigmf" });
+          } else if (fullAction.type === "focus_freq") {
+            const dial = document.querySelector<HTMLElement>(".dial-digit");
+            if (dial) dial.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+          } else if (fullAction.type === "toggle_source") {
+            if (isConnected) handlePaletteAction({ type: "toggle_source" });
+          }
+          return;
+        }
+      }
+
+      if (paletteOpen) return;
+
       const action = resolveStudioShortcut(ev);
       if (!action) return;
 
@@ -863,7 +1006,7 @@ export default function App() {
       }
 
       // Tuning belongs to Radio. A focused control may already have handled the arrow.
-      if (view !== null || !inRadio || ev.defaultPrevented) return;
+      if ((full ? fullTab !== "radio" : view !== null || !inRadio) || ev.defaultPrevented) return;
 
       if (action.type === "seek") {
         if (!isConnected || centerFreq === undefined) return;
@@ -894,10 +1037,15 @@ export default function App() {
     centerFreq,
     dialHz,
     engineState,
+    full,
+    fullTab,
+    handlePaletteAction,
+    handleSetMode,
     handleTune,
     inRadio,
     isConnected,
     lastError,
+    paletteOpen,
     stepHz,
     view,
     firstLaunch,
@@ -1063,7 +1211,7 @@ export default function App() {
           />
         )}
 
-        {!offline && (
+        {!offline && !full && (
           <ActivityTabs
             module={view}
             running={module}
@@ -1073,6 +1221,53 @@ export default function App() {
             onSelect={openTab}
             onRefused={setLastError}
           />
+        )}
+
+        {!offline && full && (
+          <nav className="full-ws-tabs" role="tablist" aria-label="Workspace">
+            <button
+              type="button"
+              role="tab"
+              className="full-ws-tab"
+              aria-selected={fullTab === "radio"}
+              onClick={() => setFullTab("radio")}
+            >
+              Radio
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="full-ws-tab"
+              aria-selected={fullTab === "decoders"}
+              onClick={() => setFullTab("decoders")}
+            >
+              <span>Decoders</span>
+              {countEnabledDecoders(decoders) > 0 && (
+                <>
+                  <span className="full-ws-dot" />
+                  <span className="mono">{countEnabledDecoders(decoders)}</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="full-ws-tab"
+              aria-selected={fullTab === "map"}
+              onClick={() => setFullTab("map")}
+            >
+              Map
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="full-ws-tab"
+              aria-selected={fullTab === "history"}
+              onClick={() => setFullTab("history")}
+            >
+              History
+            </button>
+          </nav>
         )}
 
         <div className="conn-controls">
@@ -1101,6 +1296,17 @@ export default function App() {
               )}
             </>
           )}
+          {full && (
+            <button
+              type="button"
+              className="full-cmdk-btn"
+              title="Command Palette (Ctrl/Cmd+K)"
+              aria-label="Command Palette"
+              onClick={() => setPaletteOpen(true)}
+            >
+              ⌘K
+            </button>
+          )}
           <LevelSwitcher />
           <button
             type="button"
@@ -1119,7 +1325,7 @@ export default function App() {
       {!field && errorStrip}
 
       {!field && (
-      <main className="grid" hidden={view !== null || offline}>
+      <main className="grid" hidden={(full ? fullTab !== "radio" : view !== null) || offline}>
         <Hosted node={spectrumHost} />
 
         <section className="panel panel-vfo" aria-label={tr("app.receiver")}>
@@ -1179,7 +1385,7 @@ export default function App() {
 
       {!field && offline && <div className="offline muted">{tr("app.notConnected")}</div>}
 
-      {!field && view !== null && (
+      {!field && !full && view !== null && (
         <ActivityView
           key={view}
           module={view}
@@ -1211,10 +1417,101 @@ export default function App() {
         />
       )}
 
-      {!field && (
+      {!field && !full && (
         <div className="imagery-slot" hidden={view !== "meteor-lrpt" && view !== "noaa-apt"}>
           <Hosted node={imageryHost} />
         </div>
+      )}
+
+      {full && !offline && fullTab === "decoders" && (
+        <FullDecoders
+          engineState={engineState}
+          history={history}
+          sfft={isSourceRunning ? lastSfft : null}
+          scon={lastScon}
+          running={isSourceRunning}
+          busy={pending !== undefined}
+          qth={qth}
+          nowMs={nowMs}
+          selectedModule={fullDecoderModule}
+          onSelectModule={setFullDecoderModule}
+          onStartConcurrent={(dec) =>
+            runRpc((c) => c.setDecoderEnabled(dec.instance, true, dec.defaultFrequency))
+          }
+          onStopDecoder={(dec) => runRpc((c) => c.setDecoderEnabled(dec.instance, false))}
+          onTuneAndStart={(mod) => {
+            const dec = decoders.find((d) => d.module === mod);
+            if (dec?.unavailable) {
+              setLastError(`${moduleLabel(mod)}: ${dec.unavailable}`);
+              return;
+            }
+            void selectActivity({ module: mod });
+          }}
+          onSetLora={(instance, options, freqHz) =>
+            runRpc((c) => c.setDecoderEnabled(instance, true, freqHz, options))
+          }
+          onClearHistory={(mod) => setHistory(({ [mod]: _, ...rest }) => rest)}
+          fetchPasses={(at) => {
+            const client = clientRef.current;
+            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+          }}
+          onSetQth={() => setSettingsOpen(true)}
+          imagery={<Hosted node={imageryHost} />}
+        />
+      )}
+
+      {full && !offline && fullTab === "map" && (
+        <FullMap
+          history={history}
+          qth={qth}
+          nowMs={nowMs}
+          running={isSourceRunning}
+          busy={pending !== undefined}
+          fetchPasses={(at) => {
+            const client = clientRef.current;
+            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+          }}
+          onTuneMeteor={() => {
+            setFullDecoderModule("meteor-lrpt");
+            void selectActivity({ module: "meteor-lrpt" });
+          }}
+          onSetQth={() => setSettingsOpen(true)}
+        />
+      )}
+
+      {full && !offline && fullTab === "history" && (
+        <FullHistory
+          connected={isConnected}
+          queryHistory={(q) => {
+            const client = clientRef.current;
+            return client ? client.historyQuery(q) : Promise.reject(new Error("not connected"));
+          }}
+          listRecordings={() => {
+            const client = clientRef.current;
+            return client ? client.recordingsList() : Promise.reject(new Error("not connected"));
+          }}
+          loadRecording={async (metaPath) => {
+            const client = clientRef.current;
+            if (!client) return;
+            await client.sigmfLoad(metaPath);
+            await refreshState(client);
+          }}
+          loadPicture={async () => {
+            const client = clientRef.current;
+            if (!client) return;
+            await client.historyPicture();
+          }}
+          imagery={<Hosted node={imageryHost} />}
+        />
+      )}
+
+      {full && (
+        <CommandPalette
+          open={paletteOpen}
+          items={paletteItems}
+          onClose={() => setPaletteOpen(false)}
+          onAction={handlePaletteAction}
+        />
       )}
 
       {field && (
