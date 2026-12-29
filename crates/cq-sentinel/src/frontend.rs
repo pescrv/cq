@@ -740,7 +740,11 @@ impl DecodeSession {
                     center_freq_hz,
                     sample_rate_hz,
                 )?;
-                let channelizer = Channelizer::new(sample_rate_hz, offset, bandwidth, rate);
+                let mut channelizer = Channelizer::new(sample_rate_hz, offset, bandwidth, rate);
+                // ADS-B resamples upwards to 4 MS/s, where the filter is most of the cost.
+                if spec.id == "adsb" {
+                    channelizer = channelizer.exact_phases();
+                }
                 let out_rate = channelizer.output_rate_hz();
                 Pipeline::new(spec, freq, Some(channelizer), out_rate, time, input)
             })

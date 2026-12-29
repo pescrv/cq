@@ -13,6 +13,8 @@ use crate::{HalfBandCascade, HalfBandOrder};
 
 /// Fractional-delay phases stored by [`Resampler`] (linearly interpolated, about -80 dB error).
 const PHASES: usize = 64;
+/// Most phases [`Resampler::exact_phases`] stores: 2.048 to 4 MS/s needs 125.
+const MAX_EXACT_PHASES: u32 = 256;
 /// Kaiser window shape for roughly 70 dB stop-band attenuation.
 const KAISER_BETA: f64 = 6.76;
 /// `taps = KAISER_LENGTH * rate / transition_width` for that attenuation.
@@ -59,12 +61,45 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
+/// `rows` Kaiser windowed sinc filters of `taps` coefficients, row `p` delayed by `p / phases`
+/// of an input sample, each with unit gain at DC.
+fn filter_bank(cutoff: f64, taps: usize, phases: usize, rows: usize) -> Vec<f32> {
+    let half = taps / 2;
+    let i0_beta = bessel_i0(KAISER_BETA);
+    let mut bank = Vec::with_capacity(rows * taps);
+    for p in 0..rows {
+        let frac = p as f64 / phases as f64;
+        let row: Vec<f64> = (0..taps)
+            .map(|k| {
+                let t = k as f64 - (half as f64 - 1.0) - frac;
+                let sinc = if t.abs() < 1.0e-9 {
+                    2.0 * cutoff
+                } else {
+                    (TAU * cutoff * t).sin() / (PI * t)
+                };
+                let w = (1.0 - (t / half as f64).powi(2)).max(0.0).sqrt();
+                sinc * bessel_i0(KAISER_BETA * w) / i0_beta
+            })
+            .collect();
+        let dc: f64 = row.iter().sum();
+        bank.extend(row.iter().map(|c| (c / dc) as f32));
+    }
+    bank
+}
+
 /// Streaming low-pass filter and arbitrary-ratio resampler (Kaiser windowed sinc, polyphase).
 /// Output sample 0 is aligned with input sample 0.
 pub struct Resampler {
-    /// `(PHASES + 1)` rows of `taps` coefficients.
+    /// Rows of `taps` coefficients: `PHASES + 1` to interpolate between, or one for each
+    /// phase the ratio visits (see `exact`).
     bank: Vec<f32>,
     taps: usize,
+    /// Cut-off as a fraction of the input rate.
+    cutoff: f64,
+    /// `Some((advance, rows))`: each output is `advance / rows` input samples after the last.
+    exact: Option<(usize, usize)>,
+    /// With `exact`, the position past `pos` in units of `1 / rows` input samples.
+    row: usize,
     step: f64,
     /// Position of the next output, in input samples from the start of `buf`'s centre tap.
     pos: f64,
@@ -81,32 +116,33 @@ impl Resampler {
             .max(4.0) as usize;
         let taps = 2 * half;
         let cutoff = ((pass_hz + stop_hz) * 0.5 / in_rate).min(0.5);
-        let i0_beta = bessel_i0(KAISER_BETA);
-        let mut bank = Vec::with_capacity((PHASES + 1) * taps);
-        for p in 0..=PHASES {
-            let frac = p as f64 / PHASES as f64;
-            let row: Vec<f64> = (0..taps)
-                .map(|k| {
-                    let t = k as f64 - (half as f64 - 1.0) - frac;
-                    let sinc = if t.abs() < 1.0e-9 {
-                        2.0 * cutoff
-                    } else {
-                        (TAU * cutoff * t).sin() / (PI * t)
-                    };
-                    let w = (1.0 - (t / half as f64).powi(2)).max(0.0).sqrt();
-                    sinc * bessel_i0(KAISER_BETA * w) / i0_beta
-                })
-                .collect();
-            let dc: f64 = row.iter().sum();
-            bank.extend(row.iter().map(|c| (c / dc) as f32));
-        }
         Self {
-            bank,
+            // One extra row, so phase 63/64 has a neighbour to interpolate towards.
+            bank: filter_bank(cutoff, taps, PHASES, PHASES + 1),
             taps,
+            cutoff,
+            exact: None,
+            row: 0,
             step: in_rate / out_rate,
             pos: 0.0,
             buf: vec![ZERO; half - 1],
             history: half - 1,
+        }
+    }
+
+    /// When the rates are in a ratio of small integers, stores exactly the phases that ratio
+    /// visits, so each output costs one dot product instead of two and an interpolation.
+    /// Other ratios are left as they are.
+    fn exact_phases(&mut self) {
+        let ratio = (1..=MAX_EXACT_PHASES).find_map(|rows| {
+            let advance = self.step * f64::from(rows);
+            ((advance - advance.round()).abs() < 1.0e-9)
+                .then(|| (advance.round() as usize, rows as usize))
+        });
+        if let Some((_, rows)) = ratio {
+            self.bank = filter_bank(self.cutoff, self.taps, rows, rows);
+            self.exact = ratio;
+            self.reset();
         }
     }
 
@@ -122,11 +158,27 @@ impl Resampler {
         self.buf.clear();
         self.buf.resize(self.history, ZERO);
         self.pos = 0.0;
+        self.row = 0;
     }
 
     /// Appends the resampled stream to `out`.
     pub fn process(&mut self, input: &[Complex32], out: &mut Vec<Complex32>) {
         self.buf.extend_from_slice(input);
+        if let Some((advance, rows)) = self.exact {
+            let mut base = self.pos as usize;
+            while base + self.taps <= self.buf.len() {
+                let h = &self.bank[self.row * self.taps..(self.row + 1) * self.taps];
+                out.push(dot(&self.buf[base..base + self.taps], h));
+                self.row += advance;
+                base += self.row / rows;
+                self.row %= rows;
+            }
+            // A step longer than the filter can point past the samples at hand.
+            let consumed = base.min(self.buf.len());
+            self.buf.drain(..consumed);
+            self.pos = (base - consumed) as f64;
+            return;
+        }
         loop {
             let base = self.pos as usize;
             if base + self.taps > self.buf.len() {
@@ -223,6 +275,14 @@ impl Channelizer {
     #[must_use]
     pub fn causal(mut self) -> Self {
         self.resampler.causal();
+        self
+    }
+
+    /// Cheaper resampling for rate pairs in a small integer ratio, such as 2.4 to 4 MS/s;
+    /// see [`Resampler`]. Other pairs are unaffected.
+    #[must_use]
+    pub fn exact_phases(mut self) -> Self {
+        self.resampler.exact_phases();
         self
     }
 
