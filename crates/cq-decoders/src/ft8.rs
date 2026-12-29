@@ -146,6 +146,7 @@ pub struct Ft8Decoder {
     fft_buf: Vec<C32>,
     /// Slot-length and matching 200 Hz plans, kept for the last window length seen.
     slot_plans: Option<(FftPlan, FftPlan)>,
+    bb_buf: Vec<C32>,
     osd: OsdDecoder,
     gfsk_pulse: Vec<f64>,
 }
@@ -161,6 +162,7 @@ impl Ft8Decoder {
             hann_win,
             fft_buf: vec![C32::default(); FFT_SIZE],
             slot_plans: None,
+            bb_buf: Vec::new(),
             osd: OsdDecoder::new(),
             gfsk_pulse: gfsk_pulse(),
         }
@@ -292,11 +294,13 @@ impl Ft8Decoder {
     }
 
     /// Complex baseband at 200 Hz with `base_hz` (the lowest tone) at zero frequency.
-    fn baseband(&mut self, spectrum: &[C32], base_hz: f64) -> (Vec<C32>, f64) {
+    /// Result is written into `self.bb_buf`.
+    fn baseband(&mut self, spectrum: &[C32], base_hz: f64) -> f64 {
         let bin_hz = f64::from(AUDIO_SR_HZ) / spectrum.len() as f64;
         let centre = (base_hz / bin_hz).round() as isize;
         let out_len = spectrum.len() / DECIMATION;
-        let mut buf = vec![C32::default(); out_len];
+        self.bb_buf.clear();
+        self.bb_buf.resize(out_len, C32::default());
         let edge = 1.5 * TONE_HZ;
         let (low, high) = (-edge, 7.0 * TONE_HZ + edge);
         let first = (low / bin_hz).ceil() as isize;
@@ -312,16 +316,17 @@ impl Ft8Decoder {
             let margin = ((f - low).min(high - f) / (0.5 * TONE_HZ)).clamp(0.0, 1.0);
             let gain = (0.5 - 0.5 * (margin * TAU * 0.5).cos()) as f32;
             // Conjugating here and below turns the forward transform into an inverse one.
-            buf[k.rem_euclid(out_len as isize) as usize] = C32::new(x.re * gain, -x.im * gain);
+            self.bb_buf[k.rem_euclid(out_len as isize) as usize] =
+                C32::new(x.re * gain, -x.im * gain);
         }
         if let Some((_, plan)) = &mut self.slot_plans {
-            plan.fft_in_place(&mut buf);
+            plan.fft_in_place(&mut self.bb_buf);
         }
         let scale = 1.0 / spectrum.len() as f32;
-        for v in &mut buf {
+        for v in &mut self.bb_buf {
             *v = C32::new(v.re * scale, -v.im * scale);
         }
-        (buf, centre as f64 * bin_hz)
+        centre as f64 * bin_hz
     }
 
     fn demodulate(
@@ -331,21 +336,21 @@ impl Ft8Decoder {
         c: Candidate,
     ) -> Option<Demodulated> {
         let coarse_hz = (MIN_BIN + c.f_bin) as f64 * BIN_HZ;
-        let (mut iq, centre_hz) = self.baseband(spectrum, coarse_hz);
-        iq.truncate(audio_len / DECIMATION);
+        let centre_hz = self.baseband(spectrum, coarse_hz);
+        let iq = &self.bb_buf[..audio_len / DECIMATION];
 
         let mut start = c.t_blk * (HOP / DECIMATION) as isize;
         let mut offset_hz = coarse_hz - centre_hz;
         let refine_time = |start: isize, offset_hz: f64, reach: isize| {
             let refs = tone_references(offset_hz);
             (start - reach..=start + reach)
-                .max_by(|&a, &b| sync_power(&iq, a, &refs).total_cmp(&sync_power(&iq, b, &refs)))
+                .max_by(|&a, &b| sync_power(iq, a, &refs).total_cmp(&sync_power(iq, b, &refs)))
                 .unwrap_or(start)
         };
         start = refine_time(start, offset_hz, 6);
         offset_hz = (-5..=5)
             .map(|i| offset_hz + f64::from(i) * 0.5)
-            .map(|f| (f, sync_power(&iq, start, &tone_references(f))))
+            .map(|f| (f, sync_power(iq, start, &tone_references(f))))
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(offset_hz, |best| best.0);
         start = refine_time(start, offset_hz, 3);
@@ -353,7 +358,7 @@ impl Ft8Decoder {
         let refs = tone_references(offset_hz);
         let tones: Vec<[C32; 8]> = (0..NUM_SYMBOLS)
             .map(|s| {
-                symbol_at(&iq, start, s).map_or([C32::default(); 8], |sym| {
+                symbol_at(iq, start, s).map_or([C32::default(); 8], |sym| {
                     std::array::from_fn(|t| correlate(sym, &refs[t]))
                 })
             })
@@ -434,13 +439,19 @@ fn find_ft8_candidates(wf: &Spectrogram, min_score: f32, max_cands: usize) -> Ve
                 continue;
             };
             let row = wf.row(blk);
-            for (slot, &p) in on.iter_mut().zip(&row[2 * tone..]) {
-                *slot += p;
-            }
-            for k in 0..8 {
-                for (slot, &p) in all.iter_mut().zip(&row[2 * k..]) {
-                    *slot += p;
-                }
+            let row_len = on.len();
+            let on_slice = &row[2 * tone..2 * tone + row_len];
+            let r0 = &row[..row_len];
+            let r2 = &row[2..2 + row_len];
+            let r4 = &row[4..4 + row_len];
+            let r6 = &row[6..6 + row_len];
+            let r8 = &row[8..8 + row_len];
+            let r10 = &row[10..10 + row_len];
+            let r12 = &row[12..12 + row_len];
+            let r14 = &row[14..14 + row_len];
+            for f in 0..row_len {
+                on[f] += on_slice[f];
+                all[f] += r0[f] + r2[f] + r4[f] + r6[f] + r8[f] + r10[f] + r12[f] + r14[f];
             }
         }
         for (f_bin, (&s, &a)) in on.iter().zip(&all).enumerate() {

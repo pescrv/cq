@@ -25,13 +25,15 @@ noted. It includes reading the file, the channel filter, the demodulator and the
 |---|---|---|---|---|
 | ADS-B, 2.048 MS/s (2026-12-29) | published DF17 frame, 500/s | 138 (138-144) | 21 % | 46 % |
 | ADS-B, 2.048 MS/s (2026-12-29) | noise | 133 (132-134) | 20 % | 44 % |
-| Meteor LRPT | real off-air recording | 108 (107-109) | 16 % | 36 % |
-| Meteor LRPT | noise | 58 (58-59) | 9 % | 19 % |
-| FT4 | 1 signal | 65 (65-65) | 10 % | 21 % |
-| FT4 | noise | 68 (67-70) | 10 % | 22 % |
-| LoRa | real hardware capture | 63 (62-64) | 9 % | 21 % |
-| FT8 | 20 signals per slot | 61 (61-62) | 9 % | 20 % |
-| FT8 | 1 signal | 52 (52-53) | 8 % | 17 % |
+| Meteor LRPT (2026-12-29) | real off-air recording | 80 (80-80) | 12 % | 26 % |
+| Meteor LRPT (2026-12-29) | noise | 35 (35-35) | 5 % | 12 % |
+| FT4 (2026-12-29) | 1 signal | 32 (31-32) | 5 % | 10 % |
+| FT4 (2026-12-29) | noise | 32 (32-32) | 5 % | 10 % |
+| LoRa (2026-12-29) | real hardware capture | 44 (44-44) | 7 % | 15 % |
+| LoRa (2026-12-29) | noise | 42 (42-46) | 6 % | 14 % |
+| FT8 (2026-12-29) | 20 signals per slot | 57 (56-57) | 8 % | 19 % |
+| FT8 (2026-12-29) | 1 signal | 46 (46-47) | 7 % | 15 % |
+| FT8 (2026-12-29) | noise | 33 (32-34) | 5 % | 11 % |
 | VOR | noise | 34 (34-34) | 5 % | 11 % |
 | DMR | noise | 33 (32-33) | 5 % | 11 % |
 | NOAA APT | noise | 24 (24-24) | 4 % | 8 % |
@@ -82,6 +84,48 @@ adding the samples at every position; positions that fail the pulse-and-gap shap
 by a vectorized pass and skipped; a candidate with an unsupported downlink format is dropped
 after 5 bits; and the resampler to 4 MS/s stores the few filter phases that a ratio such as
 5/3 visits, instead of interpolating between 64.
+
+## Meteor LRPT, FT4, LoRa and FT8, before and after (P2)
+
+Same host (`oracle-server`, Neoverse-N1, 2 cores; **NOT measured on a Raspberry Pi 3B+ or
+any other Pi**), 2026-12-29. "Before" is commit `12a5e66` (3 runs), "after" is this branch
+(5 runs). Load average was 1.3-2.2 on 2 cores.
+
+Offline `decode --input`, CPU ms per second of signal, median (min-max):
+
+| decoder | input | rate MS/s | before (3 runs) | after (5 runs) | delta | messages |
+|---|---|---|---|---|---|---|
+| Meteor LRPT | real off-air (`slice120_1024000sps.cu8`) | 1.024 | 107.4 (107.0-108.5) | 79.9 (79.8-80.4) | -25.6 % | 107 (byte-identical) |
+| Meteor LRPT | noise | 1.024 | 57.3 (57.1-57.8) | 35.2 (35.1-35.2) | -38.6 % | 0 |
+| FT4 | `ft4code` keyed, 4 slots | 1.024 | 63.2 (63.0-63.3) | 31.5 (31.4-31.5) | -50.2 % | 4 (byte-identical) |
+| FT4 | noise | 1.024 | 65.8 (65.6-65.9) | 31.8 (31.8-31.8) | -51.7 % | 0 |
+| LoRa | `gr-lora_sdr` USRP capture | 1.000 | 62.0 (61.8-62.0) | 44.0 (43.9-44.3) | -29.0 % | 40 (byte-identical) |
+| LoRa | noise | 1.024 | 60.9 (60.7-61.7) | 41.7 (41.6-46.2) | -31.5 % | 0 |
+| FT8 | `ft8sim`, 4 slots | 1.024 | 53.7 (53.7-54.2) | 45.9 (45.6-46.8) | -14.5 % | 4 (identical, ±1 dB SNR) |
+| FT8 | 20 `ft8sim` stations/slot, 4 slots | 1.024 | 61.2 (61.0-61.4) | 56.6 (56.3-57.4) | -7.5 % | 80 (identical, ±1 dB SNR) |
+| FT8 | noise | 1.024 | 37.5 (37.5-37.7) | 32.7 (32.4-33.7) | -12.8 % | 0 |
+
+What changed:
+
+- **Front end (`crates/cq-sentinel/src/frontend.rs`)**: enabled `Channelizer::exact_phases()`
+  for `meteor-lrpt`, `lora`, `ft4`, and `ft8` (previously only `adsb`), avoiding 64-phase linear
+  interpolation for small-integer rate ratios (e.g. 1.000→0.125 MS/s, 1.024→0.288 MS/s,
+  1.024→0.012 MS/s).
+- **LDPC belief propagation (`ft8_common.rs`)**: cached variable-node beliefs and switched
+  check-to-variable updates to prefix/suffix products; replaced libm `tanhf`/`atanhf` with
+  inline `fast_tanh` (Padé `[7/6]`) and `fast_atanh` (IEEE-754 bit-extracted `ln`).
+- **FT4 (`ft4.rs`)**: paired two real blocks per complex FFT (halving 1152-point transforms)
+  and vectorized Costas candidate scoring with contiguous row buffers.
+- **FT8 (`ft8.rs`)**: reused `bb_buf` across candidate baseband demodulations and fused the
+  8-tone row accumulation in `find_ft8_candidates`.
+- **Meteor LRPT (`oqpsk.rs`, `sync.rs`)**: replaced per-sample `sin_cos()`/`% TAU` with a
+  renormalized complex phasor NCO, switched `Tracker::history` from `VecDeque` to a flat `Vec`
+  with cursor, trimmed `Acquisition::line` to `block_len` and cached the midpoint refinement
+  score, and converted `Framer::correlate` to `i32` integer dot products computing both swap
+  orientations in one pass.
+- **LoRa (`lora.rs`)**: added a precomputed exact-ratio FIR fast path in `ChipResampler` for
+  direct callers resampling integer multiples of the chip rate (not on the `cq-sentinel decode`
+  path at 125 kHz).
 
 ## Measured: `serve`
 
