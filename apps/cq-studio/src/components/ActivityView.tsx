@@ -29,6 +29,8 @@ interface ActivityViewProps {
   busy: boolean;
   /** On screen without the radio doing it. */
   looking: boolean;
+  /** Radio frequency to return to (shown while viewing without retuning). */
+  radioHz?: number | null;
   /** The server is losing data right now. */
   losing: boolean;
   onStop: () => void;
@@ -200,18 +202,25 @@ export default function ActivityView(props: ActivityViewProps) {
     </span>
   );
 
+  const freqText = freqs.length ? freqs.map((f) => (f / 1e6).toFixed(3)).join(" / ") : null;
+
   return (
     <div className="activity" aria-label={moduleLabel(module)}>
       {looking ? (
         <section className="panel">
           <div className="status-line">
+            {freqText && <span className="status-freq mono">{freqText} MHz</span>}
+            <span className="listen listen-viewing">{tr("simple.viewing")}</span>
+            {props.radioHz != null && (
+              <span className="mono muted">{tr("simple.radioAt", { freq: (props.radioHz / 1e6).toFixed(3) })}</span>
+            )}
             <button
               type="button"
               className="btn btn-primary"
               disabled={props.busy || !running || !decoder}
               onClick={props.onReceive}
             >
-              {tr("view.receive")}
+              {freqText ? tr("simple.tuneAndDecode", { freq: freqText }) : tr("view.receive")}
             </button>
             {lossBadge}
             {back}
@@ -221,7 +230,7 @@ export default function ActivityView(props: ActivityViewProps) {
       <section className="panel">
         <div className="status-line">
           <span className="status-freq mono">
-            {freqs.length ? `${freqs.map((f) => (f / 1e6).toFixed(3)).join(" / ")} MHz` : "—"}
+            {freqText ? `${freqText} MHz` : "—"}
           </span>
           <span className={`listen${enabled && receiving ? " listen-on" : ""}`}>
             {tr(enabled && receiving ? "view.listening" : "view.notListening")}

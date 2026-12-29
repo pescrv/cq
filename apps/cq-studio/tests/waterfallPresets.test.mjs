@@ -39,7 +39,7 @@ describe("waterfall colormap LUTs", () => {
   it("exposes curated colormaps with turbo as default", () => {
     assert.equal(DEFAULT_WATERFALL_COLORMAP, "turbo");
     const ids = WATERFALL_COLORMAPS.map((c) => c.id);
-    assert.deepEqual(ids, ["turbo", "viridis", "classic", "grayscale"]);
+    assert.deepEqual(ids, ["turbo", "inferno", "viridis", "classic", "grayscale"]);
     for (const id of ids) {
       assert.equal(isValidColormapId(id), true);
     }

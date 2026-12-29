@@ -23,6 +23,7 @@ export interface VfoControlsProps {
   onSetMode: (mode: DemodMode) => void;
   onSetSquelch: (enabled: boolean, levelDb: number) => void;
   onSetGain: (key: string, gainDb: number) => void;
+  onSetAgc?: (enabled: boolean) => void;
   onToggleAudio: (enabled: boolean) => void;
   onToggleMute: (muted: boolean) => void;
   onSetVolume: (volume: number) => void;
@@ -50,6 +51,7 @@ export default function VfoControls({
   onSetMode,
   onSetSquelch,
   onSetGain,
+  onSetAgc,
   onToggleAudio,
   onToggleMute,
   onSetVolume,
@@ -68,10 +70,12 @@ export default function VfoControls({
   const squelchEnabled = Boolean(engineState?.radio.squelchEnabled);
   const squelchLevel = engineState?.radio.squelchLevel ?? -60;
 
-  // Locate a numeric gain control from hardwareSchema when available
+  // Locate a numeric gain control and optional AGC toggle from hardwareSchema when available
   const gainControl = engineState?.hardwareSchema?.controls.find((c) =>
     /gain/i.test(c.key) || /gain/i.test(c.label),
   );
+  const agcControl = engineState?.hardwareSchema?.controls.find((c) => c.key === "agc");
+  const agcEnabled = Boolean(agcControl?.value);
   const gainKey = gainControl?.key ?? "gain";
   const gainMin = gainControl?.min ?? 0;
   const gainMax = gainControl?.max ?? 50;
@@ -80,6 +84,7 @@ export default function VfoControls({
     typeof gainControl?.value === "number" && Number.isFinite(gainControl.value)
       ? gainControl.value
       : localGain;
+  const gainDecimals = gainStep < 1 ? 1 : 0;
 
   useEffect(() => {
     setFreqInput(formatFreqMhz(centerFreq));
@@ -259,7 +264,7 @@ export default function VfoControls({
           max={gainMax}
           step={gainStep}
           value={currentGain}
-          disabled={!connected}
+          disabled={!connected || agcEnabled}
           onChange={(e) => {
             const val = Number(e.target.value);
             setLocalGain(val);
@@ -268,9 +273,30 @@ export default function VfoControls({
           aria-label={tr("vfo.rfGainControl")}
         />
         <span className="mono muted control-value">
-          {currentGain.toFixed(0)} {gainControl?.unit ?? "dB"}
+          {currentGain.toFixed(gainDecimals)} {gainControl?.unit ?? "dB"}
         </span>
       </div>
+
+      {((agcControl && onSetAgc) || engineState?.selectedSource) && (
+        <div className="vfo-footer">
+          {agcControl && onSetAgc ? (
+            <label className="vfo-agc">
+              <input
+                type="checkbox"
+                checked={agcEnabled}
+                disabled={!connected}
+                onChange={(e) => onSetAgc(e.target.checked)}
+              />
+              {tr("vfo.hardwareAgc")}
+            </label>
+          ) : (
+            <span />
+          )}
+          {engineState?.selectedSource && (
+            <span className="mono vfo-source">{engineState.selectedSource}</span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
