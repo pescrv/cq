@@ -1,0 +1,1505 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CQ Studio — Full (UI v2 Mockup)</title>
+<style>
+  :root {
+    --bg-chassis: #0d1014;
+    --bg-panel: #14181f;
+    --bg-panel-alt: #10141a;
+    --bg-well: #090c10;
+    --bg-hover: #1c222c;
+    --border: #252c38;
+    --border-subtle: #1c222c;
+    --border-strong: #364050;
+    --ink-primary: #f0f2f5;
+    --ink-secondary: #a4aebd;
+    --ink-muted: #6e7888;
+    --accent: #e89c30;
+    --accent-soft: rgba(232, 156, 48, 0.14);
+    --accent-ink: #f5b85c;
+    --rf-cyan: #38bdf8;
+    --rf-cyan-soft: rgba(56, 189, 248, 0.14);
+    --rf-teal: #2dd4bf;
+    --ok: #4ade80;
+    --ok-soft: rgba(74, 222, 128, 0.13);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+    --sat-purple: #a855f7;
+    --scope-bg: #080a0d;
+    --radius-sm: 3px;
+    --radius-md: 6px;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  [data-theme="light"] {
+    --bg-chassis: #f2f1ed;
+    --bg-panel: #ffffff;
+    --bg-panel-alt: #f7f6f2;
+    --bg-well: #e7e5de;
+    --bg-hover: #eeece6;
+    --border: #d8d5cc;
+    --border-subtle: #e5e2da;
+    --border-strong: #beb9ad;
+    --ink-primary: #14171c;
+    --ink-secondary: #4c5360;
+    --ink-muted: #6f7683;
+    --accent: #c77810;
+    --accent-soft: rgba(199, 120, 16, 0.12);
+    --accent-ink: #8f5104;
+    --rf-cyan: #0284c7;
+    --rf-cyan-soft: rgba(2, 132, 199, 0.12);
+    --rf-teal: #0d9488;
+    --ok: #15803d;
+    --ok-soft: rgba(21, 128, 61, 0.12);
+    --warn: #b45309;
+    --warn-soft: rgba(180, 83, 9, 0.12);
+    --danger: #b91c1c;
+    --danger-soft: rgba(185, 28, 28, 0.12);
+    --scope-bg: #0b0e12;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%; width: 100%; overflow: hidden;
+    background: var(--bg-chassis); color: var(--ink-primary);
+    font-family: var(--font-sans); font-size: 12px; line-height: 1.35;
+    -webkit-font-smoothing: antialiased; user-select: none;
+  }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  .app { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+
+  /* TOP BAR */
+  .topbar {
+    height: 44px; flex-shrink: 0;
+    display: flex; align-items: center; gap: 8px; padding: 0 10px;
+    background: var(--bg-panel); border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+  .brand-name { font-size: 13px; font-weight: 700; letter-spacing: -0.02em; }
+  .brand-name span { font-weight: 400; color: var(--ink-secondary); }
+  .divider { width: 1px; height: 20px; background: var(--border); flex-shrink: 0; }
+
+  .seg {
+    display: inline-flex; background: var(--bg-well);
+    border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px; gap: 2px;
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--ink-secondary);
+    padding: 3px 8px; font-size: 11px; font-weight: 500; border-radius: 2px; cursor: pointer;
+    font-family: var(--font-sans); white-space: nowrap;
+  }
+  .seg button:hover { color: var(--ink-primary); }
+  .seg button.active { background: var(--bg-panel); color: var(--ink-primary); box-shadow: 0 0 0 1px var(--border-strong); font-weight: 600; }
+  .seg-accent button.active { background: var(--accent-soft); color: var(--accent-ink); box-shadow: 0 0 0 1px var(--accent); }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    height: 28px; padding: 0 9px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border); background: var(--bg-chassis); color: var(--ink-primary);
+    font-size: 11px; font-weight: 500; font-family: var(--font-sans); cursor: pointer; white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-hover); }
+  .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .btn-xs { height: 22px; padding: 0 7px; font-size: 10px; }
+  .btn-icon { width: 28px; padding: 0; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #0d1014; font-weight: 700; }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+  .btn-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  .btn-danger { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); font-weight: 600; }
+  .btn-ok { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); font-weight: 600; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 22px; padding: 0 7px; border-radius: var(--radius-sm);
+    font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.04em;
+    border: 1px solid var(--border); background: var(--bg-well); color: var(--ink-secondary); white-space: nowrap;
+  }
+  .pill-live { border-color: rgba(74,222,128,0.4); background: var(--ok-soft); color: var(--ok); }
+  .pill-warn { border-color: rgba(251,191,36,0.45); background: var(--warn-soft); color: var(--warn); }
+  .pill-danger { border-color: rgba(248,113,113,0.45); background: var(--danger-soft); color: var(--danger); }
+  .pill-lock { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; flex-shrink: 0; }
+
+  /* VFO READOUT */
+  .vfo-well {
+    display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 8px;
+    background: var(--bg-well); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  }
+  .vfo-well.locked { border-color: var(--accent); }
+  .vfo-lock-ico { color: var(--accent); font-size: 11px; margin-right: 4px; display: none; }
+  .vfo-well.locked .vfo-lock-ico { display: inline; }
+  .vfo-digit {
+    font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+    font-size: 15px; font-weight: 700; color: var(--ink-primary);
+    padding: 2px 1px; border-radius: 2px; cursor: ns-resize; border: 0; background: transparent;
+    line-height: 1;
+  }
+  .vfo-digit:hover { background: var(--bg-panel); color: var(--accent); }
+  .vfo-digit.dim { color: var(--border-strong); }
+  .vfo-sep { font-family: var(--font-mono); font-size: 13px; color: var(--ink-muted); padding: 0 1px; }
+  .vfo-unit { font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); margin-left: 4px; }
+
+  /* TOPBAR METER (HONEST dBFS ONLY) */
+  .top-meter {
+    display: flex; flex-direction: column; justify-content: center; gap: 2px;
+    width: 116px; height: 30px; padding: 0 7px;
+    background: var(--bg-well); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  }
+  .meter-nums { display: flex; justify-content: space-between; font-size: 10px; font-family: var(--font-mono); }
+  .meter-bar { position: relative; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
+  .meter-fill { height: 100%; background: linear-gradient(90deg, var(--rf-cyan), var(--ok) 72%, var(--accent) 90%, var(--danger)); border-radius: 2px; }
+  .meter-sql { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--warn); }
+
+  /* SAMPLE STATE SWITCHER */
+  .sample-bar {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 4px 2px 7px; border-radius: var(--radius-sm);
+    background: var(--warn-soft); border: 1px solid rgba(251,191,36,0.45);
+    margin-left: auto;
+  }
+  .sample-tag { font-family: var(--font-mono); font-size: 9px; font-weight: 800; color: var(--warn); letter-spacing: 0.06em; margin-right: 2px; }
+  .sample-bar button {
+    border: 0; background: transparent; color: var(--ink-secondary);
+    font-family: var(--font-mono); font-size: 10px; padding: 2px 5px; border-radius: 2px; cursor: pointer;
+  }
+  .sample-bar button.active { background: var(--warn); color: #1a1202; font-weight: 700; }
+
+  /* LOCK / ERROR STRIPS */
+  .strip {
+    height: 30px; flex-shrink: 0; display: none; align-items: center; justify-content: space-between;
+    padding: 0 12px; gap: 10px; font-size: 11px; border-bottom: 1px solid var(--border);
+  }
+  .strip.show { display: flex; }
+  .strip-lock { background: var(--accent-soft); border-bottom-color: rgba(232,156,48,0.35); color: var(--accent-ink); }
+  .strip-err { background: var(--danger-soft); border-bottom-color: rgba(248,113,113,0.4); color: var(--danger); }
+  .strip-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+  /* MAIN WORKSPACE */
+  .main { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+  .view { display: none; flex: 1; min-width: 0; min-height: 0; }
+  .view.active { display: flex; }
+
+  /* RADIO VIEW */
+  .radio-left { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--scope-bg); }
+  .band-strip {
+    height: 28px; flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 10px;
+    background: var(--bg-panel-alt); border-bottom: 1px solid var(--border); overflow-x: auto;
+  }
+  .band-label { font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); margin-right: 4px; }
+  .band-chip {
+    height: 20px; padding: 0 7px; border-radius: 2px; border: 1px solid var(--border-subtle);
+    background: var(--bg-chassis); color: var(--ink-secondary);
+    font-family: var(--font-mono); font-size: 10px; cursor: pointer; white-space: nowrap;
+  }
+  .band-chip:hover { color: var(--ink-primary); border-color: var(--border-strong); }
+  .band-chip.active { background: var(--accent); border-color: var(--accent); color: #0d1014; font-weight: 700; }
+
+  .scope-toolbar {
+    height: 30px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px; gap: 8px; background: var(--bg-panel); border-bottom: 1px solid var(--border);
+  }
+  .toolbar-group { display: flex; align-items: center; gap: 5px; }
+  .sel {
+    height: 22px; padding: 0 6px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border); background: var(--bg-well); color: var(--ink-primary);
+    font-family: var(--font-mono); font-size: 10px; outline: none;
+  }
+  .scope-wrap { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+  canvas.scope-canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+
+  .scope-overlay-offline {
+    position: absolute; inset: 0; display: none; flex-direction: column;
+    align-items: center; justify-content: center; gap: 10px;
+    background: rgba(8, 10, 13, 0.86); z-index: 5;
+  }
+  .scope-overlay-offline.show { display: flex; }
+  .offline-card {
+    display: flex; flex-direction: column; gap: 10px; width: 380px; padding: 16px;
+    background: var(--bg-panel); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  }
+  .offline-title { font-family: var(--font-mono); font-size: 12px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+  .input {
+    height: 28px; padding: 0 8px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border); background: var(--bg-well); color: var(--ink-primary);
+    font-family: var(--font-mono); font-size: 11px; outline: none; width: 100%;
+  }
+  .input:focus { border-color: var(--accent); }
+
+  /* RIGHT INSPECTOR DOCK */
+  .dock {
+    width: 300px; flex-shrink: 0; display: flex; flex-direction: column;
+    background: var(--bg-panel); border-left: 1px solid var(--border);
+  }
+  .dock-tabs {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px;
+    padding: 5px 6px; background: var(--bg-panel-alt); border-bottom: 1px solid var(--border);
+  }
+  .dock-tabs button {
+    height: 24px; border: 1px solid transparent; border-radius: var(--radius-sm);
+    background: transparent; color: var(--ink-secondary); font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  .dock-tabs button.active { background: var(--bg-panel); border-color: var(--accent); color: var(--ink-primary); }
+  .dock-body { flex: 1; min-height: 0; overflow-y: auto; }
+  .dock-pane { display: none; }
+  .dock-pane.active { display: block; }
+  .sec { padding: 10px 12px; border-bottom: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 8px; }
+  .sec-head { display: flex; align-items: center; justify-content: space-between; }
+  .sec-title { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-muted); }
+
+  .mode-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .mode-btn {
+    height: 26px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: var(--bg-chassis); color: var(--ink-secondary); font-family: var(--font-mono);
+    font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  .mode-btn:hover { color: var(--ink-primary); border-color: var(--border-strong); }
+  .mode-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+
+  .field-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
+  .field-row label { color: var(--ink-secondary); display: flex; align-items: center; gap: 6px; }
+  input[type="range"] {
+    width: 100%; height: 14px; accent-color: var(--accent); cursor: pointer; background: transparent;
+  }
+  input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
+
+  .vfo-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 5px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: var(--bg-chassis); font-size: 11px; cursor: pointer;
+  }
+  .vfo-item.active { border-color: var(--accent); background: var(--bg-well); }
+  .vfo-swatch { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+
+  .chip-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; }
+  .preset-card {
+    padding: 6px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: var(--bg-chassis); text-align: left; cursor: pointer;
+  }
+  .preset-card:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+  .preset-card.active { border-color: var(--accent); background: var(--accent-soft); }
+  .preset-card .t { font-size: 11px; font-weight: 600; color: var(--ink-primary); }
+  .preset-card .s { font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); }
+
+  /* DECODERS WORKSPACE */
+  .dec-rail {
+    width: 230px; flex-shrink: 0; display: flex; flex-direction: column;
+    background: var(--bg-panel); border-right: 1px solid var(--border); overflow-y: auto;
+  }
+  .dec-cat {
+    padding: 8px 10px 4px; font-size: 9px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--ink-muted);
+  }
+  .dec-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 6px 10px; border: 0; border-left: 2px solid transparent;
+    background: transparent; color: var(--ink-primary); text-align: left; cursor: pointer; width: 100%;
+  }
+  .dec-row:hover { background: var(--bg-hover); }
+  .dec-row.selected { background: var(--bg-well); border-left-color: var(--accent); }
+  .dec-row.oor { opacity: 0.48; }
+  .dec-name { font-size: 11px; font-weight: 600; }
+  .dec-freq { font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); }
+  .tag {
+    font-family: var(--font-mono); font-size: 9px; font-weight: 700; padding: 1px 5px;
+    border-radius: 2px; border: 1px solid var(--border); white-space: nowrap;
+  }
+  .tag-on { background: var(--ok-soft); border-color: rgba(74,222,128,0.45); color: var(--ok); }
+  .tag-span { background: var(--rf-cyan-soft); border-color: rgba(56,189,248,0.45); color: var(--rf-cyan); }
+  .tag-retune { background: var(--accent-soft); border-color: rgba(232,156,48,0.45); color: var(--accent-ink); }
+  .tag-oor { background: var(--bg-well); color: var(--ink-muted); }
+
+  .dec-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .dec-header {
+    height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px; gap: 10px; background: var(--bg-panel); border-bottom: 1px solid var(--border);
+  }
+  .dec-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.05fr 1fr; gap: 8px; padding: 8px; background: var(--bg-chassis); }
+  .card {
+    display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+  }
+  .card-head {
+    height: 32px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px; border-bottom: 1px solid var(--border);
+    font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-secondary);
+  }
+  .dec-strip { height: 124px; flex-shrink: 0; border-top: 1px solid var(--border); background: var(--scope-bg); position: relative; }
+
+  /* TABLES */
+  .tbl-wrap { flex: 1; min-height: 0; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th {
+    position: sticky; top: 0; background: var(--bg-panel-alt); color: var(--ink-muted);
+    font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+    padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border);
+  }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--border-subtle); white-space: nowrap; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--bg-hover); }
+  tbody tr.selected { background: var(--accent-soft); }
+
+  /* MAP VIEW */
+  .map-stage { position: relative; flex: 1; min-width: 0; background: #0a1018; overflow: hidden; }
+  .map-toolbar {
+    position: absolute; top: 10px; left: 10px; right: 10px; z-index: 4;
+    display: flex; align-items: center; justify-content: space-between; pointer-events: none;
+  }
+  .map-toolbar > * { pointer-events: auto; }
+  .map-pill-bar {
+    display: flex; align-items: center; gap: 4px; padding: 4px 6px;
+    background: rgba(14, 18, 25, 0.88); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  }
+
+  /* HISTORY VIEW */
+  .history-wrap { flex: 1; display: flex; flex-direction: column; padding: 10px; gap: 8px; min-height: 0; }
+  .cov-bar {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; flex-shrink: 0;
+  }
+  .kpi {
+    padding: 8px 10px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+  }
+  .kpi .k { font-size: 10px; text-transform: uppercase; color: var(--ink-muted); letter-spacing: 0.05em; }
+  .kpi .v { font-family: var(--font-mono); font-size: 16px; font-weight: 700; margin-top: 2px; }
+
+  /* STATUS BAR */
+  .statusbar {
+    height: 26px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px; gap: 12px; background: var(--bg-panel); border-top: 1px solid var(--border);
+    font-family: var(--font-mono); font-size: 10px; color: var(--ink-secondary);
+  }
+  .status-group { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+  .status-group strong { color: var(--ink-primary); font-weight: 600; }
+
+  /* COMMAND PALETTE */
+  .modal-bg {
+    position: fixed; inset: 0; z-index: 50; display: none; align-items: flex-start; justify-content: center;
+    padding-top: 84px; background: rgba(0, 0, 0, 0.58);
+  }
+  .modal-bg.open { display: flex; }
+  .palette {
+    width: 520px; background: var(--bg-panel); border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md); overflow: hidden; box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+  }
+  .palette-in {
+    width: 100%; height: 40px; border: 0; border-bottom: 1px solid var(--border);
+    background: var(--bg-well); color: var(--ink-primary); padding: 0 12px;
+    font-family: var(--font-mono); font-size: 12px; outline: none;
+  }
+  .palette-list { max-height: 280px; overflow-y: auto; }
+  .palette-item {
+    display: flex; align-items: center; justify-content: space-between; padding: 8px 12px;
+    border-bottom: 1px solid var(--border-subtle); cursor: pointer; font-size: 12px;
+  }
+  .palette-item:hover { background: var(--bg-hover); }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- TOP BAR -->
+  <header class="topbar">
+    <div class="brand">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="26" height="26" role="img" aria-label="CQ">
+        <rect width="128" height="128" rx="28" fill="#0d1014"/>
+        <g transform="translate(3.09 3.09) scale(0.94)">
+          <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+          <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+        </g>
+      </svg>
+      <div class="brand-name">CQ <span>Studio</span></div>
+    </div>
+
+    <div class="seg seg-accent" aria-label="Complexity level">
+      <button type="button" class="active">Full</button>
+      <button type="button" onclick="window.location.href='simple.html'">Simple</button>
+      <button type="button" onclick="window.location.href='field.html'">Field</button>
+    </div>
+
+    <div class="divider"></div>
+
+    <button type="button" class="btn btn-icon" id="playBtn" title="Start / Stop (Space)">❚❚</button>
+    <span class="pill pill-live" id="liveBadge"><span class="dot"></span><span id="liveText">LIVE</span></span>
+
+    <!-- TACTILE VFO -->
+    <div class="vfo-well" id="vfoWell" title="Scroll or drag digits; double-click to type">
+      <span class="vfo-lock-ico" title="Locked by active decoder">🔒</span>
+      <div id="vfoDigits" style="display:flex;align-items:center;"></div>
+      <span class="vfo-unit">MHz</span>
+    </div>
+
+    <!-- HONEST dBFS METER (NO UNCALIBRATED S-UNITS) -->
+    <div class="top-meter" title="RMS level in dBFS & VFO SNR">
+      <div class="meter-nums">
+        <span id="meterDbfs" style="color:var(--ink-primary);font-weight:700;">-54.2 dBFS</span>
+        <span id="meterSnr" style="color:var(--ok);">21 dB</span>
+      </div>
+      <div class="meter-bar">
+        <div class="meter-fill" id="meterFill" style="width:55%;"></div>
+        <div class="meter-sql" style="left:38%;"></div>
+      </div>
+    </div>
+
+    <!-- WORKSPACE TABS -->
+    <div class="seg" id="wsTabs">
+      <button type="button" data-view="radio" class="active">Radio</button>
+      <button type="button" data-view="decoders">Decoders <span id="decBadge" class="mono" style="margin-left:3px;color:var(--ok);"></span></button>
+      <button type="button" data-view="map">Map</button>
+      <button type="button" data-view="history">History</button>
+    </div>
+
+    <button type="button" class="btn btn-xs" id="muteBtn" title="Mute (M)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg> 75%</button>
+    <button type="button" class="btn btn-xs mono" id="paletteBtn" title="Command Palette">⌘K</button>
+    <button type="button" class="btn btn-xs" id="themeBtn" title="Toggle Dark/Light">◐</button>
+
+    <!-- SAMPLE STATE SWITCHER -->
+    <div class="sample-bar" role="region" aria-label="Mockup sample state">
+      <span class="sample-tag">SAMPLE DATA</span>
+      <button type="button" data-state="radio" class="active">Radio</button>
+      <button type="button" data-state="decoder">ADS-B</button>
+      <button type="button" data-state="map">Map</button>
+      <button type="button" data-state="offline">Offline</button>
+    </div>
+  </header>
+
+  <!-- TUNER OWNERSHIP LOCK STRIP -->
+  <div class="strip strip-lock" id="lockStrip">
+    <div class="strip-left">
+      <span class="pill pill-lock"><span class="dot"></span>TUNER OWNED BY ADS-B</span>
+      <span class="mono">LO 1090.000 MHz · 2.048 MSPS · Audio paused</span>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" class="btn btn-xs btn-primary" id="releaseLockBtn">Stop ADS-B → 145.775 MHz</button>
+    </div>
+  </div>
+
+  <!-- DISCONNECTED / ERROR STRIP -->
+  <div class="strip strip-err" id="errStrip">
+    <div class="strip-left">
+      <span class="pill pill-danger"><span class="dot"></span>OFFLINE</span>
+      <span class="mono">ws://192.0.2.30:5259 · Connection refused · Retrying in 4 s</span>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" class="btn btn-xs btn-primary" id="reconnectBtn">Reconnect</button>
+    </div>
+  </div>
+
+  <!-- MAIN WORKSPACE -->
+  <main class="main">
+    <!-- VIEW 1: RADIO -->
+    <section class="view active" id="view-radio">
+      <div class="radio-left">
+        <div class="band-strip">
+          <span class="band-label">ITU-R1</span>
+          <button class="band-chip" data-f="7074000" data-m="USB">40m</button>
+          <button class="band-chip" data-f="14074000" data-m="USB">20m</button>
+          <button class="band-chip" data-f="99900000" data-m="WFM">FM 88–108</button>
+          <button class="band-chip" data-f="121500000" data-m="AM">Air 118–137</button>
+          <button class="band-chip" data-f="137900000" data-m="NFM">Sat 137</button>
+          <button class="band-chip active" data-f="145775000" data-m="NFM">2m HAM</button>
+          <button class="band-chip" data-f="162000000" data-m="NFM">AIS 162</button>
+          <button class="band-chip" data-f="446006250" data-m="NFM">PMR446</button>
+          <button class="band-chip" data-f="868100000" data-m="NFM">LoRa 868</button>
+          <button class="band-chip" data-f="1090000000" data-m="AM">ADS-B 1090</button>
+        </div>
+
+        <div class="scope-toolbar">
+          <div class="toolbar-group">
+            <span class="mono" style="font-size:10px;color:var(--ink-secondary);">Span <strong style="color:var(--ink-primary);">2.048 MHz</strong></span>
+            <span class="mono" style="font-size:10px;color:var(--ink-muted);">· 1000 Hz/bin</span>
+            <span class="mono" id="cursorReadout" style="font-size:10px;color:var(--rf-cyan);margin-left:6px;">145.775000 MHz · -54.2 dBFS</span>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-xs" id="seekPrevBtn" title="Shift+←">⏮ Seek</button>
+            <button type="button" class="btn btn-xs" id="seekNextBtn" title="Shift+→">Seek ⏭</button>
+            <select class="sel" id="cmapSel" aria-label="Colormap">
+              <option value="inferno" selected>Inferno</option>
+              <option value="turbo">Turbo</option>
+              <option value="viridis">Viridis</option>
+              <option value="grayscale">Gray</option>
+            </select>
+            <button type="button" class="btn btn-xs btn-active" id="peakBtn">Peak</button>
+            <button type="button" class="btn btn-xs" id="phosphorBtn">Phosphor</button>
+            <button type="button" class="btn btn-xs" id="caliperBtn">Caliper</button>
+            <button type="button" class="btn btn-xs" id="autoDbBtn">Auto dB</button>
+            <button type="button" class="btn btn-xs" id="freezeBtn">Freeze</button>
+          </div>
+        </div>
+
+        <div class="scope-wrap">
+          <canvas id="mainScope" class="scope-canvas"></canvas>
+          <div class="scope-overlay-offline" id="scopeOffline">
+            <div class="offline-card">
+              <div class="offline-title">
+                <span>cq-sentinel serve</span>
+                <span class="pill pill-danger">DISCONNECTED</span>
+              </div>
+              <input class="input" value="ws://192.0.2.30:5259" aria-label="Server URL" />
+              <input class="input" type="password" placeholder="Access token" aria-label="Access token" />
+              <div style="display:flex;justify-content:flex-end;gap:6px;">
+                <button type="button" class="btn btn-primary" onclick="setAppState('radio')">Connect</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT INSPECTOR DOCK -->
+      <aside class="dock">
+        <div class="dock-tabs" id="dockTabs">
+          <button type="button" data-dock="radio" class="active">Radio</button>
+          <button type="button" data-dock="memory">Memory</button>
+          <button type="button" data-dock="system">System</button>
+        </div>
+        <div class="dock-body">
+          <!-- DOCK: RADIO -->
+          <div class="dock-pane active" id="dock-radio">
+            <div class="sec">
+              <div class="sec-head">
+                <span class="sec-title">Demodulator · VFO 1</span>
+                <span class="mono" style="font-size:10px;color:var(--accent-ink);" id="bwReadout">12.5 kHz</span>
+              </div>
+              <div class="mode-grid" id="modeGrid">
+                <button class="mode-btn active" data-mode="NFM">NFM</button>
+                <button class="mode-btn" data-mode="WFM">WFM</button>
+                <button class="mode-btn" data-mode="AM">AM</button>
+                <button class="mode-btn" data-mode="SAM">SAM</button>
+                <button class="mode-btn" data-mode="USB">USB</button>
+                <button class="mode-btn" data-mode="LSB">LSB</button>
+                <button class="mode-btn" data-mode="CW">CW</button>
+              </div>
+              <div class="field-row">
+                <span style="color:var(--ink-secondary);">Filter BW</span>
+                <span class="mono" id="bwVal">12.5 kHz</span>
+              </div>
+              <input type="range" id="bwSlider" min="5000" max="50000" step="500" value="12500" />
+              <div class="field-row">
+                <span style="color:var(--ink-secondary);">Step</span>
+                <select class="sel" id="stepSel">
+                  <option value="1000">1 kHz</option>
+                  <option value="6250">6.25 kHz</option>
+                  <option value="12500" selected>12.5 kHz</option>
+                  <option value="25000">25 kHz</option>
+                  <option value="100000">100 kHz</option>
+                </select>
+              </div>
+              <div class="field-row">
+                <label><input type="checkbox" checked /> Squelch</label>
+                <span class="mono">-74 dBFS</span>
+              </div>
+              <input type="range" min="-120" max="-10" value="-74" />
+              <div class="field-row">
+                <span style="color:var(--ink-secondary);">De-emphasis</span>
+                <div class="seg">
+                  <button type="button">Off</button>
+                  <button type="button" class="active">50 µs</button>
+                  <button type="button">75 µs</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-head">
+                <span class="sec-title">RF Front-End</span>
+                <span class="mono" style="font-size:10px;color:var(--ink-muted);">rtlsdr://0</span>
+              </div>
+              <div class="field-row">
+                <span style="color:var(--ink-secondary);">RF Gain</span>
+                <span class="mono" id="gainVal">32.8 dB</span>
+              </div>
+              <input type="range" min="0" max="49.6" step="0.1" value="32.8" oninput="document.getElementById('gainVal').textContent=Number(this.value).toFixed(1)+' dB'" />
+              <div class="field-row">
+                <label><input type="checkbox" /> Hardware AGC</label>
+                <select class="sel">
+                  <option>1.024 MSPS</option>
+                  <option selected>2.048 MSPS</option>
+                  <option>2.400 MSPS</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-head">
+                <span class="sec-title">Multi-VFO (2)</span>
+                <button type="button" class="btn btn-xs">+ Add</button>
+              </div>
+              <div class="vfo-item active">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="vfo-swatch" style="background:var(--accent);"></span>
+                  <strong>VFO 1</strong>
+                  <span class="mono" style="color:var(--ink-secondary);">145.775 · NFM</span>
+                </div>
+                <span class="tag tag-on">AUDIO</span>
+              </div>
+              <div class="vfo-item">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="vfo-swatch" style="background:var(--rf-cyan);"></span>
+                  <span>VFO 2</span>
+                  <span class="mono" style="color:var(--ink-secondary);">145.500 · NFM</span>
+                </div>
+                <span class="mono" style="font-size:10px;color:var(--ink-muted);">-275 kHz</span>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-head">
+                <span class="sec-title">In-Span Decoders</span>
+                <span class="mono" style="font-size:10px;color:var(--ink-muted);">0 / 4</span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                <button type="button" class="btn btn-xs" onclick="setAppState('decoder')">ADS-B 1090 ↗</button>
+                <button type="button" class="btn btn-xs">APRS 144.800</button>
+                <button type="button" class="btn btn-xs">POCSAG (VFO)</button>
+                <button type="button" class="btn btn-xs">DMR (VFO)</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- DOCK: MEMORY & SWEEP -->
+          <div class="dock-pane" id="dock-memory">
+            <div class="sec">
+              <div class="sec-head">
+                <span class="sec-title">Bookmarks</span>
+                <button type="button" class="btn btn-xs btn-primary">+ Save</button>
+              </div>
+              <div class="chip-grid">
+                <button class="preset-card active"><div class="t">R7 Madrid</div><div class="s">145.775 · NFM</div></button>
+                <button class="preset-card"><div class="t">APRS EU</div><div class="s">144.800 · NFM</div></button>
+                <button class="preset-card"><div class="t">RNE Radio 3</div><div class="s">93.200 · WFM</div></button>
+                <button class="preset-card"><div class="t">LEMD Tower</div><div class="s">118.150 · AM</div></button>
+              </div>
+            </div>
+            <div class="sec">
+              <div class="sec-head">
+                <span class="sec-title">Wideband Sweep</span>
+                <button type="button" class="btn btn-xs btn-primary">Start Sweep</button>
+              </div>
+              <div class="field-row"><span style="color:var(--ink-secondary);">Start MHz</span><input class="input" style="width:110px;height:22px;" value="144.000" /></div>
+              <div class="field-row"><span style="color:var(--ink-secondary);">End MHz</span><input class="input" style="width:110px;height:22px;" value="148.000" /></div>
+              <div class="field-row"><span style="color:var(--ink-secondary);">Dwell ms</span><input class="input" style="width:110px;height:22px;" value="1000" /></div>
+              <button type="button" class="btn btn-xs" style="width:100%;">Watch Fixed 2 MHz Window</button>
+            </div>
+          </div>
+
+          <!-- DOCK: SYSTEM -->
+          <div class="dock-pane" id="dock-system">
+            <div class="sec">
+              <div class="sec-head">
+                <span class="sec-title">Server & Source</span>
+                <span class="pill pill-live">OK</span>
+              </div>
+              <input class="input" value="ws://192.0.2.30:5259" />
+              <div class="field-row">
+                <span style="color:var(--ink-secondary);">Source</span>
+                <select class="sel"><option>rtlsdr://0</option><option>rtl_tcp://127.0.0.1:1234</option><option>sigmf://adsb.meta</option></select>
+              </div>
+              <div class="field-row">
+                <label><input type="checkbox" /> Thin-Stream (1024/15fps)</label>
+                <button type="button" class="btn btn-xs" onclick="setAppState('offline')">Disconnect</button>
+              </div>
+            </div>
+            <div class="sec">
+              <div class="sec-head"><span class="sec-title">FFT & Display</span></div>
+              <div class="field-row"><span style="color:var(--ink-secondary);">FFT Size</span><select class="sel"><option>1024</option><option selected>2048</option><option>4096</option></select></div>
+              <div class="field-row"><span style="color:var(--ink-secondary);">Window</span><select class="sel"><option selected>Hann</option><option>Blackman-Harris</option><option>Rectangular</option></select></div>
+              <div class="field-row"><span style="color:var(--ink-secondary);">Floor / Ceiling</span><span class="mono">-115 / -15 dBFS</span></div>
+            </div>
+            <div class="sec">
+              <div class="sec-head"><span class="sec-title">Recording & Replay</span></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                <button type="button" class="btn btn-xs">● Rec WAV</button>
+                <button type="button" class="btn btn-xs btn-danger">● Rec SigMF IQ</button>
+              </div>
+              <div class="field-row">
+                <label><input type="checkbox" checked /> Replay Ring (30 s)</label>
+                <button type="button" class="btn btn-xs">Dump Last 30 s</button>
+              </div>
+              <div class="field-row">
+                <span style="color:var(--ink-secondary);">rigctl TCP</span>
+                <span class="mono" style="color:var(--ok);">:4532 LISTENING</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- VIEW 2: DECODERS -->
+    <section class="view" id="view-decoders">
+      <aside class="dec-rail" id="decRail">
+        <div class="dec-cat">Aviation</div>
+        <button class="dec-row selected" data-dec="adsb" data-freq="1090000000"><div><div class="dec-name">ADS-B 1090</div><div class="dec-freq">1090.000 MHz</div></div><span class="tag tag-on" id="tag-adsb">ON · 6</span></button>
+        <button class="dec-row" data-dec="acars" data-freq="131725000"><div><div class="dec-name">ACARS</div><div class="dec-freq">131.725 MHz</div></div><span class="tag tag-retune">RETUNE</span></button>
+        <button class="dec-row" data-dec="vor" data-freq="112000000"><div><div class="dec-name">VOR</div><div class="dec-freq">112.000 MHz</div></div><span class="tag tag-retune">RETUNE</span></button>
+
+        <div class="dec-cat">Maritime & Space</div>
+        <button class="dec-row" data-dec="ais" data-freq="162000000"><div><div class="dec-name">AIS Dual</div><div class="dec-freq">161.975 / 162.025</div></div><span class="tag tag-retune">RETUNE</span></button>
+        <button class="dec-row" data-dec="meteor" data-freq="137900000"><div><div class="dec-name">Meteor LRPT</div><div class="dec-freq">137.900 MHz</div></div><span class="tag tag-retune">RETUNE</span></button>
+
+        <div class="dec-cat">Amateur & ISM</div>
+        <button class="dec-row" data-dec="aprs" data-freq="144800000"><div><div class="dec-name">APRS 1200</div><div class="dec-freq">144.800 MHz</div></div><span class="tag tag-retune">RETUNE</span></button>
+        <button class="dec-row" data-dec="lora" data-freq="868100000"><div><div class="dec-name">LoRa CSS</div><div class="dec-freq">868.100 MHz</div></div><span class="tag tag-retune">RETUNE</span></button>
+        <button class="dec-row oor" data-dec="ft8" data-freq="7074000"><div><div class="dec-name">FT8</div><div class="dec-freq">7.074 MHz</div></div><span class="tag tag-oor">OOR</span></button>
+        <button class="dec-row oor" data-dec="ft4" data-freq="7047500"><div><div class="dec-name">FT4</div><div class="dec-freq">7.047 MHz</div></div><span class="tag tag-oor">OOR</span></button>
+        <button class="dec-row oor" data-dec="cw" data-freq="7020000"><div><div class="dec-name">CW Skimmer</div><div class="dec-freq">7.020 MHz</div></div><span class="tag tag-oor">OOR</span></button>
+
+        <div class="dec-cat">Voice & Pagers</div>
+        <button class="dec-row" data-dec="dmr" data-freq="438800000"><div><div class="dec-name">DMR Tier II</div><div class="dec-freq">438.800 MHz</div></div><span class="tag tag-retune">RETUNE</span></button>
+        <button class="dec-row" data-dec="pocsag" data-freq="169650000"><div><div class="dec-name">POCSAG</div><div class="dec-freq">169.650 MHz</div></div><span class="tag tag-retune">RETUNE</span></button>
+      </aside>
+
+      <div class="dec-main">
+        <div class="dec-header">
+          <div class="toolbar-group">
+            <strong style="font-size:13px;">ADS-B 1090ES</strong>
+            <span class="pill pill-live"><span class="dot"></span>LISTENING · 1090.000 MHz</span>
+            <span class="pill pill-warn">SAMPLE</span>
+            <span class="mono" style="font-size:11px;color:var(--ink-secondary);">412 msg · 2.048 MSPS · 0 dropped</span>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-xs">CSV</button>
+            <button type="button" class="btn btn-xs">JSONL</button>
+            <button type="button" class="btn btn-xs">Clear</button>
+            <button type="button" class="btn btn-xs btn-danger" onclick="setAppState('radio')">Stop → 145.775 MHz</button>
+          </div>
+        </div>
+
+        <div class="dec-body">
+          <div class="card">
+            <div class="card-head">
+              <span>Map · 6 Aircraft (Sample)</span>
+              <div class="seg">
+                <button type="button" class="active">Map</button>
+                <button type="button">Radar</button>
+              </div>
+            </div>
+            <div style="position:relative;flex:1;min-height:0;background:#0a1018;">
+              <canvas id="decMap" style="width:100%;height:100%;display:block;"></canvas>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span>Active Tracks</span>
+              <span class="mono" style="color:var(--accent-ink);">Selected: IBE3412 · 29.4 km · 042°</span>
+            </div>
+            <div class="tbl-wrap">
+              <table>
+                <thead>
+                  <tr><th>Flight</th><th>Alt ft</th><th>kt</th><th>Hdg</th><th>km</th><th>Brg</th><th>Age</th></tr>
+                </thead>
+                <tbody class="mono">
+                  <tr class="selected"><td><strong>IBE3412</strong></td><td>36000</td><td>458</td><td>042°</td><td>29.4</td><td>048°</td><td style="color:var(--ok);">1s</td></tr>
+                  <tr><td>VLG2104</td><td>28750</td><td>426</td><td>118°</td><td>44.1</td><td>132°</td><td style="color:var(--ok);">2s</td></tr>
+                  <tr><td>RYR48K</td><td>34100</td><td>441</td><td>295°</td><td>61.8</td><td>310°</td><td style="color:var(--ok);">3s</td></tr>
+                  <tr><td>DLH1123</td><td>37000</td><td>462</td><td>058°</td><td>78.5</td><td>025°</td><td style="color:var(--ink-secondary);">6s</td></tr>
+                  <tr><td>ANE8742</td><td>19500</td><td>342</td><td>162°</td><td>94.2</td><td>184°</td><td style="color:var(--ink-secondary);">11s</td></tr>
+                  <tr><td>TAP1021</td><td>31200</td><td>438</td><td>255°</td><td>118.0</td><td>266°</td><td style="color:var(--ink-muted);">19s</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="dec-strip">
+          <canvas id="decMiniScope" style="width:100%;height:100%;display:block;"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: UNIFIED MAP -->
+    <section class="view" id="view-map">
+      <div class="map-stage">
+        <div class="map-toolbar">
+          <div class="map-pill-bar">
+            <span class="pill pill-warn">SAMPLE</span>
+            <button type="button" class="btn btn-xs btn-active">ADS-B (6)</button>
+            <button type="button" class="btn btn-xs btn-active">APRS (3)</button>
+            <button type="button" class="btn btn-xs">AIS (0)</button>
+            <button type="button" class="btn btn-xs btn-active">Meteor (2)</button>
+            <button type="button" class="btn btn-xs btn-active">Rings</button>
+          </div>
+          <div class="map-pill-bar">
+            <span class="mono" style="font-size:10px;color:var(--ink-secondary);padding:0 4px;">QTH IN80dk (40.42°, -3.70°)</span>
+            <button type="button" class="btn btn-xs">Center QTH</button>
+          </div>
+        </div>
+        <canvas id="fullMap" style="width:100%;height:100%;display:block;"></canvas>
+      </div>
+
+      <aside class="dock">
+        <div class="sec">
+          <div class="sec-head">
+            <span class="sec-title">Selected Target</span>
+            <span class="tag tag-on">ADS-B</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;" class="mono">
+            <div class="kpi"><div class="k">Callsign</div><div class="v" style="font-size:13px;">IBE3412</div></div>
+            <div class="kpi"><div class="k">Altitude</div><div class="v" style="font-size:13px;">36 000 ft</div></div>
+            <div class="kpi"><div class="k">Speed / Hdg</div><div class="v" style="font-size:13px;">458 kt · 042°</div></div>
+            <div class="kpi"><div class="k">Range / Brg</div><div class="v" style="font-size:13px;">29.4 km · 048°</div></div>
+          </div>
+        </div>
+
+        <div class="sec" style="flex:1;min-height:0;">
+          <div class="sec-head">
+            <span class="sec-title">Meteor Passes · 48 h</span>
+            <span class="mono" style="font-size:10px;color:var(--sat-purple);">137.900 MHz</span>
+          </div>
+          <div class="tbl-wrap">
+            <table>
+              <thead><tr><th>Sat</th><th>AOS</th><th>Max</th><th>In</th></tr></thead>
+              <tbody class="mono">
+                <tr class="selected"><td>M2-4</td><td>15:18</td><td style="color:var(--ok);">74°</td><td>49m</td></tr>
+                <tr><td>M2-3</td><td>16:42</td><td>31°</td><td>2h 13m</td></tr>
+                <tr><td>M2-4</td><td>03:11</td><td style="color:var(--ok);">62°</td><td>12h 42m</td></tr>
+                <tr><td>M2-3</td><td>04:39</td><td>18°</td><td>14h 10m</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <button type="button" class="btn btn-primary" style="width:100%;">Tune 137.900 & Decode LRPT</button>
+        </div>
+      </aside>
+    </section>
+
+    <!-- VIEW 4: HISTORY & RECORDINGS -->
+    <section class="view" id="view-history">
+      <div class="history-wrap">
+        <div class="toolbar-group" style="justify-content:space-between;">
+          <div class="seg seg-accent">
+            <button type="button" class="active">Messages (412)</button>
+            <button type="button">Signals (18)</button>
+            <button type="button">Pictures (2)</button>
+            <button type="button">Coverage</button>
+            <button type="button">Recordings (3)</button>
+          </div>
+          <div class="toolbar-group">
+            <span class="pill pill-warn">SAMPLE HISTORY</span>
+            <select class="sel"><option>Last 24 h</option><option>Last 1 h</option><option>Last 6 h</option></select>
+            <button type="button" class="btn btn-xs">Refresh</button>
+          </div>
+        </div>
+        <div class="cov-bar">
+          <div class="kpi"><div class="k">Monitored Band</div><div class="v">1090.0 MHz</div></div>
+          <div class="kpi"><div class="k">Coverage (24h)</div><div class="v" style="color:var(--ok);">4h 12m</div></div>
+          <div class="kpi"><div class="k">Unmonitored</div><div class="v" style="color:var(--warn);">19h 48m</div></div>
+          <div class="kpi"><div class="k">Disk Recordings</div><div class="v">3 files · 1.4 GB</div></div>
+        </div>
+        <div class="card" style="flex:1;">
+          <div class="card-head"><span>Recent Decoded Events</span><span class="mono">history.query</span></div>
+          <div class="tbl-wrap">
+            <table>
+              <thead><tr><th>UTC</th><th>Decoder</th><th>Freq MHz</th><th>Summary</th><th>SNR</th></tr></thead>
+              <tbody class="mono">
+                <tr><td>14:27:41</td><td><span class="tag tag-on">ADS-B</span></td><td>1090.000</td><td>IBE3412 · FL360 · 458 kt · 40.61N 3.41W</td><td>18.4 dB</td></tr>
+                <tr><td>14:27:39</td><td><span class="tag tag-on">ADS-B</span></td><td>1090.000</td><td>VLG2104 · FL288 · 426 kt · 40.15N 3.31W</td><td>15.1 dB</td></tr>
+                <tr><td>14:12:04</td><td><span class="tag tag-span">APRS</span></td><td>144.800</td><td>EA4JGC-9 &gt; WIDE1-1: !4025.01N/00342.22W&gt;</td><td>22.0 dB</td></tr>
+                <tr><td>13:45:12</td><td><span class="tag tag-retune">LRPT</span></td><td>137.900</td><td>Meteor-M N2-4 · 1428 CADUs · 1568×1920 PNG</td><td>14.2 dB</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- STATUS BAR -->
+  <footer class="statusbar">
+    <div class="status-group">
+      <span>QTH <strong>IN80dk</strong></span>
+      <span>Peak <strong id="sbPeak">-41.8</strong> / Floor <strong id="sbFloor">-96.4 dBFS</strong></span>
+      <span>SNR <strong id="sbSnr" style="color:var(--ok);">21.2 dB</strong></span>
+    </div>
+    <div class="status-group">
+      <span>Fs <strong id="sbFs">2.048 MSPS</strong></span>
+      <span><strong id="sbBin">1000 Hz/bin</strong></span>
+      <span>Link <strong id="sbLink">148 KB/s · 14 ms</strong></span>
+      <span id="sbRigctl" style="color:var(--ok);">rigctl :4532</span>
+      <span>Drops <strong>0</strong></span>
+    </div>
+  </footer>
+</div>
+
+<!-- COMMAND PALETTE -->
+<div class="modal-bg" id="paletteModal" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="palette">
+    <input class="palette-in" id="paletteInput" placeholder="Frequency (145.800 mhz), decoder, bookmark, or view…" />
+    <div class="palette-list mono">
+      <div class="palette-item" onclick="setAppState('decoder');closePalette()"><span>ADS-B 1090 · Tune 1090.000 & Start</span><span class="tag tag-retune">DECODER</span></div>
+      <div class="palette-item" onclick="setAppState('map');closePalette()"><span>Map · Unified Tactical View</span><span class="tag tag-span">VIEW</span></div>
+      <div class="palette-item" onclick="setAppState('radio');closePalette()"><span>R7 Madrid · 145.775 MHz NFM</span><span class="tag tag-on">BOOKMARK</span></div>
+      <div class="palette-item" onclick="window.location.href='field.html'"><span>Switch to Field Mode (Phone / ROG Ally)</span><span class="tag">LEVEL</span></div>
+    </div>
+  </div>
+</div>
+
+<script>
+let freqHz = 145775000;
+let appState = 'radio';
+let cmap = 'inferno';
+let showPeak = true;
+let showCaliper = false;
+let frozen = false;
+let muted = false;
+let seed = 1;
+
+const DIGIT_POWERS = [1e10, 1e9, 1e8, 1e7, 1e6, 1e5, 1e4, 1e3, 1e2, 1e1, 1e0];
+
+function renderVfo() {
+  const host = document.getElementById('vfoDigits');
+  host.innerHTML = '';
+  DIGIT_POWERS.forEach((p, idx) => {
+    if (idx === 2 || idx === 5 || idx === 8) {
+      const s = document.createElement('span');
+      s.className = 'vfo-sep';
+      s.textContent = '.';
+      host.appendChild(s);
+    }
+    const d = Math.floor(freqHz / p) % 10;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'vfo-digit' + (idx < 4 && freqHz < p ? ' dim' : '');
+    b.textContent = d;
+    b.onwheel = (e) => {
+      e.preventDefault();
+      if (appState === 'decoder' || appState === 'offline') return;
+      freqHz = Math.max(100000, Math.min(2000000000, freqHz + (e.deltaY < 0 ? 1 : -1) * p));
+      renderVfo();
+      drawAll();
+    };
+    b.onclick = () => {
+      if (appState === 'decoder' || appState === 'offline') return;
+      freqHz = Math.max(100000, Math.min(2000000000, freqHz + p));
+      renderVfo();
+      drawAll();
+    };
+    host.appendChild(b);
+  });
+}
+
+function lutColor(v, mapName) {
+  v = Math.max(0, Math.min(1, v));
+  if (mapName === 'grayscale') { const g = Math.round(v * 255); return [g, g, g]; }
+  const stops = mapName === 'viridis'
+    ? [[0,18,12,48],[0.3,48,80,136],[0.6,33,156,138],[0.85,122,209,81],[1,253,231,37]]
+    : mapName === 'turbo'
+    ? [[0,30,18,59],[0.25,40,140,232],[0.5,36,209,168],[0.75,249,192,42],[1,220,40,20]]
+    : [[0,8,9,16],[0.25,46,16,88],[0.52,164,42,88],[0.78,236,138,38],[0.94,252,220,96],[1,255,252,235]];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i], b = stops[i+1];
+    if (v >= a[0] && v <= b[0]) {
+      const k = (v - a[0]) / Math.max(1e-6, b[0] - a[0]);
+      return [Math.round(a[1]+(b[1]-a[1])*k), Math.round(a[2]+(b[2]-a[2])*k), Math.round(a[3]+(b[3]-a[3])*k)];
+    }
+  }
+  return [255,255,255];
+}
+
+function drawSpectrum(canvas, centerHz, isAdsb, compact) {
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = rect.width, H = rect.height;
+  ctx.fillStyle = '#080a0d';
+  ctx.fillRect(0, 0, W, H);
+
+  const left = 46, right = 12, top = compact ? 6 : 12, axisH = 20;
+  const plotW = W - left - right;
+  const specH = compact ? H - top - axisH : Math.floor((H - top - axisH) * 0.42);
+  const wfTop = top + specH + axisH;
+  const wfH = Math.max(0, H - wfTop - 2);
+
+  // Horizontal dBFS grid
+  ctx.strokeStyle = '#181e27';
+  ctx.lineWidth = 1;
+  ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillStyle = '#6e7888';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  const minDb = -115, maxDb = -15;
+  for (let i = 0; i <= 4; i++) {
+    const y = top + (specH / 4) * i;
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + plotW, y); ctx.stroke();
+    ctx.fillText((maxDb - (maxDb - minDb) * (i / 4)).toFixed(0), left - 6, y);
+  }
+  ctx.save();
+  ctx.translate(10, top + specH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = 'center';
+  ctx.fillText('dBFS', 0, 0);
+  ctx.restore();
+
+  // Frequency axis
+  const spanHz = 2048000;
+  const ticks = 6;
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i <= ticks; i++) {
+    const x = left + (plotW * i) / ticks;
+    ctx.strokeStyle = i === ticks / 2 ? '#2c3646' : '#141922';
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + specH); ctx.stroke();
+    const f = centerHz - spanHz / 2 + (spanHz * i) / ticks;
+    ctx.fillStyle = i === ticks / 2 ? '#f0f2f5' : '#6e7888';
+    ctx.textAlign = i === 0 ? 'left' : i === ticks ? 'right' : 'center';
+    ctx.fillText((f / 1e6).toFixed(3), x, top + specH + axisH / 2);
+  }
+
+  if (appState === 'offline' && !compact) {
+    ctx.strokeStyle = '#252c38';
+    ctx.strokeRect(left, top, plotW, specH);
+    if (wfH > 10) ctx.strokeRect(left, wfTop, plotW, wfH);
+    return;
+  }
+
+  // Generate realistic deterministic RF bins
+  const N = 512;
+  const bins = new Float32Array(N);
+  const peakBins = new Float32Array(N);
+  const signals = isAdsb
+    ? [{ pos: 0.50, w: 0.085, amp: 34 }, { pos: 0.42, w: 0.015, amp: 14 }, { pos: 0.58, w: 0.015, amp: 12 }]
+    : [{ pos: 0.50, w: 0.018, amp: 48 }, { pos: 0.365, w: 0.011, amp: 30 }, { pos: 0.68, w: 0.008, amp: 22 }, { pos: 0.21, w: 0.032, amp: 17 }];
+
+  for (let i = 0; i < N; i++) {
+    const u = i / (N - 1);
+    let db = -97 + Math.sin(i * 12.9898 + seed) * 2.1 + Math.cos(i * 78.233) * 1.4;
+    for (const s of signals) {
+      const d = (u - s.pos) / s.w;
+      db += s.amp * Math.exp(-0.5 * d * d);
+    }
+    bins[i] = db;
+    peakBins[i] = db + 4.5 + Math.abs(Math.sin(i * 0.4)) * 3.0;
+  }
+
+  // VFO passband shading
+  const vfoX = left + plotW * 0.5;
+  const bwPx = isAdsb ? plotW * 0.22 : 22;
+  ctx.fillStyle = isAdsb ? 'rgba(232, 156, 48, 0.14)' : 'rgba(56, 189, 248, 0.14)';
+  ctx.fillRect(vfoX - bwPx / 2, top, bwPx, specH);
+  ctx.strokeStyle = isAdsb ? '#e89c30' : '#38bdf8';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(vfoX, top); ctx.lineTo(vfoX, top + specH); ctx.stroke();
+
+  // VFO tag
+  ctx.fillStyle = isAdsb ? '#e89c30' : '#14181f';
+  ctx.strokeStyle = isAdsb ? '#e89c30' : '#38bdf8';
+  const tagTxt = isAdsb ? 'ADS-B · 1090ES' : 'VFO 1 · NFM';
+  const tw = ctx.measureText(tagTxt).width + 12;
+  ctx.fillRect(vfoX - tw / 2, top + 3, tw, 16);
+  ctx.strokeRect(vfoX - tw / 2, top + 3, tw, 16);
+  ctx.fillStyle = isAdsb ? '#0d1014' : '#f0f2f5';
+  ctx.textAlign = 'center';
+  ctx.fillText(tagTxt, vfoX, top + 11);
+
+  if (!isAdsb && !compact) {
+    // VFO 2 secondary marker
+    const x2 = left + plotW * 0.365;
+    ctx.fillStyle = 'rgba(45, 212, 191, 0.12)';
+    ctx.fillRect(x2 - 8, top, 16, specH);
+    ctx.strokeStyle = '#2dd4bf';
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(x2, top); ctx.lineTo(x2, top + specH); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#0d1014'; ctx.fillRect(x2 - 34, top + 3, 68, 16);
+    ctx.strokeRect(x2 - 34, top + 3, 68, 16);
+    ctx.fillStyle = '#2dd4bf'; ctx.fillText('VFO 2 · NFM', x2, top + 11);
+  }
+
+  // Squelch line
+  if (!isAdsb) {
+    const sqlY = top + specH - ((-74 - minDb) / (maxDb - minDb)) * specH;
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(left, sqlY); ctx.lineTo(left + plotW, sqlY); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#fbbf24'; ctx.textAlign = 'left';
+    ctx.fillText('SQL -74', left + 6, sqlY - 6);
+  }
+
+  // Peak hold trace
+  if (showPeak) {
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(232, 156, 48, 0.55)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < N; i++) {
+      const x = left + (i / (N - 1)) * plotW;
+      const y = top + specH - Math.max(0, Math.min(1, (peakBins[i] - minDb) / (maxDb - minDb))) * specH;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // Main live trace
+  ctx.beginPath();
+  ctx.moveTo(left, top + specH);
+  for (let i = 0; i < N; i++) {
+    const x = left + (i / (N - 1)) * plotW;
+    const y = top + specH - Math.max(0, Math.min(1, (bins[i] - minDb) / (maxDb - minDb))) * specH;
+    ctx.lineTo(x, y);
+  }
+  ctx.lineTo(left + plotW, top + specH);
+  ctx.closePath();
+  ctx.fillStyle = isAdsb ? 'rgba(232,156,48,0.12)' : 'rgba(56,189,248,0.12)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.strokeStyle = isAdsb ? '#f5b85c' : '#38bdf8';
+  ctx.lineWidth = 1.4;
+  for (let i = 0; i < N; i++) {
+    const x = left + (i / (N - 1)) * plotW;
+    const y = top + specH - Math.max(0, Math.min(1, (bins[i] - minDb) / (maxDb - minDb))) * specH;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // Waterfall
+  if (wfH > 10) {
+    const wfW = Math.floor(plotW);
+    const wfRows = Math.floor(wfH);
+    const img = ctx.createImageData(wfW, wfRows);
+    const data = img.data;
+    for (let y = 0; y < wfRows; y++) {
+      const burst = isAdsb ? ((y % 19 < 2) ? 1.1 : 0.25) : 1.0;
+      const fmMod = Math.sin(y * 0.22) * 0.004;
+      for (let x = 0; x < wfW; x++) {
+        const u = x / (wfW - 1) + fmMod;
+        let db = -99 + ((x * 37 + y * 91) % 17) * 0.35;
+        for (const s of signals) {
+          const d = (u - s.pos) / s.w;
+          db += s.amp * burst * Math.exp(-0.5 * d * d);
+        }
+        const norm = (db - minDb) / (maxDb - minDb);
+        const [r, g, b] = lutColor(norm, cmap);
+        const idx = (y * wfW + x) * 4;
+        data[idx] = r; data[idx+1] = g; data[idx+2] = b; data[idx+3] = 255;
+      }
+    }
+    const tmp = document.createElement('canvas');
+    tmp.width = wfW; tmp.height = wfRows;
+    tmp.getContext('2d').putImageData(img, 0, 0);
+    ctx.drawImage(tmp, left, wfTop, plotW, wfH);
+
+    // Caliper box
+    if (showCaliper) {
+      const cx = left + plotW * 0.45, cw = plotW * 0.10, cy = wfTop + 26, ch = 90;
+      ctx.strokeStyle = '#fbbf24'; ctx.setLineDash([4, 3]); ctx.strokeRect(cx, cy, cw, ch); ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(13,16,20,0.9)'; ctx.fillRect(cx + cw + 6, cy, 152, 22);
+      ctx.strokeStyle = '#fbbf24'; ctx.strokeRect(cx + cw + 6, cy, 152, 22);
+      ctx.fillStyle = '#fbbf24'; ctx.textAlign = 'left'; ctx.fillText('Δf 204.8 kHz · Δt 3.0 s', cx + cw + 12, cy + 11);
+    }
+
+    ctx.strokeStyle = '#252c38';
+    ctx.strokeRect(left, wfTop, plotW, wfH);
+    ctx.fillStyle = '#6e7888'; ctx.textAlign = 'right'; ctx.fillText('WF', left - 6, wfTop + 8);
+  }
+  ctx.strokeStyle = '#252c38';
+  ctx.strokeRect(left, top, plotW, specH);
+}
+
+function drawTacticalMap(canvas, showSat) {
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = rect.width, H = rect.height;
+
+  // Deep nautical dark basemap
+  ctx.fillStyle = '#090f17';
+  ctx.fillRect(0, 0, W, H);
+
+  // Stylized Iberian peninsula land polygon (offline vector)
+  ctx.fillStyle = '#121a26';
+  ctx.strokeStyle = '#243247';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(W*0.18, H*0.24); ctx.lineTo(W*0.48, H*0.21); ctx.lineTo(W*0.74, H*0.27);
+  ctx.lineTo(W*0.80, H*0.36); ctx.lineTo(W*0.69, H*0.58); ctx.lineTo(W*0.62, H*0.78);
+  ctx.lineTo(W*0.37, H*0.82); ctx.lineTo(W*0.21, H*0.72); ctx.lineTo(W*0.17, H*0.46);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+
+  // Subtle lat/lon grid
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.06)';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 8; i++) {
+    ctx.beginPath(); ctx.moveTo((W/8)*i, 0); ctx.lineTo((W/8)*i, H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, (H/6)*i); ctx.lineTo(W, (H/6)*i); ctx.stroke();
+  }
+
+  // QTH + Range Rings (50, 100, 200 km)
+  const qx = W * 0.48, qy = H * 0.50;
+  const rUnit = Math.min(W, H) * 0.14;
+  [1, 2, 3].forEach((m, idx) => {
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.arc(qx, qy, rUnit * m, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#6e7888'; ctx.font = '10px ui-monospace, monospace'; ctx.textAlign = 'center';
+    ctx.fillText(['50 km','100 km','200 km'][idx], qx, qy - rUnit * m + 12);
+  });
+
+  // Meteor satellite ground track + footprint
+  if (showSat) {
+    ctx.strokeStyle = 'rgba(168, 85, 247, 0.75)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(W * 0.62, 0);
+    ctx.quadraticCurveTo(W * 0.44, H * 0.46, W * 0.30, H);
+    ctx.stroke();
+
+    const sx = W * 0.41, sy = H * 0.34;
+    ctx.fillStyle = 'rgba(168, 85, 247, 0.10)';
+    ctx.strokeStyle = 'rgba(168, 85, 247, 0.45)';
+    ctx.beginPath(); ctx.arc(sx, sy, Math.min(W,H)*0.24, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#a855f7'; ctx.fillRect(sx - 5, sy - 5, 10, 10);
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.2; ctx.strokeRect(sx - 5, sy - 5, 10, 10);
+    ctx.fillStyle = '#f0f2f5'; ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left';
+    ctx.fillText('METEOR M2-4 (49m)', sx + 10, sy + 4);
+  }
+
+  // QTH Marker
+  ctx.fillStyle = '#e89c30';
+  ctx.beginPath(); ctx.arc(qx, qy, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#0d1014'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = '#f5b85c'; ctx.font = '700 10px ui-monospace, monospace'; ctx.textAlign = 'left';
+  ctx.fillText('QTH IN80dk', qx + 8, qy + 3);
+
+  // Sample Aircraft Markers
+  const planes = [
+    { id: 'IBE3412', fl: 'FL360', dx: 0.55, dy: -0.45, hdg: 42, sel: true },
+    { id: 'VLG2104', fl: 'FL288', dx: 0.72, dy: 0.68, hdg: 118 },
+    { id: 'RYR48K', fl: 'FL341', dx: -1.48, dy: -0.68, hdg: 295 },
+    { id: 'DLH1123', fl: 'FL370', dx: 0.68, dy: -1.55, hdg: 58 },
+    { id: 'ANE8742', fl: 'FL195', dx: -0.18, dy: 1.85, hdg: 162 },
+    { id: 'TAP1021', fl: 'FL312', dx: -2.25, dy: 0.25, hdg: 255 },
+  ];
+  planes.forEach((p) => {
+    const px = qx + p.dx * rUnit, py = qy + p.dy * rUnit;
+    // Trail
+    const rad = (p.hdg - 90) * Math.PI / 180;
+    ctx.strokeStyle = p.sel ? 'rgba(232,156,48,0.65)' : 'rgba(56,189,248,0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px - Math.cos(rad)*28, py - Math.sin(rad)*28); ctx.stroke();
+
+    // Plane arrow
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate((p.hdg) * Math.PI / 180);
+    ctx.fillStyle = p.sel ? '#e89c30' : '#38bdf8';
+    ctx.beginPath();
+    ctx.moveTo(0, -8); ctx.lineTo(6, 6); ctx.lineTo(0, 3); ctx.lineTo(-6, 6); ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Label pill
+    const lbl = p.id + ' ' + p.fl;
+    ctx.font = '600 10px ui-monospace, monospace';
+    const w = ctx.measureText(lbl).width + 8;
+    ctx.fillStyle = p.sel ? 'rgba(232,156,48,0.92)' : 'rgba(13,16,20,0.85)';
+    ctx.fillRect(px + 9, py - 8, w, 16);
+    ctx.strokeStyle = p.sel ? '#f5b85c' : '#2c3646';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px + 9, py - 8, w, 16);
+    ctx.fillStyle = p.sel ? '#0d1014' : '#f0f2f5';
+    ctx.textAlign = 'left';
+    ctx.fillText(lbl, px + 13, py + 3);
+  });
+
+  if (showSat) {
+    // Sample APRS dots
+    [{ id: 'EA4JGC-9', dx: -0.45, dy: 0.42 }, { id: 'ED4YAA-3', dx: 1.4, dy: -0.25 }].forEach(s => {
+      const sx = qx + s.dx * rUnit, sy = qy + s.dy * rUnit;
+      ctx.fillStyle = '#2dd4bf'; ctx.beginPath(); ctx.arc(sx, sy, 4, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#2dd4bf'; ctx.font = '10px ui-monospace, monospace'; ctx.fillText(s.id, sx + 7, sy + 3);
+    });
+  }
+}
+
+function showView(viewId) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  document.getElementById('view-' + viewId).classList.add('active');
+  document.querySelectorAll('#wsTabs button').forEach(b => b.classList.toggle('active', b.dataset.view === viewId));
+  requestAnimationFrame(drawAll);
+}
+
+function setAppState(next) {
+  appState = next;
+  document.querySelectorAll('.sample-bar button').forEach(b => b.classList.toggle('active', b.dataset.state === next));
+  const lockStrip = document.getElementById('lockStrip');
+  const errStrip = document.getElementById('errStrip');
+  const vfoWell = document.getElementById('vfoWell');
+  const liveBadge = document.getElementById('liveBadge');
+  const liveText = document.getElementById('liveText');
+  const scopeOffline = document.getElementById('scopeOffline');
+  const decBadge = document.getElementById('decBadge');
+
+  lockStrip.classList.remove('show');
+  errStrip.classList.remove('show');
+  vfoWell.classList.remove('locked');
+  scopeOffline.classList.remove('show');
+  liveBadge.className = 'pill pill-live';
+  liveText.textContent = 'LIVE';
+  decBadge.textContent = '';
+
+  if (next === 'radio') {
+    freqHz = 145775000;
+    document.getElementById('meterDbfs').textContent = '-54.2 dBFS';
+    document.getElementById('meterSnr').textContent = '21 dB';
+    document.getElementById('meterFill').style.width = '55%';
+    document.getElementById('sbPeak').textContent = '-41.8';
+    document.getElementById('sbFloor').textContent = '-96.4 dBFS';
+    document.getElementById('sbSnr').textContent = '21.2 dB';
+    document.getElementById('sbFs').textContent = '2.048 MSPS';
+    document.getElementById('sbBin').textContent = '1000 Hz/bin';
+    document.getElementById('sbLink').textContent = '148 KB/s · 14 ms';
+    document.getElementById('sbRigctl').textContent = 'rigctl :4532';
+    showView('radio');
+  } else if (next === 'decoder') {
+    freqHz = 1090000000;
+    lockStrip.classList.add('show');
+    vfoWell.classList.add('locked');
+    decBadge.textContent = '●1';
+    document.getElementById('meterDbfs').textContent = '-61.8 dBFS';
+    document.getElementById('meterSnr').textContent = '18 dB';
+    document.getElementById('meterFill').style.width = '48%';
+    document.getElementById('sbPeak').textContent = '-51.2';
+    document.getElementById('sbFloor').textContent = '-98.0 dBFS';
+    document.getElementById('sbSnr').textContent = '18.4 dB';
+    document.getElementById('sbFs').textContent = '2.048 MSPS';
+    document.getElementById('sbBin').textContent = '1000 Hz/bin';
+    document.getElementById('sbLink').textContent = '148 KB/s · 14 ms';
+    document.getElementById('sbRigctl').textContent = 'rigctl :4532';
+    showView('decoders');
+  } else if (next === 'map') {
+    freqHz = 1090000000;
+    lockStrip.classList.add('show');
+    vfoWell.classList.add('locked');
+    decBadge.textContent = '●1';
+    document.getElementById('meterDbfs').textContent = '-61.8 dBFS';
+    document.getElementById('meterSnr').textContent = '18 dB';
+    document.getElementById('meterFill').style.width = '48%';
+    showView('map');
+  } else if (next === 'offline') {
+    errStrip.classList.add('show');
+    scopeOffline.classList.add('show');
+    liveBadge.className = 'pill pill-danger';
+    liveText.textContent = 'OFFLINE';
+    document.getElementById('meterDbfs').textContent = '— dBFS';
+    document.getElementById('meterSnr').textContent = '—';
+    document.getElementById('meterFill').style.width = '0%';
+    document.getElementById('sbPeak').textContent = '—';
+    document.getElementById('sbFloor').textContent = '— dBFS';
+    document.getElementById('sbSnr').textContent = '—';
+    document.getElementById('sbFs').textContent = '—';
+    document.getElementById('sbBin').textContent = '—';
+    document.getElementById('sbLink').textContent = '0 KB/s · —';
+    document.getElementById('sbRigctl').textContent = 'rigctl —';
+    showView('radio');
+  }
+  updateDecoderTags();
+  renderVfo();
+  requestAnimationFrame(drawAll);
+}
+
+function updateDecoderTags() {
+  document.querySelectorAll('#decRail .dec-row').forEach(row => {
+    const dec = row.dataset.dec;
+    const f = Number(row.dataset.freq);
+    const tag = row.querySelector('.tag');
+    if (row.classList.contains('oor')) return;
+    if ((appState === 'decoder' || appState === 'map') && dec === 'adsb') {
+      tag.className = 'tag tag-on'; tag.textContent = 'ON · 6';
+    } else if (Math.abs(f - freqHz) <= 860000) {
+      tag.className = 'tag tag-span'; tag.textContent = 'IN SPAN';
+    } else {
+      tag.className = 'tag tag-retune'; tag.textContent = 'RETUNE';
+    }
+  });
+}
+
+function drawAll() {
+  drawSpectrum(document.getElementById('mainScope'), freqHz, false, false);
+  drawSpectrum(document.getElementById('decMiniScope'), 1090000000, true, true);
+  drawTacticalMap(document.getElementById('decMap'), false);
+  drawTacticalMap(document.getElementById('fullMap'), true);
+}
+
+// Event wiring
+document.querySelectorAll('#wsTabs button').forEach(b => b.onclick = () => showView(b.dataset.view));
+document.querySelectorAll('#dockTabs button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('#dockTabs button').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('.dock-pane').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    document.getElementById('dock-' + b.dataset.dock).classList.add('active');
+  };
+});
+document.querySelectorAll('.sample-bar button').forEach(b => b.onclick = () => setAppState(b.dataset.state));
+document.getElementById('releaseLockBtn').onclick = () => setAppState('radio');
+document.getElementById('reconnectBtn').onclick = () => setAppState('radio');
+document.querySelectorAll('.band-chip').forEach(c => {
+  c.onclick = () => {
+    document.querySelectorAll('.band-chip').forEach(x => x.classList.remove('active'));
+    c.classList.add('active');
+    freqHz = Number(c.dataset.f);
+    renderVfo(); drawAll();
+  };
+});
+document.querySelectorAll('#modeGrid .mode-btn').forEach(m => {
+  m.onclick = () => {
+    document.querySelectorAll('#modeGrid .mode-btn').forEach(x => x.classList.remove('active'));
+    m.classList.add('active');
+  };
+});
+document.getElementById('bwSlider').oninput = (e) => {
+  const txt = (Number(e.target.value) / 1000).toFixed(1) + ' kHz';
+  document.getElementById('bwVal').textContent = txt;
+  document.getElementById('bwReadout').textContent = txt;
+};
+document.getElementById('cmapSel').onchange = (e) => { cmap = e.target.value; drawAll(); };
+document.getElementById('peakBtn').onclick = (e) => { showPeak = !showPeak; e.target.classList.toggle('btn-active', showPeak); drawAll(); };
+document.getElementById('caliperBtn').onclick = (e) => { showCaliper = !showCaliper; e.target.classList.toggle('btn-active', showCaliper); drawAll(); };
+document.getElementById('freezeBtn').onclick = (e) => { frozen = !frozen; e.target.classList.toggle('btn-active', frozen); };
+document.getElementById('muteBtn').onclick = (e) => { muted = !muted; e.target.textContent = muted ? '🔇 Muted' : '🔊 75%'; e.target.classList.toggle('btn-active', muted); };
+document.getElementById('themeBtn').onclick = () => {
+  const el = document.documentElement;
+  el.dataset.theme = el.dataset.theme === 'dark' ? 'light' : 'dark';
+};
+function closePalette() { document.getElementById('paletteModal').classList.remove('open'); }
+document.getElementById('paletteBtn').onclick = () => {
+  document.getElementById('paletteModal').classList.add('open');
+  document.getElementById('paletteInput').focus();
+};
+window.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    document.getElementById('paletteModal').classList.toggle('open');
+  } else if (e.key === 'Escape') {
+    closePalette();
+  } else if (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && appState === 'radio') {
+    e.preventDefault();
+    freqHz += (e.key === 'ArrowRight' ? 1 : -1) * 125000;
+    renderVfo(); drawAll();
+  }
+});
+window.addEventListener('resize', drawAll);
+
+// Init from query params (?state=radio|decoder|map|offline&theme=dark|light)
+const params = new URLSearchParams(window.location.search);
+if (params.get('theme') === 'light') document.documentElement.dataset.theme = 'light';
+setAppState(params.get('state') || 'radio');
+</script>
+</body>
+</html>

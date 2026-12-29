@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>CQ Studio — Field (Phone & ROG Ally UI v2 Mockup)</title>
+<style>
+  :root {
+    --bg-chassis: #0b0e12;
+    --bg-panel: #141820;
+    --bg-panel-alt: #10141b;
+    --bg-well: #080a0e;
+    --bg-hover: #1d232e;
+    --border: #262e3c;
+    --border-strong: #394458;
+    --ink-primary: #f0f2f5;
+    --ink-secondary: #a4aebd;
+    --ink-muted: #6e7888;
+    --accent: #e89c30;
+    --accent-soft: rgba(232, 156, 48, 0.16);
+    --accent-ink: #f5b85c;
+    --rf-cyan: #38bdf8;
+    --ok: #4ade80;
+    --ok-soft: rgba(74, 222, 128, 0.14);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.16);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.16);
+    --scope-bg: #07090c;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%; width: 100%; overflow: hidden;
+    background: var(--bg-chassis); color: var(--ink-primary);
+    font-family: var(--font-sans); font-size: 13px; line-height: 1.35;
+    -webkit-font-smoothing: antialiased; user-select: none;
+  }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  .app { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+
+  /* TOP BAR */
+  .topbar {
+    height: 46px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+    background: var(--bg-panel); border-bottom: 1px solid var(--border);
+  }
+  .pi-link {
+    display: inline-flex; align-items: center; gap: 5px; font-family: var(--font-mono); font-size: 11px;
+    color: var(--ink-secondary); white-space: nowrap; min-width: 0;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
+  .dot.off { background: var(--danger); }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px;
+    border-radius: 999px; font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+    border: 1px solid var(--border); background: var(--bg-well); color: var(--ink-secondary); white-space: nowrap;
+  }
+  .pill-lock { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+  .pill-live { border-color: rgba(74,222,128,0.45); background: var(--ok-soft); color: var(--ok); }
+  .pill-warn { border-color: rgba(251,191,36,0.45); background: var(--warn-soft); color: var(--warn); }
+  .pill-danger { border-color: rgba(248,113,113,0.45); background: var(--danger-soft); color: var(--danger); }
+
+  /* SAMPLE STRIP: separate slim row on phone (<900px), inline in topbar on ROG Ally (>=900px) */
+  .sample-strip {
+    height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px; background: rgba(251, 191, 36, 0.10); border-bottom: 1px solid rgba(251, 191, 36, 0.35);
+  }
+  .sample-tag { font-family: var(--font-mono); font-size: 9px; font-weight: 800; color: var(--warn); letter-spacing: 0.06em; }
+  .sample-btns { display: inline-flex; align-items: center; gap: 3px; }
+  .sample-btns button {
+    border: 0; background: transparent; color: var(--ink-secondary);
+    font-family: var(--font-mono); font-size: 10px; padding: 2px 7px; border-radius: 3px; cursor: pointer;
+  }
+  .sample-btns button.active { background: var(--warn); color: #1a1202; font-weight: 700; }
+
+  .level-sel {
+    height: 30px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border-strong);
+    background: var(--bg-well); color: var(--ink-primary); font-size: 11px; font-weight: 600;
+    margin-left: auto;
+  }
+  .ally-only { display: none; }
+
+  /* BODY SHELL */
+  .body-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .left-rail { display: none; }
+
+  .content { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+  .pane { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; }
+  .pane.active { display: flex; }
+
+  /* TOUCH CARDS & BUTTONS (>=48px) */
+  .card {
+    background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .hero-freq-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .hero-freq { font-size: 34px; font-weight: 800; letter-spacing: -0.02em; line-height: 1; }
+  .hero-unit { font-size: 14px; color: var(--ink-muted); font-weight: 600; margin-left: 4px; }
+
+  .meter-track {
+    position: relative; height: 11px; background: var(--bg-well); border-radius: 999px;
+    border: 1px solid var(--border); overflow: hidden;
+  }
+  .meter-fill { height: 100%; width: 60%; background: linear-gradient(90deg, var(--rf-cyan), var(--ok) 72%, var(--accent) 92%, var(--danger)); border-radius: 999px; }
+  .meter-meta { display: flex; justify-content: space-between; font-size: 12px; font-family: var(--font-mono); color: var(--ink-secondary); }
+  .meter-meta strong { color: var(--ink-primary); }
+
+  .mini-wf {
+    height: 136px; background: var(--scope-bg); border: 1px solid var(--border);
+    border-radius: var(--radius-md); overflow: hidden; flex-shrink: 0;
+  }
+  .mini-wf canvas { width: 100%; height: 100%; display: block; }
+
+  .tbtn {
+    min-height: 48px; padding: 0 12px; border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong); background: var(--bg-panel-alt); color: var(--ink-primary);
+    font-size: 14px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    cursor: pointer; white-space: nowrap;
+  }
+  .tbtn:active { transform: scale(0.97); }
+  .tbtn-primary { background: var(--accent); border-color: var(--accent); color: #0d1014; }
+  .tbtn-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+  .tbtn-ok { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+  .tbtn-danger { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+
+  .tune-cluster { display: grid; grid-template-columns: 52px 1fr 82px 1fr 52px; gap: 6px; }
+  .tune-cluster .tbtn { min-height: 52px; font-size: 16px; padding: 0 4px; }
+  .step-sel {
+    min-height: 52px; border-radius: var(--radius-md); border: 1px solid var(--border-strong);
+    background: var(--bg-well); color: var(--ink-primary); font-family: var(--font-mono);
+    font-size: 12px; font-weight: 700; text-align: center;
+  }
+
+  .mode-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+  .mode-grid .tbtn { min-height: 44px; font-size: 12px; font-family: var(--font-mono); padding: 0; }
+
+  .quick-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .quick-actions .tbtn { min-height: 48px; font-size: 12px; padding: 0 6px; }
+
+  .slider-card { display: none; }
+  .slider-row { display: grid; grid-template-columns: 58px 1fr 60px; align-items: center; gap: 10px; font-size: 12px; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+  .preset-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .preset {
+    min-height: 54px; padding: 8px 10px; border-radius: var(--radius-md);
+    border: 1px solid var(--border); background: var(--bg-panel); text-align: left;
+    display: flex; flex-direction: column; justify-content: center; gap: 2px; cursor: pointer;
+  }
+  .preset.active { border-color: var(--accent); background: var(--accent-soft); }
+  .preset .t { font-size: 13px; font-weight: 700; color: var(--ink-primary); }
+  .preset .s { font-family: var(--font-mono); font-size: 11px; color: var(--ink-secondary); }
+
+  /* DECODE PANE */
+  .owner-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 12px; border-radius: var(--radius-lg);
+    background: var(--accent-soft); border: 1px solid var(--accent);
+  }
+  .dec-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .dec-tile {
+    min-height: 60px; padding: 10px 12px; border-radius: var(--radius-md);
+    border: 1px solid var(--border); background: var(--bg-panel);
+    display: flex; align-items: center; justify-content: space-between; text-align: left; cursor: pointer;
+  }
+  .dec-tile.active { border-color: var(--accent); background: var(--accent-soft); }
+  .dec-tile .n { font-size: 14px; font-weight: 700; color: var(--ink-primary); }
+  .dec-tile .f { font-family: var(--font-mono); font-size: 11px; color: var(--ink-secondary); }
+
+  .feed-card {
+    flex: 1; min-height: 180px; background: var(--bg-panel); border: 1px solid var(--border);
+    border-radius: var(--radius-lg); overflow: hidden; display: flex; flex-direction: column;
+  }
+  .feed-head {
+    padding: 8px 12px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-secondary);
+  }
+  .feed-list { flex: 1; overflow-y: auto; }
+  .flight-row {
+    display: grid; grid-template-columns: 82px 1fr 64px 52px; align-items: center; gap: 6px;
+    padding: 10px 12px; border-bottom: 1px solid var(--border); font-family: var(--font-mono); font-size: 12px;
+  }
+  .flight-row.selected { background: var(--accent-soft); }
+
+  /* MAP PANE */
+  .map-box {
+    position: relative; flex: 1; min-height: 330px; border-radius: var(--radius-lg);
+    overflow: hidden; border: 1px solid var(--border); background: #090f17;
+  }
+  .map-box canvas { width: 100%; height: 100%; display: block; }
+  .map-chips {
+    position: absolute; top: 10px; left: 10px; right: 10px; display: flex; gap: 5px; flex-wrap: wrap;
+  }
+  .target-card {
+    padding: 10px 12px; background: var(--bg-panel); border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg); display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+
+  /* OFFLINE PANE */
+  .offline-panel {
+    margin: auto; width: 100%; max-width: 360px;
+    background: var(--bg-panel); border: 1px solid var(--danger); border-radius: var(--radius-lg);
+    padding: 16px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .input {
+    height: 44px; padding: 0 12px; border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong); background: var(--bg-well); color: var(--ink-primary);
+    font-family: var(--font-mono); font-size: 13px; width: 100%;
+  }
+
+  /* PORTRAIT BOTTOM NAV */
+  .bottom-nav {
+    height: 60px; flex-shrink: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+    padding: 6px 10px; background: var(--bg-panel); border-top: 1px solid var(--border);
+  }
+  .nav-btn {
+    border: 1px solid transparent; border-radius: var(--radius-md); background: transparent;
+    color: var(--ink-secondary); font-size: 11px; font-weight: 700;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer;
+  }
+  .nav-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+
+  /* GAMEPAD HINT BAR (ROG ALLY LANDSCAPE) */
+  .gp-bar { display: none; }
+
+  /* ROG ALLY LANDSCAPE (>= 900px, e.g. 1280x720) */
+  @media (min-width: 900px) {
+    .topbar { height: 44px; }
+    .ally-only { display: inline-flex; }
+    .sample-strip { height: 26px; }
+    .body-shell { flex-direction: row; }
+    .bottom-nav { display: none; }
+
+    .left-rail {
+      width: 76px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px;
+      padding: 10px 8px; background: var(--bg-panel); border-right: 1px solid var(--border);
+    }
+    .rail-btn {
+      height: 58px; border-radius: var(--radius-md); border: 1px solid transparent;
+      background: transparent; color: var(--ink-secondary); font-size: 11px; font-weight: 700;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; cursor: pointer;
+    }
+    .rail-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+    .rail-btn[data-focused="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .content { padding: 12px; overflow: hidden; }
+    .tune-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 440px; gap: 12px; }
+    .tune-left { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+    .tune-left .mini-wf { flex: 1; height: auto; min-height: 200px; }
+    .tune-right { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+    .slider-card { display: flex; }
+
+    .dec-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 380px 1fr; gap: 12px; }
+    .dec-left { display: flex; flex-direction: column; gap: 10px; }
+
+    .map-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 340px; gap: 12px; }
+
+    .gp-bar {
+      height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 12px; background: var(--bg-panel); border-top: 1px solid var(--border);
+      font-family: var(--font-mono); font-size: 11px; color: var(--ink-secondary);
+    }
+    .kbd {
+      display: inline-block; padding: 1px 5px; border-radius: 3px;
+      background: var(--bg-well); border: 1px solid var(--border-strong); color: var(--ink-primary);
+      font-weight: 700; margin-right: 3px;
+    }
+  }
+
+  /* GAMEPAD MAP MODAL */
+  .modal-bg {
+    position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.65); padding: 16px;
+  }
+  .modal-bg.open { display: flex; }
+  .gp-modal {
+    width: 560px; max-width: 100%; background: var(--bg-panel); border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg); padding: 14px;
+  }
+  .gp-modal table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 10px; }
+  .gp-modal th, .gp-modal td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  .gp-modal th { color: var(--ink-muted); font-size: 10px; text-transform: uppercase; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- COMPACT FIELD TOPBAR -->
+  <header class="topbar">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="26" height="26" style="flex-shrink:0;" role="img" aria-label="CQ">
+      <rect width="128" height="128" rx="28" fill="#0d1014"/>
+      <g transform="translate(3.09 3.09) scale(0.94)">
+        <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+        <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+      </g>
+    </svg>
+
+    <div class="pi-link">
+      <span class="dot" id="piDot"></span>
+      <span id="piStats">Pi · 42 KB/s · 18ms</span>
+    </div>
+
+    <span class="pill pill-live ally-only">THIN</span>
+    <span class="pill pill-live" id="ownerPill">RADIO</span>
+    <span class="pill ally-only" style="color:var(--rf-cyan);border-color:rgba(56,189,248,0.4);">XINPUT · RADIO (L3)</span>
+
+    <select class="level-sel" aria-label="Level" onchange="if(this.value==='full')location.href='full.html';if(this.value==='simple')location.href='simple.html';">
+      <option value="field" selected>Field</option>
+      <option value="simple">Simple</option>
+      <option value="full">Full</option>
+    </select>
+  </header>
+
+  <!-- SAMPLE STATE STRIP -->
+  <div class="sample-strip" role="region" aria-label="Mockup sample state">
+    <span class="sample-tag">SAMPLE DATA</span>
+    <div class="sample-btns">
+      <button type="button" data-state="radio" class="active">Tune</button>
+      <button type="button" data-state="decoder">ADS-B</button>
+      <button type="button" data-state="map">Map</button>
+      <button type="button" data-state="offline">Offline</button>
+    </div>
+  </div>
+
+  <div class="body-shell">
+    <!-- ROG ALLY LEFT RAIL -->
+    <nav class="left-rail" id="allyRail">
+      <button type="button" class="rail-btn active" data-tab="radio" data-focused="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
+        <span>Tune</span>
+      </button>
+      <button type="button" class="rail-btn" data-tab="decoder">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span>Decode</span>
+      </button>
+      <button type="button" class="rail-btn" data-tab="map">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
+        <span>Map</span>
+      </button>
+      <div style="flex:1;"></div>
+      <button type="button" class="rail-btn" id="railRec" onclick="this.classList.toggle('active')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="color:var(--danger);"><circle cx="12" cy="12" r="7"/></svg>
+        <span>IQ</span>
+      </button>
+      <button type="button" class="rail-btn" onclick="document.getElementById('gpModal').classList.add('open')">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="4"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><circle cx="15.5" cy="11" r="0.8" fill="currentColor"/><circle cx="17.5" cy="13" r="0.8" fill="currentColor"/></svg>
+        <span>Pad</span>
+      </button>
+    </nav>
+
+    <main class="content">
+      <!-- PANE 1: TUNE -->
+      <section class="pane active" id="pane-radio">
+        <div class="tune-split">
+          <div class="tune-left">
+            <div class="card">
+              <div class="hero-freq-row">
+                <div><span class="hero-freq mono" id="heroFreq">145.775</span><span class="hero-unit mono">MHz</span></div>
+                <span class="pill pill-live" id="heroMode">NFM</span>
+              </div>
+              <div class="meter-track"><div class="meter-fill"></div></div>
+              <div class="meter-meta">
+                <span><strong>-52.6 dBFS</strong></span>
+                <span>SNR <strong style="color:var(--ok);">22.4 dB</strong></span>
+                <span>Gain <strong id="gainReadout">32 dB</strong></span>
+              </div>
+            </div>
+
+            <div class="mini-wf">
+              <canvas id="fieldScope"></canvas>
+            </div>
+          </div>
+
+          <div class="tune-right">
+            <div class="tune-cluster">
+              <button type="button" class="tbtn" onclick="step(-50000)" aria-label="Seek prev">⏮</button>
+              <button type="button" class="tbtn" onclick="step(-12500)">−</button>
+              <select class="step-sel" id="fieldStep">
+                <option value="1000">1k</option>
+                <option value="12500" selected>12.5k</option>
+                <option value="25000">25k</option>
+                <option value="100000">100k</option>
+              </select>
+              <button type="button" class="tbtn" onclick="step(12500)">+</button>
+              <button type="button" class="tbtn" onclick="step(50000)" aria-label="Seek next">⏭</button>
+            </div>
+
+            <div class="mode-grid" id="fieldModes">
+              <button type="button" class="tbtn tbtn-active">NFM</button>
+              <button type="button" class="tbtn">WFM</button>
+              <button type="button" class="tbtn">AM</button>
+              <button type="button" class="tbtn">USB</button>
+              <button type="button" class="tbtn">LSB</button>
+              <button type="button" class="tbtn">CW</button>
+            </div>
+
+            <div class="quick-actions">
+              <button type="button" class="tbtn tbtn-ok" id="fPlay">LIVE</button>
+              <button type="button" class="tbtn tbtn-active" id="fAudio">Audio</button>
+              <button type="button" class="tbtn tbtn-active" id="fSql">SQL -72</button>
+              <button type="button" class="tbtn tbtn-danger" id="fRec">● IQ</button>
+            </div>
+
+            <!-- Landscape-only compact Gain & Squelch faders -->
+            <div class="card slider-card" style="padding:10px 12px;gap:8px;">
+              <div class="slider-row">
+                <span style="color:var(--ink-secondary);">RF Gain</span>
+                <input type="range" min="0" max="49" value="32" oninput="document.getElementById('gSlVal').textContent=this.value+' dB';document.getElementById('gainReadout').textContent=this.value+' dB'" />
+                <span class="mono" style="text-align:right;" id="gSlVal">32 dB</span>
+              </div>
+              <div class="slider-row">
+                <span style="color:var(--ink-secondary);">Squelch</span>
+                <input type="range" min="-120" max="-10" value="-72" oninput="document.getElementById('sSlVal').textContent=this.value+' dB'" />
+                <span class="mono" style="text-align:right;" id="sSlVal">-72 dB</span>
+              </div>
+            </div>
+
+            <div class="preset-grid">
+              <button type="button" class="preset active" onclick="jump(145775000,'NFM')"><span class="t">R7 Madrid</span><span class="s">145.775 · NFM</span></button>
+              <button type="button" class="preset" onclick="jump(144800000,'NFM')"><span class="t">APRS EU</span><span class="s">144.800 · NFM</span></button>
+              <button type="button" class="preset" onclick="jump(121500000,'AM')"><span class="t">Air Guard</span><span class="s">121.500 · AM</span></button>
+              <button type="button" class="preset" onclick="jump(99900000,'WFM')"><span class="t">FM Local</span><span class="s">99.900 · WFM</span></button>
+              <button type="button" class="preset" onclick="jump(137900000,'NFM')"><span class="t">Meteor N2-4</span><span class="s">137.900 · LRPT</span></button>
+              <button type="button" class="preset" onclick="jump(446006250,'NFM')"><span class="t">PMR446 Ch1</span><span class="s">446.006 · NFM</span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANE 2: DECODE -->
+      <section class="pane" id="pane-decoder">
+        <div class="dec-split">
+          <div class="dec-left">
+            <div class="owner-bar">
+              <div>
+                <div style="font-size:12px;font-weight:800;color:var(--accent-ink);">● ADS-B OWNS TUNER</div>
+                <div class="mono" style="font-size:11px;color:var(--ink-primary);">1090.000 MHz · Audio paused</div>
+              </div>
+              <button type="button" class="tbtn tbtn-primary" style="min-height:40px;font-size:12px;" onclick="setState('radio')">Stop → 145.775</button>
+            </div>
+
+            <div class="dec-grid">
+              <button type="button" class="dec-tile active"><div><div class="n">ADS-B</div><div class="f">1090.0 MHz</div></div><span class="pill pill-live">ON · 6</span></button>
+              <button type="button" class="dec-tile"><div><div class="n">AIS</div><div class="f">162.0 MHz</div></div><span class="pill">RETUNE</span></button>
+              <button type="button" class="dec-tile"><div><div class="n">APRS</div><div class="f">144.8 MHz</div></div><span class="pill">RETUNE</span></button>
+              <button type="button" class="dec-tile"><div><div class="n">Meteor</div><div class="f">137.9 MHz</div></div><span class="pill">49m</span></button>
+              <button type="button" class="dec-tile"><div><div class="n">LoRa</div><div class="f">868.1 MHz</div></div><span class="pill">SF7</span></button>
+              <button type="button" class="dec-tile"><div><div class="n">ACARS</div><div class="f">131.7 MHz</div></div><span class="pill">RETUNE</span></button>
+            </div>
+          </div>
+
+          <div class="feed-card">
+            <div class="feed-head">
+              <span>ADS-B · 6 Aircraft (Sample)</span>
+              <span class="mono" style="color:var(--ok);">412 msg · 0 drops</span>
+            </div>
+            <div class="feed-list">
+              <div class="flight-row selected"><strong>IBE3412</strong><span>FL360 · 458 kt</span><span>29 km</span><span style="color:var(--ok);">1s</span></div>
+              <div class="flight-row"><strong>VLG2104</strong><span>FL288 · 426 kt</span><span>44 km</span><span style="color:var(--ok);">2s</span></div>
+              <div class="flight-row"><strong>RYR48K</strong><span>FL341 · 441 kt</span><span>62 km</span><span style="color:var(--ok);">3s</span></div>
+              <div class="flight-row"><strong>DLH1123</strong><span>FL370 · 462 kt</span><span>79 km</span><span>6s</span></div>
+              <div class="flight-row"><strong>ANE8742</strong><span>FL195 · 342 kt</span><span>94 km</span><span>11s</span></div>
+              <div class="flight-row"><strong>TAP1021</strong><span>FL312 · 438 kt</span><span>118 km</span><span style="color:var(--ink-muted);">19s</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANE 3: MAP -->
+      <section class="pane" id="pane-map">
+        <div class="map-split">
+          <div class="map-box">
+            <div class="map-chips">
+              <span class="pill pill-warn">SAMPLE</span>
+              <span class="pill pill-lock">ADS-B (6)</span>
+              <span class="pill">APRS (2)</span>
+              <span class="pill">Meteor</span>
+              <span class="pill" style="margin-left:auto;">QTH IN80dk</span>
+            </div>
+            <canvas id="fieldMap"></canvas>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div class="target-card">
+              <div>
+                <div class="mono" style="font-size:15px;font-weight:800;">IBE3412</div>
+                <div class="mono" style="font-size:11px;color:var(--ink-secondary);">FL360 · 458 kt · Hdg 042°</div>
+              </div>
+              <div class="mono" style="text-align:right;">
+                <div style="font-weight:700;color:var(--accent-ink);">29.4 km</div>
+                <div style="font-size:11px;color:var(--ink-secondary);">Brg 048°</div>
+              </div>
+            </div>
+            <div class="feed-card" style="min-height:140px;">
+              <div class="feed-head"><span>Nearest Tracks</span><span class="mono">ADS-B</span></div>
+              <div class="feed-list">
+                <div class="flight-row selected"><strong>IBE3412</strong><span>FL360</span><span>29 km</span><span>048°</span></div>
+                <div class="flight-row"><strong>VLG2104</strong><span>FL288</span><span>44 km</span><span>132°</span></div>
+                <div class="flight-row"><strong>RYR48K</strong><span>FL341</span><span>62 km</span><span>310°</span></div>
+                <div class="flight-row"><strong>DLH1123</strong><span>FL370</span><span>79 km</span><span>025°</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANE 4: OFFLINE / ERROR -->
+      <section class="pane" id="pane-offline">
+        <div class="offline-panel">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <strong class="mono" style="font-size:14px;">Pi Unreachable</strong>
+            <span class="pill pill-danger">RETRY 4s</span>
+          </div>
+          <div class="mono" style="font-size:12px;color:var(--danger);">ws://192.0.2.30:5259 · Timeout</div>
+          <input class="input" value="ws://192.0.2.30:5259" aria-label="Pi WebSocket URL" />
+          <input class="input" type="password" placeholder="Access token" aria-label="Token" />
+          <button type="button" class="tbtn tbtn-primary" onclick="setState('radio')">Reconnect Now</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- PORTRAIT BOTTOM NAV (PHONE 390x844) -->
+  <nav class="bottom-nav" id="phoneNav">
+    <button type="button" class="nav-btn active" data-tab="radio">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
+      <span>Tune</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="decoder">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>Decode</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="map">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
+      <span>Map</span>
+    </button>
+  </nav>
+
+  <!-- ROG ALLY GAMEPAD HINT BAR (1280x720) -->
+  <footer class="gp-bar">
+    <div>
+      <span class="kbd">LB/RB</span>View
+      <span class="kbd" style="margin-left:10px;">LS/D-Pad</span>Tune
+      <span class="kbd" style="margin-left:10px;">LT/RT</span>Seek
+      <span class="kbd" style="margin-left:10px;">A</span>Start/Stop
+      <span class="kbd" style="margin-left:10px;">B</span>Mute/Back
+      <span class="kbd" style="margin-left:10px;">X</span>Mode
+      <span class="kbd" style="margin-left:10px;">Y</span>Decode
+    </div>
+    <div>
+      <span class="kbd">L3</span>UI Focus
+      <span class="kbd" style="margin-left:8px;">R3</span>Controls
+    </div>
+  </footer>
+</div>
+
+<!-- GAMEPAD MAP MODAL -->
+<div class="modal-bg" id="gpModal" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="gp-modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong>ROG Ally / Xbox XInput Map</strong>
+      <button type="button" class="tbtn" style="min-height:32px;font-size:12px;" onclick="document.getElementById('gpModal').classList.remove('open')">Close</button>
+    </div>
+    <table class="mono">
+      <thead><tr><th>Control</th><th>Radio Mode</th><th>UI Focus (L3)</th></tr></thead>
+      <tbody>
+        <tr><td>L-Stick X / D-Pad ◄►</td><td>Fine / step frequency</td><td>Focus Left / Right</td></tr>
+        <tr><td>L-Stick Y / R-Stick Y</td><td>Volume / RF Gain</td><td>Focus Up / Down · Scroll</td></tr>
+        <tr><td>LT / RT</td><td>Seek Prev / Next</td><td>Seek Prev / Next</td></tr>
+        <tr><td>LB / RB</td><td>Switch Tune / Decode / Map</td><td>Switch Tab</td></tr>
+        <tr><td>A / B</td><td>Start-Stop / Mute-Stop Decoder</td><td>Activate / Back</td></tr>
+        <tr><td>X / Y</td><td>Cycle Mode / Toggle Decoder</td><td>Cycle Mode / Bookmark</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+let freqHz = 145775000;
+
+function drawFieldScope() {
+  const c = document.getElementById('fieldScope');
+  const r = c.getBoundingClientRect();
+  if (r.width < 10 || r.height < 10) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+  const ctx = c.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = r.width, H = r.height;
+  ctx.fillStyle = '#07090c'; ctx.fillRect(0, 0, W, H);
+  const specH = Math.floor(H * 0.45), wfTop = specH + 16, wfH = H - wfTop;
+
+  ctx.strokeStyle = '#181e28'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, specH * 0.5); ctx.lineTo(W, specH * 0.5); ctx.stroke();
+  ctx.font = '10px ui-monospace, monospace'; ctx.fillStyle = '#6e7888';
+  ctx.fillText(((freqHz - 1024000)/1e6).toFixed(2), 6, specH + 11);
+  ctx.textAlign = 'center'; ctx.fillStyle = '#f0f2f5'; ctx.fillText((freqHz/1e6).toFixed(3) + ' MHz', W/2, specH + 11);
+  ctx.textAlign = 'right'; ctx.fillStyle = '#6e7888'; ctx.fillText(((freqHz + 1024000)/1e6).toFixed(2), W - 6, specH + 11);
+  ctx.textAlign = 'left';
+
+  ctx.fillStyle = 'rgba(232,156,48,0.16)'; ctx.fillRect(W/2 - 12, 0, 24, specH);
+  ctx.strokeStyle = '#e89c30'; ctx.beginPath(); ctx.moveTo(W/2, 0); ctx.lineTo(W/2, specH); ctx.stroke();
+
+  const N = 220;
+  ctx.beginPath(); ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.6;
+  for (let i = 0; i < N; i++) {
+    const u = i / (N - 1);
+    const db = -95 + Math.sin(i * 15) * 2 + 44 * Math.exp(-0.5 * Math.pow((u - 0.5)/0.022, 2)) + 24 * Math.exp(-0.5 * Math.pow((u - 0.31)/0.015, 2));
+    const x = u * W, y = specH - Math.max(0, Math.min(1, (db + 110)/90)) * specH;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  if (wfH > 8) {
+    const w = Math.floor(W), h = Math.floor(wfH);
+    const img = ctx.createImageData(w, h); const d = img.data;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const u = x / (w - 1);
+        const v = Math.max(0, Math.min(1, 0.12 + 0.78 * Math.exp(-0.5 * Math.pow((u - 0.5)/0.022, 2)) + 0.42 * Math.exp(-0.5 * Math.pow((u - 0.31)/0.015, 2)) + ((x*19+y*37)%11)*0.01));
+        const idx = (y * w + x) * 4;
+        d[idx] = Math.min(255, Math.round(v * 280));
+        d[idx+1] = Math.min(255, Math.round(Math.pow(v, 1.8) * 220));
+        d[idx+2] = Math.min(255, Math.round((v < 0.5 ? v*180 : 120*(1-v))));
+        d[idx+3] = 255;
+      }
+    }
+    const tmp = document.createElement('canvas'); tmp.width = w; tmp.height = h;
+    tmp.getContext('2d').putImageData(img, 0, 0);
+    ctx.drawImage(tmp, 0, wfTop, W, wfH);
+  }
+}
+
+function drawFieldMap() {
+  const c = document.getElementById('fieldMap');
+  const r = c.getBoundingClientRect();
+  if (r.width < 10 || r.height < 10) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+  const ctx = c.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = r.width, H = r.height;
+  ctx.fillStyle = '#090f17'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#121a26'; ctx.strokeStyle = '#243247'; ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(W*0.08,H*0.20); ctx.lineTo(W*0.88,H*0.18); ctx.lineTo(W*0.90,H*0.84); ctx.lineTo(W*0.12,H*0.86); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+
+  const qx = W * 0.46, qy = H * 0.58, ru = Math.min(W, H) * 0.15;
+  [1, 2, 3].forEach((m) => {
+    ctx.strokeStyle = 'rgba(148,163,184,0.2)'; ctx.setLineDash([4,4]);
+    ctx.beginPath(); ctx.arc(qx, qy, ru * m, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+  });
+  ctx.fillStyle = '#e89c30'; ctx.beginPath(); ctx.arc(qx, qy, 6, 0, Math.PI * 2); ctx.fill();
+
+  const planes = [
+    { id:'IBE3412', dx:0.55, dy:-0.25, hdg:42, sel:true },
+    { id:'VLG2104', dx:0.58, dy:0.92, hdg:118 },
+    { id:'RYR48K', dx:-1.65, dy:-0.35, hdg:295 },
+    { id:'DLH1123', dx:0.25, dy:-1.38, hdg:58 },
+  ];
+  planes.forEach((p) => {
+    const px = qx + p.dx * ru, py = qy + p.dy * ru;
+    ctx.save(); ctx.translate(px, py); ctx.rotate(p.hdg * Math.PI / 180);
+    ctx.fillStyle = p.sel ? '#e89c30' : '#38bdf8';
+    ctx.beginPath(); ctx.moveTo(0,-8); ctx.lineTo(6,6); ctx.lineTo(0,3); ctx.lineTo(-6,6); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    ctx.font = '700 10px ui-monospace, monospace';
+    const w = ctx.measureText(p.id).width + 8;
+    ctx.fillStyle = p.sel ? 'rgba(232,156,48,0.95)' : 'rgba(13,16,20,0.88)';
+    ctx.fillRect(px + 9, py - 8, w, 16);
+    ctx.fillStyle = p.sel ? '#0d1014' : '#f0f2f5';
+    ctx.fillText(p.id, px + 13, py + 3);
+  });
+}
+
+function step(d) {
+  freqHz = Math.max(100000, freqHz + d);
+  document.getElementById('heroFreq').textContent = (freqHz / 1e6).toFixed(3);
+  drawFieldScope();
+}
+function jump(f, m) {
+  freqHz = f;
+  document.getElementById('heroFreq').textContent = (freqHz / 1e6).toFixed(3);
+  document.getElementById('heroMode').textContent = m;
+  drawFieldScope();
+}
+
+function setState(st) {
+  document.querySelectorAll('.sample-btns button').forEach(b => b.classList.toggle('active', b.dataset.state === st));
+  document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+  document.getElementById('pane-' + st).classList.add('active');
+  document.querySelectorAll('#phoneNav .nav-btn, #allyRail .rail-btn[data-tab]').forEach(b => {
+    const isMatch = b.dataset.tab === st;
+    b.classList.toggle('active', isMatch);
+    if (b.classList.contains('rail-btn')) {
+      if (isMatch) b.setAttribute('data-focused', 'true');
+      else b.removeAttribute('data-focused');
+    }
+  });
+  const piDot = document.getElementById('piDot');
+  const piStats = document.getElementById('piStats');
+  const ownerPill = document.getElementById('ownerPill');
+  piDot.classList.toggle('off', st === 'offline');
+  piStats.textContent = st === 'offline' ? 'Pi · Offline' : 'Pi · 42 KB/s · 18ms';
+  if (st === 'decoder' || st === 'map') {
+    ownerPill.className = 'pill pill-lock';
+    ownerPill.textContent = '● ADS-B 1090';
+  } else if (st === 'offline') {
+    ownerPill.className = 'pill pill-danger';
+    ownerPill.textContent = 'OFFLINE';
+  } else {
+    ownerPill.className = 'pill pill-live';
+    ownerPill.textContent = 'RADIO';
+  }
+  requestAnimationFrame(() => { drawFieldScope(); drawFieldMap(); });
+}
+
+document.querySelectorAll('.sample-btns button').forEach(b => b.onclick = () => setState(b.dataset.state));
+document.querySelectorAll('#phoneNav .nav-btn, #allyRail .rail-btn[data-tab]').forEach(b => b.onclick = () => setState(b.dataset.tab));
+document.querySelectorAll('#fieldModes .tbtn').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('#fieldModes .tbtn').forEach(x => x.classList.remove('tbtn-active'));
+    b.classList.add('tbtn-active');
+    document.getElementById('heroMode').textContent = b.textContent;
+  };
+});
+window.addEventListener('resize', () => { drawFieldScope(); drawFieldMap(); });
+const params = new URLSearchParams(window.location.search);
+setState(params.get('state') || 'radio');
+</script>
+</body>
+</html>
