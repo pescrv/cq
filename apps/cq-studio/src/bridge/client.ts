@@ -651,6 +651,7 @@ export class CqBridgeClient {
     dcBlocking?: boolean;
     invertIQ?: boolean;
     fftSize?: number;
+    fftWindow?: "rectangular" | "blackman" | "nuttall";
     fftRate?: number;
   }): Promise<unknown> {
     return this.call("frontend.configure", params);

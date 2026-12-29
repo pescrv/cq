@@ -21,6 +21,8 @@ import { useFieldDefaults } from "./hooks/useFieldDefaults";
 import FirstLaunchModal from "./components/FirstLaunchModal";
 import FrequencyDial from "./components/full/FrequencyDial";
 import FullRadio from "./components/full/FullRadio";
+import FullStatusBar from "./components/full/FullStatusBar";
+import InspectorDock from "./components/full/InspectorDock";
 import { useStationTune } from "./components/full/useStationTune";
 import LanguageSelect from "./components/LanguageSelect";
 import LevelSwitcher from "./components/LevelSwitcher";
@@ -1100,22 +1102,21 @@ export default function App() {
       <main className="grid" hidden={view !== null || offline}>
         <Hosted node={spectrumHost} />
 
-        <section className="panel panel-vfo" aria-label={tr("app.receiver")}>
-          <SMeter
-            smtr={isSourceRunning ? lastSmtr : null}
-            squelchEnabled={engineState?.radio.squelchEnabled}
-            squelchLevelDb={engineState?.radio.squelchLevel ?? -60}
-          />
-          <VfoControls
-            engineState={full && engineState ? { ...engineState, centerFreq: dialHz! } : engineState}
+        {full ? (
+          <InspectorDock
+            client={clientRef.current}
             connected={isConnected}
+            engineState={engineState}
+            dialHz={dialHz}
+            smtr={isSourceRunning ? lastSmtr : null}
+            running={isSourceRunning}
             audioEnabled={audio.enabled}
             audioMuted={audio.muted}
             audioVolume={audio.volume}
             stepHz={stepHz}
             seekDirection={seekDirection}
-            onSeek={(direction) => void handleSeek(direction)}
             onStepChange={setStepHz}
+            onSeek={(direction) => void handleSeek(direction)}
             onTune={handleTune}
             onSetMode={handleSetMode}
             onSetSquelch={handleSetSquelch}
@@ -1123,36 +1124,82 @@ export default function App() {
             onToggleAudio={handleToggleAudio}
             onToggleMute={audio.setMuted}
             onSetVolume={audio.setVolume}
-          />
-        </section>
-
-        <div className="side-stack">
-          <BookmarksPanel
-            connected={isConnected}
-            centerFreqHz={dialHz}
-            activeMode={activeMode}
-            formOpen={bookmarkFormOpen}
-            onFormOpenChange={setBookmarkFormOpen}
             onSelectBookmark={handleSelectBookmark}
+            onRefreshState={async () => {
+              if (clientRef.current) await refreshState(clientRef.current);
+            }}
+            onError={setLastError}
+            sfftBinCount={lastSfft?.binCount}
           />
-          {decodable.length > 0 && (
-            <div className="decode-row" role="group" aria-label={tr("app.decodeGroup")}>
-              <span className="decode-label">{tr("app.decodeHere")}</span>
-              {decodable.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className="btn"
-                  disabled={!isSourceRunning || pending !== undefined}
-                  onClick={() => void selectActivity({ module: m, onVfo: true })}
-                >
-                  {moduleLabel(m)}
-                </button>
-              ))}
+        ) : (
+          <>
+            <section className="panel panel-vfo" aria-label={tr("app.receiver")}>
+              <SMeter
+                smtr={isSourceRunning ? lastSmtr : null}
+                squelchEnabled={engineState?.radio.squelchEnabled}
+                squelchLevelDb={engineState?.radio.squelchLevel ?? -60}
+              />
+              <VfoControls
+                engineState={engineState}
+                connected={isConnected}
+                audioEnabled={audio.enabled}
+                audioMuted={audio.muted}
+                audioVolume={audio.volume}
+                stepHz={stepHz}
+                seekDirection={seekDirection}
+                onSeek={(direction) => void handleSeek(direction)}
+                onStepChange={setStepHz}
+                onTune={handleTune}
+                onSetMode={handleSetMode}
+                onSetSquelch={handleSetSquelch}
+                onSetGain={handleSetGain}
+                onToggleAudio={handleToggleAudio}
+                onToggleMute={audio.setMuted}
+                onSetVolume={audio.setVolume}
+              />
+            </section>
+
+            <div className="side-stack">
+              <BookmarksPanel
+                connected={isConnected}
+                centerFreqHz={dialHz}
+                activeMode={activeMode}
+                formOpen={bookmarkFormOpen}
+                onFormOpenChange={setBookmarkFormOpen}
+                onSelectBookmark={handleSelectBookmark}
+              />
+              {decodable.length > 0 && (
+                <div className="decode-row" role="group" aria-label={tr("app.decodeGroup")}>
+                  <span className="decode-label">{tr("app.decodeHere")}</span>
+                  {decodable.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className="btn"
+                      disabled={!isSourceRunning || pending !== undefined}
+                      onClick={() => void selectActivity({ module: m, onVfo: true })}
+                    >
+                      {moduleLabel(m)}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </>
+        )}
       </main>
+      )}
+
+      {full && !offline && (
+        <FullStatusBar
+          qth={qth}
+          sfft={isSourceRunning ? lastSfft : null}
+          smtr={isSourceRunning ? lastSmtr : null}
+          engineState={engineState}
+          bytesPerSec={bytesPerSec}
+          pingRttMs={pingRttMs}
+          connected={isConnected}
+        />
       )}
 
       {!field && offline && <div className="offline muted">{tr("app.notConnected")}</div>}
