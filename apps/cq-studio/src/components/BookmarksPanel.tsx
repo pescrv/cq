@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import type { DemodMode } from "../bridge/types";
 import {
+  BOOKMARKS_CHANGED,
   DEFAULT_BOOKMARKS,
   SUPPORTED_DEMOD_MODES,
   addBookmark,
@@ -42,6 +43,12 @@ export default function BookmarksPanel({
   const [freqInput, setFreqInput] = useState("");
   const [mode, setMode] = useState<DemodMode>(activeMode);
   const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const reload = () => setUserBookmarks(loadBookmarks());
+    window.addEventListener(BOOKMARKS_CHANGED, reload);
+    return () => window.removeEventListener(BOOKMARKS_CHANGED, reload);
+  }, []);
 
   useEffect(() => {
     saveBookmarks(userBookmarks);
