@@ -244,9 +244,14 @@ export interface BridgeLiveState {
   clientDroppedStrips?: number;
   /** A sweep is moving the receiver over this range. Older servers send none. */
   sweep?: { active: boolean; startHz?: number; endHz?: number };
+  /** The IQ recording in progress, and the one that last ended. */
+  sigmfRecording?: SourceRecordingInfo | null;
+  lastSigmfRecording?: SourceRecordingInfo | null;
   /** Present while the server is reconnecting a receiver that failed. */
   sourceRecovery?: { attempts: number; lastAttemptError?: string | null } | null;
 }
+
+export type SourceRecordingInfo = Omit<RecordingInfo, "active">;
 
 /** Full snapshot returned by `engine.getState`. */
 export interface BridgeRemoteState {

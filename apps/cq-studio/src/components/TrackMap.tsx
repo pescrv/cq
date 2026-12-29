@@ -16,6 +16,14 @@ interface TrackMapProps {
   maxZoom: number;
   /** Show the whole world, as wide as the map, in place of framing the stations. */
   world?: boolean;
+  /** Side of each marker's hit area. */
+  hitPx?: number;
+  /** Changing it centres the map on the QTH again. */
+  recenter?: number;
+  /** How long this track lasts before it dims, in place of `fadeMs`. */
+  fadeOf?: (track: Track) => number;
+  /** Extra class of a track's marker. */
+  classOf?: (track: Track) => string;
 }
 
 interface Drawn {
@@ -25,9 +33,9 @@ interface Drawn {
 }
 
 /** Built as elements, not HTML: names come off the air. */
-function icon(track: Track, selected: boolean): L.DivIcon {
+function icon(track: Track, selected: boolean, hitPx: number, extra: string): L.DivIcon {
   const el = document.createElement("div");
-  el.className = `track-marker${selected ? " track-selected" : ""}`;
+  el.className = `track-marker${selected ? " track-selected" : ""}${extra ? ` ${extra}` : ""}`;
   const shape = document.createElement("span");
   if (track.headingDeg !== undefined) {
     shape.className = "track-arrow";
@@ -39,11 +47,11 @@ function icon(track: Track, selected: boolean): L.DivIcon {
   label.className = "track-label";
   label.textContent = track.name;
   el.append(shape, label);
-  return L.divIcon({ html: el, className: "track-icon", iconSize: [18, 18] });
+  return L.divIcon({ html: el, className: "track-icon", iconSize: [hitPx, hitPx] });
 }
 
 export default function TrackMap(props: TrackMapProps) {
-  const { tracks, qth, selectedId, nowMs, fadeMs, maxZoom, world } = props;
+  const { tracks, qth, selectedId, nowMs, fadeMs, maxZoom, world, hitPx = 18, recenter, fadeOf, classOf } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const drawnRef = useRef(new Map<string, Drawn>());
@@ -127,21 +135,22 @@ export default function TrackMap(props: TrackMapProps) {
     for (const track of placed) {
       const at: L.LatLngTuple = [track.lat as number, track.lon as number];
       const selected = track.id === selectedId;
-      const key = `${track.name}|${track.headingDeg}|${selected}`;
+      const extra = classOf?.(track) ?? "";
+      const key = `${track.name}|${track.headingDeg}|${selected}|${hitPx}|${extra}`;
       let d = drawn.get(track.id);
       if (!d) {
-        const marker = L.marker(at, { icon: icon(track, selected), title: track.name })
+        const marker = L.marker(at, { icon: icon(track, selected, hitPx, extra), title: track.name })
           .on("click", () => onSelectRef.current(track.id))
           .addTo(map);
         d = { marker, trail: L.polyline([], { className: "track-trail" }).addTo(map), key };
         drawn.set(track.id, d);
       } else if (d.key !== key) {
-        d.marker.setIcon(icon(track, selected));
+        d.marker.setIcon(icon(track, selected, hitPx, extra));
         d.key = key;
       }
       d.marker.setLatLng(at);
       d.marker.setZIndexOffset(selected ? 1000 : 0);
-      d.marker.setOpacity(nowMs - track.lastSeenMs > fadeMs ? 0.4 : 1);
+      d.marker.setOpacity(nowMs - track.lastSeenMs > (fadeOf?.(track) ?? fadeMs) ? 0.4 : 1);
       d.trail.setLatLngs(track.segments ?? track.trail);
     }
 
@@ -165,7 +174,16 @@ export default function TrackMap(props: TrackMapProps) {
     } else if (qth) {
       map.setView([qth.lat, qth.lon], maxZoom - 1, { animate: false });
     }
-  }, [tracks, qth, selectedId, nowMs, fadeMs, maxZoom, world]);
+  }, [tracks, qth, selectedId, nowMs, fadeMs, maxZoom, world, hitPx, fadeOf, classOf]);
+
+  useEffect(() => {
+    if (!recenter || !qth || !mapRef.current) return;
+    // Held from here on: framing the stations again would move it off the QTH.
+    heldRef.current = true;
+    mapRef.current.setView([qth.lat, qth.lon], Math.min(maxZoom, Math.max(mapRef.current.getZoom(), maxZoom - 1)));
+    // Only a new request moves the map.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recenter]);
 
   // A row picked in the table may be off screen.
   useEffect(() => {
