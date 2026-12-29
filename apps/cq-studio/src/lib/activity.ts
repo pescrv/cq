@@ -6,6 +6,7 @@
 import type { BridgeRemoteState, DecoderStatus, DemodMode } from "../bridge/types";
 import { CHANNEL_WIDTH_HZ } from "./bandSignal";
 import { tr } from "./i18n";
+import type { UiLevel } from "./uiLevel";
 
 export type TabId = "radio" | "planes" | "ships" | "aprs" | "satellite" | "more";
 
@@ -66,6 +67,76 @@ export function viewOf(running: string | null, browsing: string | null): string 
   // A running satellite decoder is the satellite view already.
   if (browsing === null || (tabOf(browsing) === "satellite" && tabOf(running) === "satellite")) return running;
   return browsing;
+}
+
+/** Who has the receiver, and what is on screen. The same answer at every level. */
+export interface TunerOwnership {
+  owner: "radio" | "decoder" | "sweep";
+  /** The activity that owns it (or is being switched to), `null` for the radio or a sweep. */
+  module: string | null;
+  /** A manual tune is not free: it has to release the receiver first. */
+  locked: boolean;
+  /** Activity on screen, `null` for the radio. */
+  view: string | null;
+  /** A view being looked at that the radio is not doing. */
+  browsing: string | null;
+}
+
+export interface OwnershipContext {
+  connected: boolean;
+  level: UiLevel;
+  /** The activity being switched to; `undefined` when the server is the authority. */
+  pending?: string | null;
+  browsing: string | null;
+}
+
+export function tunerOwnership(state: BridgeRemoteState | null, context: OwnershipContext): TunerOwnership {
+  const { connected, level, pending, browsing } = context;
+  if (!connected) return { owner: "radio", module: null, locked: false, view: null, browsing: null };
+  const module = pending !== undefined ? pending : activeModule(state?.decoders ?? []);
+  const sweeping = pending === undefined && Boolean(state?.live?.sweep?.active);
+  const owner = sweeping ? "sweep" : module === null ? "radio" : "decoder";
+  const view = viewOf(module, browsing);
+  return {
+    owner,
+    module,
+    // Full can move the VFO inside the span under its decoders; the other levels are exclusive.
+    locked: owner === "sweep" || (owner === "decoder" && level !== "full"),
+    view,
+    browsing: view === module ? null : view,
+  };
+}
+
+/** Share of the sample rate on each side of the centre that is usable. */
+const USABLE_SPAN = 0.42;
+/** AIS listens on both channels, not on the frequency between them. */
+const AIS_CHANNELS_HZ = [161_975_000, 162_025_000];
+
+/**
+ * Whether a decoder fits in what is being captured now, so it can start beside whatever
+ * runs without retuning. `false` means starting it takes a retune.
+ */
+export function inSpan(
+  decoder: Pick<DecoderStatus, "module" | "defaultFrequency" | "bandwidthHz">,
+  state: Pick<BridgeRemoteState, "centerFreq" | "sampleRate">,
+): boolean {
+  const { module, defaultFrequency } = decoder;
+  if (defaultFrequency === undefined) return false;
+  if (module === "adsb" && state.sampleRate < ADSB_MIN_RATE_HZ) return false;
+  const channels = module === "ais" ? AIS_CHANNELS_HZ : [defaultFrequency];
+  const half = (decoder.bandwidthHz ?? CHANNEL_WIDTH_HZ[module] ?? 12_500) / 2;
+  return channels.every((hz) => Math.abs(hz - state.centerFreq) + half <= USABLE_SPAN * state.sampleRate);
+}
+
+export type Compatibility = "on" | "in-span" | "retune" | "out-of-range";
+
+export function compatibility(
+  decoder: DecoderStatus,
+  state: Pick<BridgeRemoteState, "centerFreq" | "sampleRate">,
+): Compatibility {
+  if (decoder.enabled) return "on";
+  if (decoder.unavailable) return "out-of-range";
+  return inSpan(decoder, state) ? "in-span" : "retune";
 }
 
 export interface GainSetting {

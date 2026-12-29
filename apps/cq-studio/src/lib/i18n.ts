@@ -35,6 +35,11 @@ export const EN = {
   "seek.noSpectrum": "Seek: no spectrum is arriving.",
   "seek.notFound": "Seek: no other signal found.",
 
+  "level.nav": "Interface level",
+  "level.full": "Full",
+  "level.simple": "Simple",
+  "level.field": "Field",
+
   "tab.nav": "Activity",
   "tab.radio": "Radio",
   "tab.planes": "Planes",
@@ -279,6 +284,11 @@ export const ES: Record<Key, string> = {
 
   "seek.noSpectrum": "Búsqueda: no llega espectro.",
   "seek.notFound": "Búsqueda: no hay otra señal.",
+
+  "level.nav": "Nivel de interfaz",
+  "level.full": "Completo",
+  "level.simple": "Sencillo",
+  "level.field": "Campo",
 
   "tab.nav": "Actividad",
   "tab.radio": "Radio",
