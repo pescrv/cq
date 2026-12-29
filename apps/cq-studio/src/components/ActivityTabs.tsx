@@ -45,6 +45,8 @@ export default function ActivityTabs({ module, running, decoders, viewable, read
   const blocked = (m: string) => m !== running && !free(m) && (!ready || !find(m));
   /** Why the receiver cannot do it. Still clickable: a tooltip is no use on a phone. */
   const refusal = (m: string) => (free(m) || find(m)?.enabled ? undefined : find(m)?.unavailable);
+  /** The tab that currently owns the hardware (even while on screen). */
+  const owning = (id: string) => (running === null ? id === "radio" : id === tabOf(running));
   /** Running, but not the tab on screen. */
   const elsewhere = (id: string) => running !== null && id !== tab && id === tabOf(running);
 
@@ -52,7 +54,7 @@ export default function ActivityTabs({ module, running, decoders, viewable, read
     <button
       key={id}
       type="button"
-      className={`tab${elsewhere(id) ? " tab-running" : ""}`}
+      className={`tab${owning(id) ? " tab-owning" : ""}`}
       aria-current={tab === id ? "page" : undefined}
       disabled={disabled && tab !== id}
       aria-disabled={target && refusal(target) ? true : undefined}
@@ -75,7 +77,7 @@ export default function ActivityTabs({ module, running, decoders, viewable, read
       <div className="tab-more" ref={menuRef}>
         <button
           type="button"
-          className={`tab${elsewhere("more") ? " tab-running" : ""}`}
+          className={`tab${owning("more") ? " tab-owning" : ""}`}
           aria-current={tab === "more" ? "page" : undefined}
           aria-haspopup="menu"
           aria-expanded={menuOpen}

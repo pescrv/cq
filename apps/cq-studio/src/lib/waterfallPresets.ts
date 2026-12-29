@@ -1,4 +1,4 @@
-export type WaterfallColormapId = "turbo" | "viridis" | "classic" | "grayscale";
+export type WaterfallColormapId = "turbo" | "inferno" | "viridis" | "classic" | "grayscale";
 export type WaterfallRangePresetId = "wide" | "standard" | "strong" | "weak";
 
 export interface WaterfallColormapMeta {
@@ -39,6 +39,7 @@ export const DEFAULT_WATERFALL_PREFS: WaterfallPreferences = {
 
 export const WATERFALL_COLORMAPS: readonly WaterfallColormapMeta[] = [
   { id: "turbo", label: "Turbo" },
+  { id: "inferno", label: "Inferno" },
   { id: "viridis", label: "Viridis" },
   { id: "classic", label: "Classic" },
   { id: "grayscale", label: "Grayscale" },
@@ -67,6 +68,14 @@ const COLORMAP_STOPS: Record<WaterfallColormapId, readonly RgbStop[]> = {
     [0.75, 249, 192, 42],
     [0.9, 224, 65, 19],
     [1.0, 122, 4, 3],
+  ],
+  inferno: [
+    [0.0, 8, 9, 16],
+    [0.25, 46, 16, 88],
+    [0.52, 164, 42, 88],
+    [0.78, 236, 138, 38],
+    [0.94, 252, 220, 96],
+    [1.0, 255, 252, 235],
   ],
   viridis: [
     [0.0, 68, 1, 84],
@@ -117,7 +126,7 @@ function interpolateStops(stops: readonly RgbStop[]): Uint8Array {
 export function isValidColormapId(raw: unknown): raw is WaterfallColormapId {
   return (
     typeof raw === "string" &&
-    (raw === "turbo" || raw === "viridis" || raw === "classic" || raw === "grayscale")
+    (raw === "turbo" || raw === "inferno" || raw === "viridis" || raw === "classic" || raw === "grayscale")
   );
 }
 
