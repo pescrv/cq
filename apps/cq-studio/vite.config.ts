@@ -1,11 +1,13 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+// @ts-expect-error plain JS build plugin
+import bandplans from "./scripts/vite-bandplans.mjs";
 
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
   base: "./",
-  plugins: [react()],
+  plugins: [react(), bandplans()],
   clearScreen: false,
   server: {
     port: 1420,

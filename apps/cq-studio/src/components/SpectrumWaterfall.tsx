@@ -29,6 +29,7 @@ import {
   type WaterfallRangePresetId,
 } from "../lib/waterfallPresets";
 import { tr } from "../lib/i18n";
+import { clearRows, colorRow, pushRow, rowAt } from "../lib/waterfallHistory";
 
 const DRAG_MIN_PX = 12;
 
@@ -151,6 +152,7 @@ export default function SpectrumWaterfall({
         }
       }
       lastSfftRef.current = null;
+      clearRows();
       setIsFrozen(false);
       setFrozenSfft(null);
       setAutoRange(null);
@@ -216,6 +218,7 @@ export default function SpectrumWaterfall({
 
     // Roll offscreen waterfall ImageData buffer when a new SFFT frame arrives (unless frozen)
     let wfCanvas = wfCanvasRef.current;
+    const fresh = !wfCanvas;
     if (!wfCanvas) {
       wfCanvas = document.createElement("canvas");
       wfCanvasRef.current = wfCanvas;
@@ -242,8 +245,20 @@ export default function SpectrumWaterfall({
     }
 
     const wfCtx = wfCanvas.getContext("2d");
+    // Mounted anew by a level change: repaint what was on screen.
+    if (wfCtx && fresh && rowAt(0)) {
+      const image = wfCtx.createImageData(wfIntW, 1);
+      for (let y = 0; y < wfIntH; y += 1) {
+        const past = rowAt(y);
+        if (!past) break;
+        colorRow(past.bins, image.data, wfIntW, dbMin, dbMax, activeLut);
+        wfCtx.putImageData(image, 0, y);
+      }
+      if (rowAt(0)?.bins === displaySfft.bins) lastSfftRef.current = displaySfft;
+    }
     if (wfCtx && !isFrozen && lastSfftRef.current !== displaySfft) {
       lastSfftRef.current = displaySfft;
+      pushRow(displaySfft.bins, performance.now());
       // Scroll existing rows down by 1px
       if (wfIntH > 1) {
         wfCtx.drawImage(wfCanvas, 0, 0, wfIntW, wfIntH - 1, 0, 1, wfIntW, wfIntH - 1);

@@ -19,6 +19,9 @@ import FieldShell, { type FieldTab } from "./components/field/FieldShell";
 import Hosted, { useHostNode } from "./components/Hosted";
 import { useFieldDefaults } from "./hooks/useFieldDefaults";
 import FirstLaunchModal from "./components/FirstLaunchModal";
+import FrequencyDial from "./components/full/FrequencyDial";
+import FullRadio from "./components/full/FullRadio";
+import { useStationTune } from "./components/full/useStationTune";
 import LanguageSelect from "./components/LanguageSelect";
 import LevelSwitcher from "./components/LevelSwitcher";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
@@ -29,6 +32,7 @@ import SpectrumWaterfall from "./components/SpectrumWaterfall";
 import ThemeControl from "./components/ThemeControl";
 import VfoControls from "./components/VfoControls";
 import { useAudioPlayer } from "./hooks/useAudioPlayer";
+import { stationHz, tuneStation as tuneInSpan } from "./lib/fullTune";
 import {
   SATELLITE_MODULE,
   VFO_MODULES,
@@ -87,8 +91,8 @@ const RADIO_SETTLE_MS = 3000;
 export default function App() {
   // Every string below follows the language: a change renders the whole tree again.
   useSyncExternalStore(subscribeLang, getLang);
-  // Full has no layout of its own yet and renders as Simple. Field has one; the connection,
-  // audio and decoders live here, above both.
+  // All levels share one tree, so switching keeps the connection, audio, decoders and
+  // waterfall. Full swaps in its own tuning and spectrum; Field has its own layout.
   const level = useSyncExternalStore(subscribeUiLevel, getUiLevel);
   const field = level === "field";
   // Moved between layouts, not remounted: the waterfall and received pictures stay.
@@ -452,12 +456,17 @@ export default function App() {
     saveQth(window.localStorage, next);
   };
 
+  const full = level === "full";
+  const stationTune = useStationTune(clientRef, refreshState, setLastError);
+
+  // In Full a frequency is that of the VFO; elsewhere it is the centre of the capture.
   const handleTune = useCallback(
     (freqHz: number) => {
       seekCancelRef.current?.();
-      runRpc((c) => c.tune(freqHz, engineState?.selectedVfo));
+      if (full) stationTune.tune(freqHz);
+      else runRpc((c) => c.tune(freqHz, engineState?.selectedVfo));
     },
-    [runRpc, engineState?.selectedVfo],
+    [full, stationTune.tune, runRpc, engineState?.selectedVfo],
   );
 
   const handleSetMode = useCallback(
@@ -473,13 +482,12 @@ export default function App() {
       if (!client) return;
       seekCancelRef.current?.();
       setLastError(null);
-      void client
-        .tune(entry.freqHz, engineState?.selectedVfo)
+      void (full ? tuneInSpan(client, entry.freqHz) : client.tune(entry.freqHz, engineState?.selectedVfo))
         .then(() => client.setRadioMode(entry.mode, engineState?.radio.instance))
         .then(() => refreshState(client))
         .catch((err) => setLastError(err instanceof Error ? err.message : String(err)));
     },
-    [engineState?.selectedVfo, engineState?.radio.instance, refreshState],
+    [full, engineState?.selectedVfo, engineState?.radio.instance, refreshState],
   );
 
   const handleSetSquelch = (enabled: boolean, levelDb: number) => {
@@ -638,6 +646,8 @@ export default function App() {
 
   const activeVfo = engineState?.vfos.find((v) => v.name === engineState.selectedVfo);
   const centerFreq = engineState?.centerFreq;
+  // Where the dial is going, so that a held key or button keeps stepping from there.
+  const dialHz = full && engineState ? (stationTune.pendingHz ?? stationHz(engineState)) : centerFreq;
   const activeMode = (engineState?.radio.mode?.toUpperCase() ?? "NFM") as DemodMode;
   const totalDecoderCount = engineState?.decoders?.length ?? 0;
   const activeDecoderCount = useMemo(
@@ -842,7 +852,7 @@ export default function App() {
 
       if (action.type === "step_freq") {
         if (!isConnected || centerFreq === undefined) return;
-        const next = computeSteppedFrequency(centerFreq, action.direction, stepHz, false);
+        const next = computeSteppedFrequency(dialHz ?? centerFreq, action.direction, stepHz, false);
         if (next !== null) {
           ev.preventDefault();
           handleTune(next);
@@ -860,6 +870,7 @@ export default function App() {
     engineState?.radio.bandwidth,
     settingsOpen,
     centerFreq,
+    dialHz,
     engineState,
     handleTune,
     inRadio,
@@ -928,28 +939,52 @@ export default function App() {
         );
 
   const spectrum = (
-    <SpectrumWaterfall
-      // Field shows what the receiver is on, also while a decoder has it.
-      sfft={(inRadio || field) && isSourceRunning ? lastSfft : null}
-      stopped={isConnected && !isSourceRunning}
-      connectionState={connState}
-      frameCount={frameCount}
-      simulated={isSimulated}
-      replay={isReplay}
-      vfoOffsetHz={activeVfo?.offset ?? 0}
-      vfoBandwidthHz={activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0}
-      onAutoRange={({ minDb, maxDb }) => runRpc((c) => c.setFftRange(minDb, maxDb), false)}
-      onFrozenChange={setWaterfallFrozen}
-      onTune={(hz) => {
-        if (!field) handleTune(hz);
-        else if (!tuner.locked) void tuneStation(hz);
-      }}
-      onPan={
-        field && !tuner.locked && centerFreq !== undefined
-          ? (deltaHz) => void tuneStation(Math.round(centerFreq + (activeVfo?.offset ?? 0) + deltaHz))
-          : undefined
-      }
-    />
+    full ? (
+      <FullRadio
+        sfft={inRadio && isSourceRunning ? lastSfft : null}
+        stopped={isConnected && !isSourceRunning}
+        connectionState={connState}
+        frameCount={frameCount}
+        simulated={isSimulated}
+        replay={isReplay}
+        vfos={engineState?.vfos ?? []}
+        selectedVfo={engineState?.selectedVfo ?? ""}
+        mode={activeMode}
+        annotations={engineState?.sigmfAnnotations ?? []}
+        stationHz={dialHz}
+        onBand={(freqHz, mode) =>
+          mode ? handleSelectBookmark({ freqHz, mode } as BookmarkEntry) : handleTune(freqHz)
+        }
+        onAutoRange={({ minDb, maxDb }) => runRpc((c) => c.setFftRange(minDb, maxDb), false)}
+        onFrozenChange={setWaterfallFrozen}
+        onTune={handleTune}
+        onVfoOffset={(vfo, offsetHz) => stationTune.moveVfo({ vfo, offsetHz })}
+        onVfoSelect={(vfo) => runRpc((c) => c.vfoSelect(vfo))}
+      />
+    ) : (
+      <SpectrumWaterfall
+        // Field shows what the receiver is on, also while a decoder has it.
+        sfft={(inRadio || field) && isSourceRunning ? lastSfft : null}
+        stopped={isConnected && !isSourceRunning}
+        connectionState={connState}
+        frameCount={frameCount}
+        simulated={isSimulated}
+        replay={isReplay}
+        vfoOffsetHz={activeVfo?.offset ?? 0}
+        vfoBandwidthHz={activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0}
+        onAutoRange={({ minDb, maxDb }) => runRpc((c) => c.setFftRange(minDb, maxDb), false)}
+        onFrozenChange={setWaterfallFrozen}
+        onTune={(hz) => {
+          if (!field) handleTune(hz);
+          else if (!tuner.locked) void tuneStation(hz);
+        }}
+        onPan={
+          field && !tuner.locked && centerFreq !== undefined
+            ? (deltaHz) => void tuneStation(Math.round(centerFreq + (activeVfo?.offset ?? 0) + deltaHz))
+            : undefined
+        }
+      />
+    )
   );
 
   return (
@@ -997,6 +1032,14 @@ export default function App() {
             </span>
           )}
         </div>
+
+        {full && isConnected && dialHz !== undefined && (
+          <FrequencyDial
+            hz={dialHz}
+            locked={tuner.owner === "sweep"}
+            onTune={handleTune}
+          />
+        )}
 
         {!offline && (
           <ActivityTabs
@@ -1064,7 +1107,7 @@ export default function App() {
             squelchLevelDb={engineState?.radio.squelchLevel ?? -60}
           />
           <VfoControls
-            engineState={engineState}
+            engineState={full && engineState ? { ...engineState, centerFreq: dialHz! } : engineState}
             connected={isConnected}
             audioEnabled={audio.enabled}
             audioMuted={audio.muted}
@@ -1086,7 +1129,7 @@ export default function App() {
         <div className="side-stack">
           <BookmarksPanel
             connected={isConnected}
-            centerFreqHz={centerFreq}
+            centerFreqHz={dialHz}
             activeMode={activeMode}
             formOpen={bookmarkFormOpen}
             onFormOpenChange={setBookmarkFormOpen}
