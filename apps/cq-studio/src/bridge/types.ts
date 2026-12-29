@@ -140,6 +140,12 @@ export interface LoraModulation {
   bandwidthHz: number;
 }
 
+/** What `decoders.setEnabled` takes for `lora`; what is left out stays as it was. */
+export interface LoraOptions extends Partial<LoraModulation> {
+  /** `0x12` (the server's default), `0x34`, another `0xNN`, or `any`. */
+  syncWord?: string;
+}
+
 export interface ReplayState {
   enabled: boolean;
   seconds: number;
@@ -314,3 +320,216 @@ export type ConnectionState =
   | "connected"
   | "reconnecting"
   | "error";
+
+/** A finished or running recording, as `recorder.*` and `sigmf.stop` report it. */
+export interface RecordingInfo {
+  active: boolean;
+  dataPath: string;
+  /** `null` for WAV audio, which has no metadata file. */
+  metaPath?: string | null;
+  samples: number;
+  sampleRate: number;
+  durationSec: number;
+  droppedBlocks: number;
+  /** Why it ended on its own, if it did. */
+  endReason?: string | null;
+}
+
+/** One file of `recordings.list`. `name` is relative to `directory`. */
+export interface RecordingFile {
+  name: string;
+  bytes: number;
+  modifiedMs: number;
+}
+
+export interface RecordingsList {
+  directory: string;
+  /** All files there; `files` holds the newest 50. */
+  total: number;
+  files: RecordingFile[];
+}
+
+/** `sigmf.load`: the recording is now the source. `active` (recording) is always false. */
+export interface SigmfLoadResult {
+  active: boolean;
+  running: boolean;
+  source: string;
+  metaPath: string;
+  dataPath: string;
+  samples: number;
+  centerFreq: number;
+  sampleRate: number;
+}
+
+export interface ReplayConfig {
+  enabled: boolean;
+  seconds: number;
+  bufferBytes: number;
+}
+
+export interface ReplayDumpResult {
+  metaPath: string;
+  dataPath: string;
+  samples: number;
+  durationSec: number;
+}
+
+export interface SweepRequest {
+  startHz: number;
+  endHz: number;
+  /** 500..=60000, 1000 by default. */
+  dwellMs?: number;
+  /** 2400000 by default. */
+  sampleRateHz?: number;
+}
+
+export interface SavedTuning {
+  centerHz: number;
+  sampleRateHz: number;
+}
+
+/** `sweep.start`, `sweep.status` and `sweep.stop`. */
+export interface SweepStatus {
+  active: boolean;
+  /** Present while `active`. */
+  startHz?: number;
+  endHz?: number;
+  dwellMs?: number;
+  sampleRateHz?: number;
+  windows?: number;
+  passSeconds?: number;
+  startedMs?: number;
+  hops?: number;
+  centerHz?: number;
+  previous?: SavedTuning;
+  note?: string;
+  /** Present while not `active`. */
+  ended?: string | null;
+  restorePending?: SavedTuning | null;
+}
+
+/** Either `centerHz`, or `startHz` and `endHz` that fit in one window. */
+export interface WindowRequest {
+  centerHz?: number;
+  startHz?: number;
+  endHz?: number;
+  sampleRateHz?: number;
+}
+
+export interface WatchedWindow {
+  centerHz: number;
+  sampleRateHz: number;
+  loHz: number;
+  hiHz: number;
+  /** The strip around the centre that is not received. */
+  blindLoHz: number;
+  blindHiHz: number;
+  previous: SavedTuning;
+}
+
+export type HistoryKind = "messages" | "signals" | "pictures" | "coverage";
+
+/** Everything is optional: by default the last 24 h. */
+export interface HistoryQuery {
+  sinceMs?: number;
+  untilMs?: number;
+  /** All but `coverage` when left out. */
+  kind?: HistoryKind;
+  /** Per list, 50 by default and at most 500. */
+  limit?: number;
+  /** With `endHz`: adds `range` and lists only the signals inside it. */
+  startHz?: number;
+  endHz?: number;
+}
+
+/** What the receiver was set to when something arrived. */
+export interface HistoryContext {
+  centerHz: number;
+  sampleRateHz: number;
+  decoders: string[];
+}
+
+/** A kept `decoder.frame` event. */
+export interface HistoryMessage {
+  decoder: string;
+  instance: string;
+  freqHz?: number;
+  timestampUtc?: string;
+  timestampMs: number;
+  message: string;
+  payload?: unknown;
+  snrDb?: number;
+  simulated?: boolean;
+  context: HistoryContext;
+}
+
+export interface HistorySignal extends HistoryContext {
+  id: number;
+  startMs: number;
+  endMs: number;
+  freqHz: number;
+  bandwidthHz: number;
+  snrDb: number;
+  powerDbfs: number;
+  ongoing: boolean;
+  steady: boolean;
+  cut: boolean;
+  simulated: boolean;
+  /** Sweeps only. */
+  looks?: number;
+  onAirMs?: number;
+}
+
+export interface HistoryCoverage {
+  startMs: number;
+  endMs: number;
+  centerHz: number;
+  sampleRateHz: number;
+  loHz: number;
+  hiHz: number;
+  decoders: { id: string; frequencies: number[] }[];
+  simulated: boolean;
+  lostBlocks: number;
+  /** Sweeps only: how many looks the span holds. */
+  looks?: number;
+}
+
+export interface HistoryPictureInfo {
+  decoder: string;
+  startMs: number;
+  endMs: number;
+  width: number;
+  height: number;
+  channels: number;
+  complete: boolean;
+  truncated: boolean;
+  simulated: boolean;
+  centerHz: number;
+  sampleRateHz: number;
+  decoders: string[];
+}
+
+export interface HistoryAnswer {
+  nowMs: number;
+  sinceMs: number;
+  untilMs: number;
+  monitoredSeconds: number;
+  monitored: { loHz: number; hiHz: number; seconds: number; firstMs: number; lastMs: number }[];
+  monitoredDecoders: { id: string; freqHz: number; seconds: number }[];
+  detector: { thresholdDb: number; blindAroundCenterHz: number; lostBlocks: number };
+  forgottenBeforeMs: { messages: number; signals: number; coverage: number };
+  messageCount: number;
+  messages: HistoryMessage[];
+  signalCount: number;
+  steadySignalCount: number;
+  signals: HistorySignal[];
+  coverage: HistoryCoverage[];
+  lastPicture: HistoryPictureInfo | null;
+  range?: {
+    startHz: number;
+    endHz: number;
+    looked: { loHz: number; hiHz: number; seconds: number; lastMs: number }[];
+    notLooked: { loHz: number; hiHz: number }[];
+  };
+  simulated?: boolean;
+}
