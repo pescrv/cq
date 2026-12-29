@@ -22,6 +22,7 @@ import FirstLaunchModal from "./components/FirstLaunchModal";
 import FrequencyDial from "./components/full/FrequencyDial";
 import FullRadio from "./components/full/FullRadio";
 import { useStationTune } from "./components/full/useStationTune";
+import GamepadControl from "./components/GamepadControl";
 import LanguageSelect from "./components/LanguageSelect";
 import LevelSwitcher from "./components/LevelSwitcher";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
@@ -806,6 +807,27 @@ export default function App() {
     await refreshState(client);
   };
 
+  const toggleDecoder = (module: string) => {
+    const decoder = decoders.find((d) => d.module === module);
+    if (!isSourceRunning) return setBrowsing(module);
+    if (decoder?.enabled) return void selectActivity(null);
+    if (decoder?.unavailable) return setLastError(`${moduleLabel(module)}: ${decoder.unavailable}`);
+    setBrowsing(null);
+    void selectActivity({ module });
+  };
+
+  /** A request whose end is waited for, so the next one can follow it. */
+  const sendRpc = async (action: (client: CqBridgeClient) => Promise<unknown>) => {
+    const client = clientRef.current;
+    if (!client) return;
+    try {
+      await action(client);
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+    await refreshState(client);
+  };
+
   useEffect(() => {
     const onKeyDown = (ev: globalThis.KeyboardEvent) => {
       // A modal owns the keyboard (and its native Escape) while open.
@@ -1250,14 +1272,7 @@ export default function App() {
           onStopSource={() => void handleStopSource()}
           onStopSweep={() => runRpc((c) => c.stopSweep())}
           onRelease={() => void selectActivity(null)}
-          onDecoder={(module) => {
-            const decoder = decoders.find((d) => d.module === module);
-            if (!isSourceRunning) return setBrowsing(module);
-            if (decoder?.enabled) return void selectActivity(null);
-            if (decoder?.unavailable) return setLastError(`${moduleLabel(module)}: ${decoder.unavailable}`);
-            setBrowsing(null);
-            void selectActivity({ module });
-          }}
+          onDecoder={toggleDecoder}
           onSetLora={(instance, modulation, freqHz) =>
             runRpc((c) => c.setDecoderEnabled(instance, true, freqHz, modulation))
           }
@@ -1355,6 +1370,31 @@ export default function App() {
           </ul>
         </section>
       </SettingsModal>
+
+      <GamepadControl
+        level={level}
+        tab={fieldTab}
+        onTab={setFieldTab}
+        connected={isConnected}
+        running={isSourceRunning || recovering}
+        tuner={tuner}
+        busy={pending !== undefined}
+        engineState={engineState}
+        stepHz={stepHz}
+        onStepChange={setStepHz}
+        onSeek={(direction) => void handleSeek(direction)}
+        onTune={tuneStation}
+        onSetMode={handleSetMode}
+        onSetGain={(key, db) => sendRpc((c) => c.setSourceParam(key, db, engineState?.selectedSource))}
+        onSetBandwidth={(hz) => sendRpc((c) => c.setRadioBandwidth(hz, engineState?.radio.instance))}
+        onStartSource={handleStartSource}
+        onStopSource={() => void handleStopSource()}
+        onRelease={() => void selectActivity(null)}
+        onDecoder={toggleDecoder}
+        audio={audio}
+        onToggleAudio={handleToggleAudio}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
     </div>
   );
 }

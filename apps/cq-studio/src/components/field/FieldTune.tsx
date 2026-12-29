@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { DemodMode, HardwareControlSchema } from "../../bridge/types";
-import { DEFAULT_BOOKMARKS, loadBookmarks, formatFreqShortMhz, parseFreqInputHz } from "../../lib/bookmarks";
+import { BOOKMARKS_CHANGED, DEFAULT_BOOKMARKS, loadBookmarks, formatFreqShortMhz, parseFreqInputHz } from "../../lib/bookmarks";
 import { formatHeroMhz } from "../../lib/field";
 import { tr, type Key } from "../../lib/i18n";
 import { computeSteppedFrequency } from "../../lib/keyboard";
@@ -167,7 +167,12 @@ export default function FieldTune(props: Props) {
   const squelchOn = Boolean(engineState?.radio.squelchEnabled);
   const squelch = engineState?.radio.squelchLevel ?? -60;
 
-  const [bookmarks] = useState(() => loadBookmarks());
+  const [bookmarks, setBookmarks] = useState(() => loadBookmarks());
+  useEffect(() => {
+    const reload = () => setBookmarks(loadBookmarks());
+    window.addEventListener(BOOKMARKS_CHANGED, reload);
+    return () => window.removeEventListener(BOOKMARKS_CHANGED, reload);
+  }, []);
   const presets = [
     ...DEFAULT_BOOKMARKS.map((b) => ({ ...b, label: tr(`bookmark.${b.id}` as Key) })),
     ...bookmarks,
