@@ -1,0 +1,271 @@
+/* Full level only: components under components/full, and the layout around them. */
+
+.dial {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 10px;
+  background: var(--vfo-bg);
+  border: 1px solid var(--vfo-border);
+  border-radius: var(--radius-sm);
+  user-select: none;
+}
+
+.dial-digits,
+.dial-cell {
+  display: flex;
+  align-items: baseline;
+}
+
+.dial-digit {
+  display: inline-block;
+  padding: 2px 0.5px;
+  font-size: 20px;
+  line-height: 1.2;
+  font-weight: 700;
+  color: var(--vfo-color);
+  border-radius: 2px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.dial-digit:hover,
+.dial-digit:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.dial-dim {
+  color: var(--border-strong);
+}
+
+.dial-sep,
+.dial-unit {
+  color: var(--vfo-unit-color);
+}
+
+.dial-unit {
+  font-size: 11px;
+}
+
+.dial-locked .dial-digit {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.dial-input {
+  width: 15ch;
+  padding: 0;
+  font-size: 20px;
+  font-weight: 700;
+  background: transparent;
+  color: var(--vfo-color);
+  border: 0;
+}
+
+.band-strip {
+  grid-area: bands;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 28px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.band-chip {
+  flex: none;
+  padding: 3px 7px;
+  font-size: 11px;
+  white-space: nowrap;
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.band-chip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.band-chip[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+  font-weight: 700;
+}
+
+.band-strip select,
+.full-spectrum .spectrum-toolbar select {
+  flex: none;
+}
+
+.full-span,
+.full-readout {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.full-span {
+  color: var(--muted);
+}
+
+.full-readout {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--rf-cyan);
+}
+
+.full-zoom {
+  min-width: 44px;
+}
+
+.full-stage {
+  position: relative;
+  height: clamp(300px, calc(100vh - 230px), 520px);
+  overflow: hidden;
+  background: var(--scope-bg);
+  touch-action: none;
+  user-select: none;
+}
+
+.full-stage-live {
+  cursor: crosshair;
+}
+
+.full-stage canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.full-segment,
+.full-annotation,
+.full-vfo {
+  position: absolute;
+  box-sizing: border-box;
+}
+
+.full-segment {
+  overflow: hidden;
+  padding: 0 3px;
+  font-size: 9px;
+  line-height: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #c3cad6;
+  background: rgba(54, 64, 80, 0.55);
+  border-left: 1px solid #6e7888;
+  pointer-events: none;
+}
+
+.full-annotation {
+  border-inline: 1px dashed rgba(168, 85, 247, 0.9);
+  background: rgba(168, 85, 247, 0.08);
+  pointer-events: none;
+}
+
+.full-annotation span {
+  position: absolute;
+  left: 2px;
+  padding: 0 3px;
+  font-size: 9px;
+  line-height: 13px;
+  white-space: nowrap;
+  color: #fff;
+  background: rgba(126, 34, 206, 0.9);
+}
+
+.full-vfo {
+  background: rgba(45, 212, 191, 0.1);
+  cursor: ew-resize;
+}
+
+.full-vfo-selected {
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.full-vfo-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed #2dd4bf;
+}
+
+.full-vfo-selected .full-vfo-line {
+  border-left: 1px solid #38bdf8;
+}
+
+.full-vfo-tag {
+  position: absolute;
+  transform: translateX(-50%);
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
+  color: #2dd4bf;
+  background: #0d1014;
+  border: 1px solid #2dd4bf;
+  border-radius: 2px;
+  cursor: ew-resize;
+}
+
+.full-vfo-selected .full-vfo-tag {
+  color: #f0f2f5;
+  border-color: #38bdf8;
+}
+
+@media (max-width: 899.98px) {
+  .shell[data-ui-level="full"] .grid:not([hidden]) {
+    grid-template-areas:
+      "bands"
+      "spectrum"
+      "vfo"
+      "side";
+  }
+}
+
+/* Workstation: the radio fills the window and the page does not scroll. */
+@media (min-width: 900px) {
+  /* Whatever the top bar and an error take, the radio gets the rest of the window. */
+  .shell[data-ui-level="full"]:has(> .grid:not([hidden])) {
+    height: 100vh;
+  }
+
+  .shell[data-ui-level="full"] .grid:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-rows: 28px auto minmax(0, 1fr);
+    grid-template-areas:
+      "bands bands"
+      "spectrum vfo"
+      "spectrum side";
+    align-content: stretch;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .shell[data-ui-level="full"] .side-stack {
+    align-self: stretch;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .shell[data-ui-level="full"] .full-spectrum {
+    align-self: stretch;
+    min-height: 0;
+  }
+
+  .shell[data-ui-level="full"] .full-stage {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+}
+
+/* The dial is the frequency readout here; the panel's own would repeat it. */
+.shell[data-ui-level="full"] .panel-vfo .vfo-readout {
+  display: none;
+}

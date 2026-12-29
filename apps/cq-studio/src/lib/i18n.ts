@@ -115,6 +115,15 @@ export const EN = {
 
   "smeter.label": "Signal strength",
 
+  "full.bandplan": "Bandplan",
+  "full.locked": "Locked",
+  "full.span": "Span",
+  "full.zoomIn": "Zoom in",
+  "full.zoomOut": "Zoom out",
+  "full.zoomReset": "Full span",
+  "full.peak": "Peak",
+  "full.phosphor": "Phosphor",
+  "full.caliper": "Caliper",
   "spectrum.freeze": "Freeze",
   "spectrum.resume": "Resume",
   "spectrum.autoDb": "Auto dB",
@@ -365,6 +374,15 @@ export const ES: Record<Key, string> = {
 
   "smeter.label": "Intensidad de señal",
 
+  "full.bandplan": "Plan de bandas",
+  "full.locked": "Bloqueado",
+  "full.span": "Span",
+  "full.zoomIn": "Ampliar",
+  "full.zoomOut": "Reducir",
+  "full.zoomReset": "Span completo",
+  "full.peak": "Pico",
+  "full.phosphor": "Fósforo",
+  "full.caliper": "Calibre",
   "spectrum.freeze": "Congelar",
   "spectrum.resume": "Reanudar",
   "spectrum.autoDb": "Auto dB",
