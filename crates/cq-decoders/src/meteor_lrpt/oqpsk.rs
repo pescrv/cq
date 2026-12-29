@@ -10,7 +10,6 @@
 //! half-symbol delay. The output is therefore a serial stream of soft bits in time order, and the
 //! frame synchronizer resolves the signs and the starting rail.
 
-use std::collections::VecDeque;
 use std::f64::consts::{PI, TAU};
 
 use serde::{Deserialize, Serialize};
@@ -146,6 +145,7 @@ struct Acquisition {
     window: Vec<f32>,
     squared: Vec<C32>,
     spectrum: Vec<C32>,
+    block_len: usize,
 }
 
 /// In white noise the weaker of two bins exceeds the mean by 9 with probability `e^-18`, about once
@@ -165,6 +165,7 @@ impl Acquisition {
             window,
             squared: Vec::with_capacity(n),
             spectrum: Vec::with_capacity(n),
+            block_len: 0,
         }
     }
 
@@ -174,7 +175,7 @@ impl Acquisition {
         let start = TAU * freq_hz / self.fs * (self.squared.len() / 2) as f64;
         let (mut s, mut c) = start.sin_cos();
         let (mut re, mut im) = (0.0, 0.0);
-        for x in &self.squared {
+        for x in &self.squared[..self.block_len] {
             let (xr, xi) = (f64::from(x.re), f64::from(x.im));
             re += xr * c - xi * s;
             im += xr * s + xi * c;
@@ -190,6 +191,7 @@ impl Acquisition {
         max_offset_hz: f64,
     ) -> Option<Estimate> {
         let n = self.window.len();
+        self.block_len = block.len().min(n);
         self.squared.clear();
         self.squared.extend(
             block
@@ -235,19 +237,23 @@ impl Acquisition {
         };
         let mut centre = bin as f64 * bin_hz;
         let mut step = 0.5 * bin_hz;
+        let mut cached_mid: Option<f64> = None;
         for _ in 0..4 {
-            let (l, m, r) = (
-                strength(centre - step),
-                strength(centre),
-                strength(centre + step),
-            );
+            let m = cached_mid.unwrap_or_else(|| strength(centre));
+            let (l, r) = (strength(centre - step), strength(centre + step));
             let curve = l - 2.0 * m + r;
             let shift = if curve < 0.0 {
                 0.5 * (l - r) / curve
             } else {
                 0.0
             };
-            centre += shift.clamp(-1.0, 1.0) * step;
+            let clamped = shift.clamp(-1.0, 1.0);
+            if clamped == 0.0 {
+                cached_mid = Some(m);
+            } else {
+                centre += clamped * step;
+                cached_mid = None;
+            }
             step *= 0.5;
         }
 
@@ -325,9 +331,16 @@ struct Tracker {
     filter: MatchedFilter,
     /// Samples per half symbol.
     half_symbol: f64,
-    /// Derotated samples; the front is sample 0 of `next_strobe`'s time scale.
-    history: VecDeque<C32>,
-    nco_phase: f64,
+    /// Derotated samples; `history[cursor]` is sample 0 of `next_strobe`'s time scale.
+    history: Vec<C32>,
+    cursor: usize,
+    /// Complex NCO phasor `(cos, sin)` and per-sample step `(cos, sin)`.
+    nco_re: f64,
+    nco_im: f64,
+    step_re: f64,
+    step_im: f64,
+    nco_steps: u32,
+    strobe_steps: u32,
     /// Radians per sample.
     nco_freq: f64,
     residual_phase: f64,
@@ -350,12 +363,18 @@ impl Tracker {
     fn new(config: &OqpskDemodConfig, rate: SymbolRate) -> Self {
         let sps = f64::from(config.sample_rate_hz) / rate.baud();
         let filter = MatchedFilter::new(sps, f64::from(config.rrc_alpha), config.rrc_span_symbols);
-        let history = std::iter::repeat_n(C32::default(), filter.len).collect();
+        let history = vec![C32::default(); filter.len];
         Self {
             rate,
             half_symbol: sps * 0.5,
             history,
-            nco_phase: 0.0,
+            cursor: 0,
+            nco_re: 1.0,
+            nco_im: 0.0,
+            step_re: 1.0,
+            step_im: 0.0,
+            nco_steps: 0,
+            strobe_steps: 0,
             nco_freq: 0.0,
             residual_phase: 0.0,
             next_strobe: filter.len as f64,
@@ -374,12 +393,19 @@ impl Tracker {
 
     /// Moves the loops to a new estimate, valid from the next sample pushed.
     fn seed(&mut self, est: &Estimate, fs: f64) {
-        self.nco_phase = est.phase;
+        let (s, c) = est.phase.sin_cos();
+        self.nco_re = c;
+        self.nco_im = s;
         self.nco_freq = TAU * est.offset_hz / fs;
+        let (ss, sc) = self.nco_freq.sin_cos();
+        self.step_re = sc;
+        self.step_im = ss;
+        self.nco_steps = 0;
+        self.strobe_steps = 0;
         self.residual_phase = 0.0;
         self.clock_error = 0.0;
         self.amplitude_count = 0;
-        let origin = self.history.len() as f64 + est.timing;
+        let origin = (self.history.len() - self.cursor) as f64 + est.timing;
         let half_symbols = ((self.next_strobe - origin) / self.half_symbol).round();
         self.next_strobe = origin + half_symbols * self.half_symbol;
         self.on_q = half_symbols.rem_euclid(2.0) > 0.5;
@@ -391,24 +417,45 @@ impl Tracker {
 
     fn push(&mut self, block: &[C32], max_freq: f64, out: &mut Vec<f32>) {
         let mut input = block.iter();
+        let filter_len = self.filter.len;
+        let lookahead = self.filter.lookahead();
         loop {
             let base = self.next_strobe.floor();
-            let end = base as usize + self.filter.lookahead() + 1;
-            while self.history.len() < end {
+            let end = base as usize + lookahead + 1;
+            while self.history.len() - self.cursor < end {
                 let Some(x) = input.next() else {
+                    if self.cursor >= 4 * filter_len {
+                        self.history.drain(..self.cursor);
+                        self.cursor = 0;
+                    }
                     return;
                 };
-                let (s, c) = self.nco_phase.sin_cos();
-                let (s, c) = (s as f32, c as f32);
+                let (c, s) = (self.nco_re as f32, self.nco_im as f32);
                 self.history
-                    .push_back(C32::new(x.re * c + x.im * s, x.im * c - x.re * s));
-                self.nco_phase = (self.nco_phase + self.nco_freq) % TAU;
+                    .push(C32::new(x.re * c + x.im * s, x.im * c - x.re * s));
+                let next_re = self.nco_re * self.step_re - self.nco_im * self.step_im;
+                let next_im = self.nco_re * self.step_im + self.nco_im * self.step_re;
+                self.nco_re = next_re;
+                self.nco_im = next_im;
+                self.nco_steps += 1;
+                if self.nco_steps >= 1024 {
+                    let inv = (self.nco_re * self.nco_re + self.nco_im * self.nco_im)
+                        .sqrt()
+                        .recip();
+                    if inv.is_finite() {
+                        self.nco_re *= inv;
+                        self.nco_im *= inv;
+                    }
+                    self.nco_steps = 0;
+                }
             }
-            let start = end - self.filter.len;
-            self.history.drain(..start);
+            let start = end - filter_len;
+            self.cursor += start;
             let frac = self.next_strobe - base;
             self.next_strobe -= start as f64;
-            let z = self.filter.at(self.history.make_contiguous(), frac);
+            let z = self
+                .filter
+                .at(&self.history[self.cursor..self.cursor + filter_len], frac);
             self.strobe(z, max_freq, out);
         }
     }
@@ -449,8 +496,22 @@ impl Tracker {
         let (kp, ki) = self.carrier_gains;
         self.residual_phase = (self.residual_phase + kp * phase_error) % TAU;
         // `ki` is per strobe, the NCO steps per sample.
+        let old_freq = self.nco_freq;
         self.nco_freq =
             (self.nco_freq + ki * phase_error / self.half_symbol).clamp(-max_freq, max_freq);
+        let d_freq = self.nco_freq - old_freq;
+        self.strobe_steps += 1;
+        if d_freq.abs() >= 1e-4 || self.strobe_steps >= 1024 {
+            let (ss, sc) = self.nco_freq.sin_cos();
+            self.step_re = sc;
+            self.step_im = ss;
+            self.strobe_steps = 0;
+        } else if d_freq != 0.0 {
+            let sr = self.step_re;
+            let si = self.step_im;
+            self.step_re = sr - si * d_freq;
+            self.step_im = si + sr * d_freq;
+        }
 
         // A late strobe sees the transition already past zero.
         let direction = 0.5 * (peak.signum() - previous_peak.signum());
@@ -543,12 +604,13 @@ impl OqpskDemodulator {
                 .map(|p| C32::new(clean(p[0]), clean(p[1]))),
         );
         let mut out = Vec::new();
-        let pending = std::mem::take(&mut self.pending);
-        let mut blocks = pending.chunks_exact(block_len);
-        for block in &mut blocks {
+        let mut pending = std::mem::take(&mut self.pending);
+        let full = pending.len() / block_len * block_len;
+        for block in pending[..full].chunks_exact(block_len) {
             self.process(block, &mut out);
         }
-        self.pending = blocks.remainder().to_vec();
+        pending.drain(..full);
+        self.pending = pending;
         out
     }
 
