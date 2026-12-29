@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { CqBridgeClient } from "./bridge/client";
 import type {
   BridgeBinaryFrame,
@@ -14,6 +15,9 @@ import ActivityTabs from "./components/ActivityTabs";
 import ActivityView from "./components/ActivityView";
 import BookmarksPanel from "./components/BookmarksPanel";
 import DiagnosticsBar from "./components/DiagnosticsBar";
+import FieldShell, { type FieldTab } from "./components/field/FieldShell";
+import Hosted, { useHostNode } from "./components/Hosted";
+import { useFieldDefaults } from "./hooks/useFieldDefaults";
 import FirstLaunchModal from "./components/FirstLaunchModal";
 import LanguageSelect from "./components/LanguageSelect";
 import LevelSwitcher from "./components/LevelSwitcher";
@@ -83,9 +87,14 @@ const RADIO_SETTLE_MS = 3000;
 export default function App() {
   // Every string below follows the language: a change renders the whole tree again.
   useSyncExternalStore(subscribeLang, getLang);
-  // Full and Field have no layout of their own yet: all levels render the same tree, so
-  // switching keeps the connection, audio, decoders and waterfall.
+  // Full has no layout of its own yet and renders as Simple. Field has one; the connection,
+  // audio and decoders live here, above both.
   const level = useSyncExternalStore(subscribeUiLevel, getUiLevel);
+  const field = level === "field";
+  // Moved between layouts, not remounted: the waterfall and received pictures stay.
+  const spectrumHost = useHostNode();
+  const imageryHost = useHostNode();
+  const [fieldTab, setFieldTab] = useState<FieldTab>("tune");
   // Asked first: what renders below starts storing its own settings.
   const [firstLaunch, setFirstLaunch] = useState(() => isFirstLaunch(window.localStorage));
   const clientRef = useRef<CqBridgeClient | null>(null);
@@ -481,7 +490,17 @@ export default function App() {
     runRpc((c) => c.setSourceParam(key, gainDb, engineState?.selectedSource));
   };
 
+  const { setFieldThin } = useFieldDefaults({
+    field,
+    connected: connState === "connected",
+    clientRef,
+    urlRef,
+    onThin: setThinStream,
+    onError: setLastError,
+  });
+
   const handleToggleThinStream = (enabled: boolean) => {
+    if (field) return setFieldThin(enabled);
     setThinStream(enabled);
     if (clientRef.current && connState === "connected") {
       runRpc(
@@ -581,12 +600,13 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [settled, remember]);
 
+  const clocked = view !== null || field;
   useEffect(() => {
-    if (view === null) return;
+    if (!clocked) return;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     setNowMs(Date.now());
     return () => window.clearInterval(timer);
-  }, [view === null]);
+  }, [clocked]);
 
   // Audio belongs to Radio: silent elsewhere, back on return.
   useEffect(() => {
@@ -761,6 +781,21 @@ export default function App() {
     }
   };
 
+  /** Field talks in station frequencies: the centre sits the VFO offset below. */
+  const tuneStation = async (stationHz: number, mode?: DemodMode) => {
+    const client = clientRef.current;
+    if (!client) return;
+    seekCancelRef.current?.();
+    setLastError(null);
+    try {
+      await client.tune(stationHz - (activeVfo?.offset ?? 0), engineState?.selectedVfo);
+      if (mode) await client.setRadioMode(mode, engineState?.radio.instance);
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+    await refreshState(client);
+  };
+
   useEffect(() => {
     const onKeyDown = (ev: globalThis.KeyboardEvent) => {
       // A modal owns the keyboard (and its native Escape) while open.
@@ -878,8 +913,56 @@ export default function App() {
     </form>
   );
 
+  const errorStrip = lastError && (
+        <div className="error-strip" role="alert">
+          <span>{tidyError(lastError)}</span>
+          <button
+            type="button"
+            className="btn btn-xs"
+            onClick={() => setLastError(null)}
+            aria-label={tr("app.dismissError")}
+          >
+            {tr("app.dismiss")}
+          </button>
+        </div>
+        );
+
+  const spectrum = (
+    <SpectrumWaterfall
+      // Field shows what the receiver is on, also while a decoder has it.
+      sfft={(inRadio || field) && isSourceRunning ? lastSfft : null}
+      stopped={isConnected && !isSourceRunning}
+      connectionState={connState}
+      frameCount={frameCount}
+      simulated={isSimulated}
+      replay={isReplay}
+      vfoOffsetHz={activeVfo?.offset ?? 0}
+      vfoBandwidthHz={activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0}
+      onAutoRange={({ minDb, maxDb }) => runRpc((c) => c.setFftRange(minDb, maxDb), false)}
+      onFrozenChange={setWaterfallFrozen}
+      onTune={(hz) => {
+        if (!field) handleTune(hz);
+        else if (!tuner.locked) void tuneStation(hz);
+      }}
+      onPan={
+        field && !tuner.locked && centerFreq !== undefined
+          ? (deltaHz) => void tuneStation(Math.round(centerFreq + (activeVfo?.offset ?? 0) + deltaHz))
+          : undefined
+      }
+    />
+  );
+
   return (
-    <div className={`shell${isSimulated ? " shell-simulated" : ""}`} data-ui-level={level}>
+    <div
+      className={`shell${isSimulated ? " shell-simulated" : ""}${field ? " field" : ""}`}
+      data-ui-level={level}
+    >
+      {createPortal(spectrum, spectrumHost)}
+      {createPortal(
+        <ProgressiveImagePanel tileSink={simgSinkRef} connected={isConnected} onHistoryChange={handleSimgHistoryChange} />,
+        imageryHost,
+      )}
+      {!field && (
       <header className="topbar">
         <div className="brand">
           <img className="brand-mark" src="./cq-mark.svg" alt="CQ" width={28} height={28} />
@@ -966,36 +1049,13 @@ export default function App() {
           </button>
         </div>
       </header>
-
-      {lastError && (
-        <div className="error-strip" role="alert">
-          <span>{tidyError(lastError)}</span>
-          <button
-            type="button"
-            className="btn btn-xs"
-            onClick={() => setLastError(null)}
-            aria-label={tr("app.dismissError")}
-          >
-            {tr("app.dismiss")}
-          </button>
-        </div>
       )}
 
-      {/* Stays mounted while hidden so the waterfall keeps its history. */}
+      {!field && errorStrip}
+
+      {!field && (
       <main className="grid" hidden={view !== null || offline}>
-        <SpectrumWaterfall
-          sfft={inRadio && isSourceRunning ? lastSfft : null}
-          stopped={isConnected && !isSourceRunning}
-          connectionState={connState}
-          frameCount={frameCount}
-          simulated={isSimulated}
-          replay={isReplay}
-          vfoOffsetHz={activeVfo?.offset ?? 0}
-          vfoBandwidthHz={activeVfo?.bandwidth ?? engineState?.radio.bandwidth ?? 0}
-          onAutoRange={({ minDb, maxDb }) => runRpc((c) => c.setFftRange(minDb, maxDb), false)}
-          onFrozenChange={setWaterfallFrozen}
-          onTune={handleTune}
-        />
+        <Hosted node={spectrumHost} />
 
         <section className="panel panel-vfo" aria-label={tr("app.receiver")}>
           <SMeter
@@ -1050,10 +1110,11 @@ export default function App() {
           )}
         </div>
       </main>
+      )}
 
-      {offline && <div className="offline muted">{tr("app.notConnected")}</div>}
+      {!field && offline && <div className="offline muted">{tr("app.notConnected")}</div>}
 
-      {view !== null && (
+      {!field && view !== null && (
         <ActivityView
           key={view}
           module={view}
@@ -1085,14 +1146,85 @@ export default function App() {
         />
       )}
 
-      {/* Stays mounted while hidden so received tiles and capture history survive. */}
-      <div className="imagery-slot" hidden={view !== "meteor-lrpt" && view !== "noaa-apt"}>
-        <ProgressiveImagePanel
-          tileSink={simgSinkRef}
-          connected={isConnected}
-          onHistoryChange={handleSimgHistoryChange}
+      {!field && (
+        <div className="imagery-slot" hidden={view !== "meteor-lrpt" && view !== "noaa-apt"}>
+          <Hosted node={imageryHost} />
+        </div>
+      )}
+
+      {field && (
+        <FieldShell
+          tab={fieldTab}
+          onTab={setFieldTab}
+          engineState={engineState}
+          connState={connState}
+          offline={offline}
+          errorStrip={errorStrip}
+          waitLabel={waiting ? retryLabel : null}
+          connectionForm={connectionForm(tr("app.wsUrl"))}
+          onCancelConnect={handleDisconnect}
+          bytesPerSec={bytesPerSec}
+          pingRttMs={pingRttMs}
+          thinStream={thinStream}
+          recovering={recovering}
+          simulated={isSimulated}
+          replay={isReplay}
+          losing={losing.any}
+          tuner={tuner}
+          busy={pending !== undefined}
+          radioHz={radio?.stationHz ?? null}
+          audioPaused={resumeAudioRef.current}
+          spectrum={<Hosted node={spectrumHost} />}
+          imagery={<Hosted node={imageryHost} />}
+          smtr={isSourceRunning ? lastSmtr : null}
+          history={history}
+          qth={qth}
+          nowMs={nowMs}
+          stepHz={stepHz}
+          onStepChange={setStepHz}
+          seekDirection={seekDirection}
+          onSeek={(direction) => void handleSeek(direction)}
+          onTune={tuneStation}
+          onSetMode={handleSetMode}
+          onSetSquelch={handleSetSquelch}
+          onSetGain={handleSetGain}
+          onSetAgc={(on) => runRpc((c) => c.setSourceParam("agc", on, engineState?.selectedSource))}
+          audio={audio}
+          onToggleAudio={handleToggleAudio}
+          onRecord={async (start) => {
+            const client = clientRef.current;
+            if (!client) return;
+            setLastError(null);
+            try {
+              await (start ? client.sigmfStart() : client.sigmfStop());
+            } catch (err) {
+              setLastError(err instanceof Error ? err.message : String(err));
+            }
+            await refreshState(client);
+          }}
+          onError={setLastError}
+          onStartSource={handleStartSource}
+          onStopSource={() => void handleStopSource()}
+          onStopSweep={() => runRpc((c) => c.stopSweep())}
+          onRelease={() => void selectActivity(null)}
+          onDecoder={(module) => {
+            const decoder = decoders.find((d) => d.module === module);
+            if (!isSourceRunning) return setBrowsing(module);
+            if (decoder?.enabled) return void selectActivity(null);
+            if (decoder?.unavailable) return setLastError(`${moduleLabel(module)}: ${decoder.unavailable}`);
+            setBrowsing(null);
+            void selectActivity({ module });
+          }}
+          onSetLora={(instance, modulation, freqHz) =>
+            runRpc((c) => c.setDecoderEnabled(instance, true, freqHz, modulation))
+          }
+          fetchPasses={(at) => {
+            const client = clientRef.current;
+            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
         />
-      </div>
+      )}
 
       {firstLaunch && (
         <FirstLaunchModal
@@ -1155,9 +1287,9 @@ export default function App() {
 
         <ThemeControl />
 
-        <DiagnosticsBar snapshot={diagnosticsSnapshot} />
+        {!field && <DiagnosticsBar snapshot={diagnosticsSnapshot} />}
 
-        <section className="settings-section" aria-label={tr("settings.shortcuts")}>
+        <section className="settings-section" aria-label={tr("settings.shortcuts")} hidden={field}>
           <h3>{tr("settings.shortcuts")}</h3>
           <ul className="shortcut-list mono muted">
             <li>
