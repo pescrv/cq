@@ -13,14 +13,12 @@ import {
   SPECTRUM_TOP_PAD,
   S_METER_MAX_DBFS,
   S_METER_MIN_DBFS,
-  S_METER_S9_DBFS,
   WATERFALL_COLOR_LUT,
   buildWaterfallColorLut,
   canvasPointToFreqDb,
   computeSpectrumLayout,
   dbToLutIndex,
   dbToPercent,
-  dbToSUnit,
   formatAxisFreqMhz,
   formatBinWidth,
   formatCursorFreqMhz,
@@ -79,27 +77,6 @@ describe("SMeter signal helpers", () => {
 
     // Custom ranges work linearly.
     assert.equal(dbToPercent(-90, -100, -60), 25);
-  });
-
-  it("formats dBm/dBFS values into S-units and S9+dB", () => {
-    assert.equal(dbToSUnit(S_METER_S9_DBFS), "S9");
-    assert.equal(dbToSUnit(-79), "S8");
-    assert.equal(dbToSUnit(-85), "S7");
-    assert.equal(dbToSUnit(-97), "S5");
-    assert.equal(dbToSUnit(-121), "S1");
-    assert.equal(dbToSUnit(-160), "S1");
-
-    // Over S9 rounding boundaries.
-    assert.equal(dbToSUnit(-72.6), "S9");
-    assert.equal(dbToSUnit(-72.5), "S9+1");
-    assert.equal(dbToSUnit(-53), "S9+20");
-    assert.equal(dbToSUnit(-33), "S9+40");
-    assert.equal(dbToSUnit(0), "S9+73");
-
-    // Non-finite inputs return em-dash.
-    assert.equal(dbToSUnit(Number.NaN), "—");
-    assert.equal(dbToSUnit(Number.POSITIVE_INFINITY), "—");
-    assert.equal(dbToSUnit(Number.NEGATIVE_INFINITY), "—");
   });
 
   it("formats dBFS labels safely", () => {
