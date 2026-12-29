@@ -1,0 +1,882 @@
+/* Field level (docs/design/ui-v2/field.html). Everything is scoped under .field. */
+.hosted {
+  display: contents;
+}
+
+.shell.field {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.field .f-shell {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  order: 2;
+}
+
+.field .error-strip {
+  border-radius: 0;
+  overflow-wrap: anywhere;
+}
+
+.field .error-strip .btn {
+  min-width: 48px;
+  min-height: 48px;
+  font-size: 12px;
+}
+
+.field .f-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.field .f-top img {
+  flex: none;
+}
+
+.field .f-grow {
+  flex: 1;
+}
+
+.field .f-top .f-grow {
+  display: none;
+}
+
+.field .f-link {
+  display: inline-flex;
+  /* Takes what the buttons leave, so it never pushes one onto a second line. */
+  flex: 1 1 0;
+  overflow: hidden;
+  align-items: center;
+  gap: 5px;
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0 4px;
+  background: transparent;
+  color: var(--ink-secondary);
+  border: 0;
+  font-size: 10px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.field .f-link-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.field .f-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.field .f-dot-off {
+  background: var(--danger);
+}
+
+.field .level-segments {
+  display: none;
+}
+
+.field .level-select {
+  display: block;
+  min-height: 48px;
+  min-width: 68px;
+  font-size: 12px;
+}
+
+.field .f-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+  font: 700 10px var(--font-mono);
+  white-space: nowrap;
+}
+
+.field .f-pill-ok {
+  border-color: var(--border-ok);
+  color: var(--ok);
+}
+
+.field .f-pill-lock {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.field .f-pill-warn {
+  border-color: var(--border-warn-strong);
+  color: var(--warn);
+}
+
+.field .f-pill-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+  white-space: normal;
+}
+
+.field .f-wide {
+  display: none;
+}
+
+/* On a narrow screen the states take a line of their own under the bar. */
+.field .f-badges {
+  display: flex;
+  flex-wrap: wrap;
+  order: 9;
+  flex-basis: 100%;
+  gap: 6px;
+}
+
+.field .f-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.field .f-rail {
+  display: none;
+}
+
+.field .f-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px;
+  overflow: hidden auto;
+}
+
+/* Cards keep their height: the column scrolls instead of squeezing them. */
+.field .f-main > *,
+.field .f-col > * {
+  flex-shrink: 0;
+}
+
+.field .f-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.field .f-col:empty {
+  display: none;
+}
+
+.field .f-bottom {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 4px 8px calc(4px + env(safe-area-inset-bottom));
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+.field .f-nav-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 48px;
+  min-height: 52px;
+  background: transparent;
+  color: var(--ink-secondary);
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  font: 700 11px var(--font-sans);
+  cursor: pointer;
+}
+
+.field .f-nav-btn[aria-current="page"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.field .f-nav-rec > span:first-child {
+  color: var(--danger);
+}
+
+.field .f-nav-rec-on {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.field .f-nav-btn:disabled,
+.field .f-btn:disabled,
+.field .f-tile:disabled,
+.field .f-preset:disabled,
+.field .f-freq:disabled,
+.field .f-slider input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.field .f-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0 8px;
+  background: var(--panel-alt);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.field .f-btn-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.field .f-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.field .f-btn-rec {
+  border-color: var(--border-danger);
+  color: var(--danger);
+}
+
+.field .f-btn-rec-on {
+  background: var(--error-bg);
+  border-color: var(--danger);
+}
+
+.field .f-square {
+  width: 48px;
+  flex: none;
+  padding: 0;
+}
+
+.field .f-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.field .f-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.field .f-freq {
+  min-height: 48px;
+  padding: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  border: 0;
+  font-size: var(--fs-vfo-field);
+  font-weight: 800;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.field .f-unit {
+  margin-left: 4px;
+  color: var(--ink-muted);
+  font-size: 14px;
+}
+
+.field .f-entry {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+}
+
+.field .f-entry input {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 8px;
+  background: var(--input-bg);
+  color: var(--input-text);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  font-size: 24px;
+}
+
+.field .f-hero .smeter {
+  padding: 0;
+}
+
+.field .f-gain {
+  color: var(--ink-secondary);
+  font-size: 11px;
+}
+
+.field .f-gain strong {
+  color: var(--ink-primary);
+}
+
+/* The shared spectrum, cut down to the scope and its two actions. */
+.field .f-spectrum {
+  display: flex;
+  flex-direction: column;
+}
+
+.field .f-spectrum .panel-spectrum {
+  flex: 1;
+  border-radius: var(--radius-lg);
+}
+
+.field .f-spectrum .spectrum-stage {
+  order: -1;
+  height: 190px;
+  touch-action: pan-y;
+}
+
+/* Out of the flow, so the stage can shrink: the canvas is drawn at the stage's size. */
+.field .f-spectrum .spectrum-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.field .f-spectrum .spectrum-toolbar {
+  flex-wrap: nowrap;
+  border-top: 1px solid var(--border);
+  border-bottom: 0;
+}
+
+.field .f-spectrum .spectrum-toolbar .btn {
+  flex: 1;
+  min-width: 48px;
+  min-height: 48px;
+  font-size: 12px;
+}
+
+.field .f-spectrum .spectrum-select,
+.field .f-spectrum .spectrum-cursor-readout,
+.field .f-spectrum .spectrum-bin-width {
+  display: none;
+}
+
+.field .f-tune {
+  display: grid;
+  grid-template-columns: 52px minmax(48px, 1fr) minmax(64px, 84px) minmax(48px, 1fr) 52px;
+  gap: 6px;
+}
+
+.field .f-tune .f-btn {
+  min-height: 56px;
+  padding: 0;
+  font-size: 18px;
+}
+
+.field .f-select {
+  min-width: 0;
+  min-height: 56px;
+  background: var(--input-bg);
+  color: var(--input-text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.field .f-modes {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.field .f-modes .f-btn {
+  padding: 0;
+  font-size: 12px;
+}
+
+.field .f-quick {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.field .f-slider {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 70px;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.field .f-slider input {
+  width: 100%;
+  height: 48px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.field .f-slider .mono {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.field .f-sliders {
+  gap: 0;
+  padding: 4px 10px;
+}
+
+.field .f-presets,
+.field .f-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.field .f-preset,
+.field .f-tile {
+  display: flex;
+  min-width: 0;
+  min-height: 56px;
+  padding: 8px 10px;
+  background: var(--panel);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.field .f-preset {
+  flex-direction: column;
+  justify-content: center;
+}
+
+.field .f-tile {
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.field .f-tile > span:first-child {
+  display: flex;
+  flex-direction: column;
+}
+
+.field .f-preset-name,
+.field .f-tile-name {
+  color: var(--ink-primary);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.field .f-preset-active,
+.field .f-tile-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.field .f-owner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-lg);
+}
+
+.field .f-owner div {
+  display: flex;
+  flex-direction: column;
+  font-size: 11px;
+}
+
+.field .f-owner strong {
+  color: var(--accent-ink);
+  font-size: 13px;
+}
+
+.field .f-lora {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.field .f-feed {
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.field .f-feed header {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.field .f-item {
+  display: grid;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  background: transparent;
+  color: var(--ink-primary);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  font: 12px var(--font-mono);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.field .f-item-track,
+.field .f-item-target {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.6fr) minmax(0, 0.9fr) 44px;
+}
+
+.field .f-item-message {
+  grid-template-columns: 62px minmax(0, 1fr);
+}
+
+.field .f-item-target {
+  min-height: 48px;
+  cursor: pointer;
+}
+
+.field .f-item-target[aria-pressed="true"] {
+  background: var(--accent-soft);
+}
+
+.field .f-stale {
+  opacity: 0.55;
+}
+
+.field .f-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.field .f-map-col {
+  flex: 1 0 auto;
+}
+
+.field .f-map {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 300px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.field .f-map .track-map {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+.field .track-map .leaflet-bar a {
+  width: 48px;
+  height: 48px;
+  line-height: 48px;
+}
+
+/* Only the OpenStreetMap credit is required, with a finger-sized area around its link. */
+.field .track-map .leaflet-control-attribution a[href*="leafletjs"],
+.field .track-map .leaflet-control-attribution span[aria-hidden] {
+  display: none;
+}
+
+.field .track-map .leaflet-control-attribution a {
+  display: inline-block;
+  margin: -19px 0;
+  padding: 19px 2px;
+}
+
+.field .f-map .track-marker,
+.field .sat-layout .track-marker {
+  width: 48px;
+  height: 48px;
+  cursor: pointer;
+}
+
+.field .f-map .track-label,
+.field .sat-layout .track-label {
+  left: 34px;
+}
+
+.field .track-kind-adsb {
+  color: var(--rf-cyan);
+}
+
+.field .track-kind-ais {
+  color: var(--rf-teal);
+}
+
+.field .track-kind-aprs {
+  color: var(--ok);
+}
+
+.field .track-kind-sat {
+  color: var(--sat-purple);
+}
+
+.field .track-marker.track-selected {
+  color: var(--accent);
+}
+
+.field .f-target {
+  flex-direction: row;
+  justify-content: space-between;
+}
+
+.field .f-target div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.field .f-target strong {
+  font-size: 15px;
+}
+
+.field .f-target-side {
+  align-items: flex-end;
+  text-align: right;
+}
+
+.field .f-offline {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 360px;
+  margin: auto;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-lg);
+}
+
+.field .f-offline .conn-form {
+  flex-direction: column;
+}
+
+.field .f-offline .url-input,
+.field .f-offline .btn {
+  width: 100%;
+  min-height: 48px;
+  font-size: 13px;
+}
+
+/* Satellite passes and imagery inside Decode. */
+.field .f-col .sat-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.field .f-col .sat-layout .track-map {
+  height: 260px;
+}
+
+.field .f-col .table-wrap {
+  max-height: 340px;
+}
+
+.field .sat-passes tbody tr {
+  height: 49px;
+}
+
+.field .sat-passes .row-select {
+  min-width: 48px;
+  min-height: 48px;
+  text-align: left;
+}
+
+.field .sat-state .btn,
+.field .f-imagery .btn,
+.field .f-imagery .simg-history-select,
+.field .f-imagery .simg-history-remove {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+.field .f-imagery .panel-simg {
+  min-height: 200px;
+}
+
+/* Dialogs opened from Field. */
+.field dialog .btn,
+.field dialog .select-mono,
+.field dialog .url-input,
+.field dialog .settings-check {
+  min-width: 48px;
+  min-height: 48px;
+  font-size: 13px;
+}
+
+.field dialog .settings-check input {
+  width: 24px;
+  height: 24px;
+}
+
+.field dialog .theme-bar {
+  display: none;
+}
+
+/* Landscape and wide screens: a rail, and two columns that scroll on their own. */
+@media (min-width: 700px) and (orientation: landscape), (min-width: 900px) {
+  .field .f-bottom {
+    display: none;
+  }
+
+  .field .f-wide {
+    display: inline-flex;
+  }
+
+  .field .f-link {
+    flex: 0 0 auto;
+    font-size: 11px;
+  }
+
+  .field .f-top .f-grow {
+    display: block;
+  }
+
+  .field .f-badges {
+    order: 0;
+    flex-basis: auto;
+  }
+
+  .field .f-rail {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 4px;
+    width: 76px;
+    padding: 6px;
+    overflow-y: auto;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+  }
+
+  .field .f-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+    grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
+  }
+
+  .field .f-col {
+    min-height: 0;
+    overflow: hidden auto;
+  }
+
+  /* The lock bar spans both columns of Tune. */
+  .field .f-main-tune > .f-owner {
+    grid-column: 1 / -1;
+  }
+
+  .field .f-main-tune:has(> .f-owner) {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .field .f-main-tune .f-spectrum {
+    flex: 1 0 210px;
+    min-height: 0;
+  }
+
+  .field .f-main-tune .f-spectrum .spectrum-stage {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+
+  .field .f-main-decode {
+    grid-template-columns: minmax(0, 380px) minmax(0, 1fr);
+  }
+
+  .field .f-main-map {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 340px);
+  }
+
+  .field .f-main-map .f-map-col {
+    overflow: hidden;
+  }
+
+  .field .f-map {
+    min-height: 0;
+  }
+
+  .field .f-main-offline,
+  .field .f-main > .f-offline {
+    grid-column: 1 / -1;
+  }
+}
+
+/* A short landscape phone: the columns are narrow and low. */
+@media (orientation: landscape) and (max-width: 899px) {
+  .field .f-main {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .field .f-nav-btn {
+    min-height: 48px;
+  }
+}
+
+@media (max-width: 360px) {
+  .field .f-link-text {
+    display: none;
+  }
+}

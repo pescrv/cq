@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { MouseEvent } from "react";
+import type { MouseEvent, PointerEvent } from "react";
 import type { ConnectionState, SFFT } from "../bridge/types";
 import {
   SPECTRUM_AXIS_HEIGHT,
@@ -30,6 +30,8 @@ import {
 } from "../lib/waterfallPresets";
 import { tr } from "../lib/i18n";
 
+const DRAG_MIN_PX = 12;
+
 export interface SpectrumWaterfallProps {
   sfft: SFFT | null;
   connectionState: ConnectionState;
@@ -42,6 +44,8 @@ export interface SpectrumWaterfallProps {
   onAutoRange?: (range: DbRange) => void;
   onFrozenChange?: (frozen: boolean) => void;
   onTune: (freqHz: number) => void;
+  /** A horizontal drag moves the centre by this much. Without it, drags do nothing. */
+  onPan?: (deltaHz: number) => void;
 }
 
 /**
@@ -62,6 +66,7 @@ export default function SpectrumWaterfall({
   onAutoRange,
   onFrozenChange,
   onTune,
+  onPan,
 }: SpectrumWaterfallProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -392,8 +397,22 @@ export default function SpectrumWaterfall({
     setCursor(computeFreqFromEvent(e));
   };
 
+  /** Where a drag began; a drag is not also a tap. */
+  const dragRef = useRef<{ x: number; moved: boolean } | null>(null);
+  const handlePointerUp = (e: PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragRef.current;
+    if (!drag || !onPan || !isConnected || !displaySfft) return;
+    const dx = e.clientX - drag.x;
+    if (Math.abs(dx) < DRAG_MIN_PX) return;
+    drag.moved = true;
+    const { plotW } = computeSpectrumLayout(e.currentTarget.clientWidth, e.currentTarget.clientHeight);
+    onPan((-dx / plotW) * displaySfft.sampleRateHz);
+  };
+
   const handleClick = (e: MouseEvent<HTMLCanvasElement>) => {
-    if (!isConnected) return;
+    const dragged = dragRef.current?.moved;
+    dragRef.current = null;
+    if (!isConnected || dragged) return;
     const hit = computeFreqFromEvent(e);
     if (hit) onTune(hit.freqHz);
   };
@@ -468,6 +487,10 @@ export default function SpectrumWaterfall({
           onMouseMove={handleMouseMove}
           onMouseLeave={() => setCursor(null)}
           onClick={handleClick}
+          onPointerDown={(e) => {
+            dragRef.current = { x: e.clientX, moved: false };
+          }}
+          onPointerUp={handlePointerUp}
         />
 
         {binWidth && <span className="mono spectrum-bin-width">{binWidth}</span>}
