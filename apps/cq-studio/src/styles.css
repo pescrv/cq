@@ -1,43 +1,63 @@
 :root {
   color-scheme: dark;
-  --bg: #0b0d10;
-  --panel: #11151b;
-  --panel-alt: #0e1217;
-  --surface-overlay: rgba(11, 13, 16, 0.88);
+
+  /* UI v2 palette (docs/design/ui-v2/SPEC.md §7), dark default */
+  --bg-chassis: #0d1014;
+  --bg-panel: #14181f;
+  --bg-well: #0a0d11;
+  --bg-hover: #1c222c;
+  --border: #252c38;
+  --border-strong: #364050;
+  --ink-primary: #f0f2f5;
+  --ink-secondary: #a4aebd;
+  --ink-muted: #6e7888;
+  --accent: #e89c30;
+  --accent-soft: rgba(232, 156, 48, 0.14);
+  --accent-ink: #f5b85c;
+  --rf-cyan: #38bdf8;
+  --rf-teal: #2dd4bf;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --danger: #f87171;
+  --sat-purple: #a855f7;
+  --scope-bg: #080a0d;
+
+  /* Names that custom themes override; they follow the palette above */
+  --bg: var(--bg-chassis);
+  --panel: var(--bg-panel);
+  --panel-alt: #10141a;
+  --surface-overlay: rgba(13, 16, 20, 0.9);
   --panel-shadow: none;
   --bezel-highlight: transparent;
 
-  --border: #252b35;
-  --border-subtle: #1b2028;
+  --border-subtle: #1c222c;
   --border-ok: #1f4e31;
   --border-warn: #5c4314;
   --border-warn-strong: #b48315;
   --border-danger: #5f1f1f;
-  --radius-sm: 2px;
-  --radius-md: 4px;
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
 
-  --text: #e6edf3;
-  --muted: #8b949e;
-  --text-on-accent: #061214;
+  --text: var(--ink-primary);
+  --muted: var(--ink-secondary);
+  --text-on-accent: #14100a;
   --text-on-warn: #1a1202;
-  --accent: #5eead4;
-  --accent-dim: #1f4c48;
-  --danger: #f87171;
-  --warn: #fbbf24;
-  --ok: #86efac;
+  --accent-dim: var(--accent-soft);
+  --accent-text: var(--accent);
 
   --sim-banner-bg: #241904;
   --sim-banner-text: #fde68a;
   --pill-sim-bg: #332406;
   --error-bg: #231112;
 
-  --btn-bg: #1a2029;
+  --btn-bg: var(--bg-hover);
   --btn-text: var(--text);
   --btn-border: var(--border);
-  --btn-hover-border: var(--accent);
+  --btn-hover-border: var(--border-strong);
   --btn-shadow: none;
   --btn-active-bg: var(--accent-dim);
-  --btn-active-text: var(--accent);
+  --btn-active-text: var(--accent-text);
   --btn-active-border: var(--accent);
   --btn-primary-bg: var(--accent);
   --btn-primary-text: var(--text-on-accent);
@@ -48,18 +68,18 @@
   --brand-mark-bg: var(--accent);
   --brand-mark-text: var(--text-on-accent);
 
-  --vfo-bg: transparent;
-  --vfo-border: transparent;
-  --vfo-padding: 0;
+  --vfo-bg: var(--bg-well);
+  --vfo-border: var(--border);
+  --vfo-padding: 6px 10px;
   --vfo-color: var(--text);
   --vfo-glow: none;
-  --vfo-unit-color: var(--muted);
+  --vfo-unit-color: var(--ink-muted);
   --vfo-shadow: none;
 
-  --smeter-bg: var(--bg);
+  --smeter-bg: var(--bg-well);
   --smeter-border: var(--border);
-  --smeter-fill: #2dd4bf;
-  --smeter-fill-hot: #34d399;
+  --smeter-fill: var(--rf-teal);
+  --smeter-fill-hot: var(--ok);
   --smeter-fill-clip: var(--danger);
   --smeter-peak: var(--text);
   --smeter-squelch: var(--border-warn);
@@ -67,12 +87,60 @@
   --smeter-glow: none;
   --smeter-track-shadow: none;
 
-  --input-bg: var(--bg);
+  --input-bg: var(--bg-well);
   --input-border: var(--border);
   --input-text: var(--text);
 
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --map-filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9);
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --fs-micro: 10px;
+  --fs-control: 11px;
+  --fs-body: 12px;
+  --fs-vfo-full: 14px;
+  --fs-vfo-simple: 20px;
+  --fs-vfo-field: 32px;
+}
+
+/* :where keeps the specificity of :root, so a custom theme loaded later still wins. */
+:root:where([data-theme="light"]) {
+  color-scheme: light;
+
+  --bg-chassis: #f2f1ed;
+  --bg-panel: #ffffff;
+  --bg-well: #e7e5de;
+  --bg-hover: #eeece6;
+  --border: #d8d5cc;
+  --border-strong: #beb9ad;
+  --ink-primary: #14171c;
+  --ink-secondary: #4c5360;
+  --ink-muted: #6f7683;
+  --accent: #c77810;
+  --accent-soft: rgba(199, 120, 16, 0.12);
+  --accent-ink: #8f5104;
+  --rf-cyan: #0284c7;
+  --rf-teal: #0d9488;
+  --ok: #15803d;
+  --warn: #b45309;
+  --danger: #b91c1c;
+  --sat-purple: #7e22ce;
+  --scope-bg: #0c0f14;
+
+  --panel-alt: #f7f6f3;
+  --surface-overlay: rgba(242, 241, 237, 0.92);
+  --border-subtle: #e6e3db;
+  --border-ok: #9fcfae;
+  --border-warn: #e3c28c;
+  --border-warn-strong: #b45309;
+  --border-danger: #e3a8a8;
+  --text-on-warn: #ffffff;
+  --accent-text: var(--accent-ink);
+  --sim-banner-bg: #fdf0d5;
+  --sim-banner-text: #7c4303;
+  --pill-sim-bg: #fdf0d5;
+  --error-bg: #fbe9e9;
+  --map-filter: none;
 }
 
 * {
@@ -90,6 +158,7 @@ body,
   font-family: var(--font-sans);
   font-size: 13px;
   line-height: 1.4;
+  font-variant-numeric: tabular-nums;
 }
 
 .mono {
@@ -355,7 +424,7 @@ body,
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   font-size: 11px;
   cursor: pointer;
 }
@@ -417,7 +486,7 @@ body,
 }
 
 .bookmark-chip-meta {
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 10px;
 }
 
@@ -454,7 +523,7 @@ body,
 }
 
 .diagnostics-toggle:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .diagnostics-actions {
@@ -613,7 +682,7 @@ body,
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 10px;
   line-height: 1.2;
@@ -691,7 +760,7 @@ body,
 }
 
 .spectrum-empty code {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* VFO Controls */
@@ -700,7 +769,7 @@ body,
   background: var(--bg);
   color: var(--muted);
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 11px;
   cursor: pointer;
@@ -831,7 +900,7 @@ th {
   display: inline-flex;
   align-items: stretch;
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   background: var(--bg);
   max-width: 100%;
 }
@@ -908,7 +977,7 @@ th {
 }
 
 .tab[aria-current="page"] {
-  color: var(--accent);
+  color: var(--accent-text);
   border-bottom-color: var(--accent);
 }
 
@@ -951,7 +1020,7 @@ th {
 }
 
 .tab-menu button[aria-checked="true"] {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .tab-menu button:disabled {
@@ -1012,7 +1081,7 @@ th {
   display: block;
   width: 100%;
   height: 64px;
-  background: var(--bg);
+  background: var(--scope-bg);
   border-top: 1px solid var(--border);
 }
 
@@ -1030,7 +1099,7 @@ th {
 }
 
 .track-map .leaflet-tile-pane {
-  filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9);
+  filter: var(--map-filter);
 }
 
 /* A fractional zoom scales the tiles, and their antialiased edges let the background through
@@ -1049,7 +1118,7 @@ th {
 }
 
 .track-map .leaflet-control-attribution a {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .track-icon {
@@ -1246,7 +1315,7 @@ td.message {
 .spectrum-stage {
   position: relative;
   height: clamp(300px, calc(100vh - 230px), 520px);
-  background: var(--bg);
+  background: var(--scope-bg);
 }
 
 .smeter {
@@ -1290,11 +1359,17 @@ td.message {
 
 .smeter-squelch {
   background: var(--smeter-squelch-on);
+  box-shadow: 0 0 0 1px var(--smeter-bg);
+}
+
+.smeter-snr {
+  margin-left: auto;
+  color: var(--ok);
 }
 
 .smeter-readout {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   padding-top: 4px;
   font-size: 11px;
@@ -1328,7 +1403,7 @@ td.message {
   color: inherit;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 32px;
+  font-size: var(--fs-vfo-field);
   font-weight: 600;
   text-shadow: var(--vfo-glow);
 }
@@ -1535,7 +1610,7 @@ tr.sat-now td {
   margin-left: 0.3em;
   font-size: 0.6em;
   vertical-align: middle;
-  color: #5eead4;
+  color: var(--ok);
 }
 
 .first-server {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { SMTR } from "../bridge/types";
-import { dbToPercent, dbToSUnit, formatDbfs } from "../lib/signal";
+import { dbToPercent, formatDbfs } from "../lib/signal";
 import {
   DEFAULT_SMETER_DECAY_MODE,
   getSMeterDecayProfile,
@@ -49,7 +49,7 @@ export default function SMeter({ smtr, squelchEnabled = false, squelchLevelDb = 
   const level = smtr && Number.isFinite(smtr.rmsDbfs) ? smtr.rmsDbfs : null;
   const isOverSquelch = level !== null && level >= squelchLevelDb;
   const isClipping = Boolean(smtr && Number.isFinite(smtr.clipRatio) && smtr.clipRatio > 0.001);
-  const text = level === null ? "—" : `${dbToSUnit(level)} · ${formatDbfs(level)}`;
+  const text = level === null ? "— dBFS" : formatDbfs(level);
 
   return (
     <div className="smeter">
@@ -74,7 +74,7 @@ export default function SMeter({ smtr, squelchEnabled = false, squelchLevelDb = 
       <div className="smeter-readout mono">
         <span>{text}</span>
         {isClipping && <span className="text-danger">CLIP</span>}
-        {smtr && Number.isFinite(smtr.vfoSnrDb) && <span className="muted">SNR {smtr.vfoSnrDb.toFixed(0)} dB</span>}
+        {smtr && Number.isFinite(smtr.vfoSnrDb) && <span className="smeter-snr">SNR {smtr.vfoSnrDb.toFixed(0)} dB</span>}
       </div>
     </div>
   );

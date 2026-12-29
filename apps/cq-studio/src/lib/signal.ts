@@ -1,12 +1,11 @@
 import type { SFFT } from "../bridge/types";
 
 // ---------------------------------------------------------------------------
-// S-Meter helpers (dBFS -> percent, S-units, formatting, peak-hold decay)
+// S-Meter helpers (dBFS -> percent, formatting, peak-hold decay)
 // ---------------------------------------------------------------------------
 
 export const S_METER_MIN_DBFS = -120;
 export const S_METER_MAX_DBFS = 0;
-export const S_METER_S9_DBFS = -73;
 export const S_METER_PEAK_DECAY_DB = 0.8;
 
 /** Map a dBFS reading to a clamped `[0, 100]` bar percentage. */
@@ -24,21 +23,6 @@ export function dbToPercent(
     return 0;
   }
   return Math.min(100, Math.max(0, ((db - minDb) / (maxDb - minDb)) * 100));
-}
-
-/**
- * Convert a dBFS reading to an amateur-radio S-unit string (`S1`..`S9`, `S9+N`).
- * Uses the HF standard S9 = -73 dBm/dBFS with 6 dB per S-unit below S9.
- * Returns `"—"` for non-finite values.
- */
-export function dbToSUnit(db: number): string {
-  if (!Number.isFinite(db)) return "—";
-  if (db >= S_METER_S9_DBFS) {
-    const over = Math.round(db - S_METER_S9_DBFS);
-    return over > 0 ? `S9+${over}` : "S9";
-  }
-  const s = Math.max(1, Math.min(9, Math.round((db + 127) / 6)));
-  return `S${s}`;
 }
 
 /** Format a dBFS reading safely, returning `"— dBFS"` for non-finite inputs. */

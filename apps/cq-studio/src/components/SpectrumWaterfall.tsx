@@ -169,13 +169,13 @@ export default function SpectrumWaterfall({
     }
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = "#0b0d10";
-    ctx.fillRect(0, 0, width, height);
+    // The background is the CSS --scope-bg, so the pixels stay transparent.
+    ctx.clearRect(0, 0, width, height);
 
     const { plotW, specH, wfTop, wfH } = computeSpectrumLayout(width, height);
 
     // Subtle grid backdrop even before frames arrive
-    ctx.strokeStyle = "#1a2029";
+    ctx.strokeStyle = "#1c222c";
     ctx.lineWidth = 1;
     const gridRows = 4;
     for (let i = 0; i <= gridRows; i += 1) {
@@ -264,7 +264,7 @@ export default function SpectrumWaterfall({
 
     // dBFS axis labels
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-    ctx.fillStyle = "#8b949e";
+    ctx.fillStyle = "#8d97a6";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     for (let i = 0; i <= gridRows; i += 1) {
@@ -280,14 +280,14 @@ export default function SpectrumWaterfall({
     for (let i = 0; i <= tickCount; i += 1) {
       const frac = i / tickCount;
       const x = SPECTRUM_LEFT_PAD + frac * plotW;
-      ctx.strokeStyle = i === tickCount / 2 ? "#283545" : "#151a22";
+      ctx.strokeStyle = i === tickCount / 2 ? "#364050" : "#171c25";
       ctx.beginPath();
       ctx.moveTo(x, SPECTRUM_TOP_PAD);
       ctx.lineTo(x, SPECTRUM_TOP_PAD + specH);
       ctx.stroke();
 
       const freqHz = startFreq + frac * (endFreq - startFreq);
-      ctx.fillStyle = i === tickCount / 2 ? "#e6edf3" : "#8b949e";
+      ctx.fillStyle = i === tickCount / 2 ? "#f0f2f5" : "#8d97a6";
       if (i === 0) ctx.textAlign = "left";
       else if (i === tickCount) ctx.textAlign = "right";
       else ctx.textAlign = "center";
@@ -300,7 +300,7 @@ export default function SpectrumWaterfall({
     if (vfoX !== null) {
       if (vfoBandwidthHz > 0) {
         const bwPx = Math.max(2, (vfoBandwidthHz / displaySfft.sampleRateHz) * plotW);
-        ctx.fillStyle = "rgba(94, 234, 212, 0.12)";
+        ctx.fillStyle = "rgba(56, 189, 248, 0.12)";
         ctx.fillRect(
           Math.max(SPECTRUM_LEFT_PAD, vfoX - bwPx / 2),
           SPECTRUM_TOP_PAD,
@@ -309,7 +309,7 @@ export default function SpectrumWaterfall({
         );
       }
       if (vfoX >= SPECTRUM_LEFT_PAD && vfoX <= SPECTRUM_LEFT_PAD + plotW) {
-        ctx.strokeStyle = "rgba(94, 234, 212, 0.65)";
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.7)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(vfoX, SPECTRUM_TOP_PAD);
@@ -331,11 +331,11 @@ export default function SpectrumWaterfall({
       }
       ctx.lineTo(SPECTRUM_LEFT_PAD + plotW, SPECTRUM_TOP_PAD + specH);
       ctx.closePath();
-      ctx.fillStyle = "rgba(94, 234, 212, 0.11)";
+      ctx.fillStyle = "rgba(56, 189, 248, 0.11)";
       ctx.fill();
 
       ctx.beginPath();
-      ctx.strokeStyle = "#5eead4";
+      ctx.strokeStyle = "#38bdf8";
       ctx.lineWidth = 1.4;
       for (let i = 0; i < binCount; i += 1) {
         const x = SPECTRUM_LEFT_PAD + (i / Math.max(1, binCount - 1)) * plotW;
@@ -351,7 +351,7 @@ export default function SpectrumWaterfall({
     ctx.drawImage(wfCanvas, SPECTRUM_LEFT_PAD, wfTop, plotW, wfH);
 
     // Frame border between panes
-    ctx.strokeStyle = "#252b35";
+    ctx.strokeStyle = "#252c38";
     ctx.lineWidth = 1;
     ctx.strokeRect(SPECTRUM_LEFT_PAD, SPECTRUM_TOP_PAD, plotW, specH);
     ctx.strokeRect(SPECTRUM_LEFT_PAD, wfTop, plotW, wfH);
@@ -359,7 +359,7 @@ export default function SpectrumWaterfall({
     // Waterfall left label
     ctx.save();
     ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-    ctx.fillStyle = "#8b949e";
+    ctx.fillStyle = "#8d97a6";
     ctx.textAlign = "right";
     ctx.textBaseline = "top";
     ctx.fillText("WF", SPECTRUM_LEFT_PAD - 6, wfTop + 2);
