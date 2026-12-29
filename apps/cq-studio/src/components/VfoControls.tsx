@@ -248,7 +248,7 @@ export default function VfoControls({
           onChange={(e) => onSetSquelch(squelchEnabled, Number(e.target.value))}
           aria-label={tr("vfo.squelchLevel")}
         />
-        <span className="mono muted control-value">{squelchLevel.toFixed(0)} dB</span>
+        <span className="mono muted control-value">{squelchLevel.toFixed(0)} dBFS</span>
       </div>
 
       <div className="control-row">
