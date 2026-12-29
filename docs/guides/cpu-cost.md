@@ -1,6 +1,7 @@
 # CPU cost, and what fits on a Raspberry Pi
 
-**Measured** on an Oracle aarch64 server (Neoverse-N1, 2 cores), 2026-12-27.
+**Measured** on an Oracle aarch64 server (Neoverse-N1, 2 cores), 2026-12-27; ADS-B again on
+2026-12-29, after it was made cheaper (see "ADS-B, before and after").
 **Every Raspberry Pi figure below is an estimate.** Nothing was run on a Pi.
 
 ## Summary (estimates for the Pi)
@@ -10,9 +11,9 @@
 - **Four of the cheaper decoders** (APRS, POCSAG, ACARS, FT8) on top: 15-21 % here, about
   23-31 % on a Pi 5 and 50-70 % on a Pi 4, spread over several threads. Fits both.
 - **Meteor LRPT, LoRa, FT4, FT8** fit both, one core each at most about 40 % on a Pi 4.
-- **ADS-B** is the exception: 44 % of a core here, about 65 % on a Pi 5 and **about 145 % on
-  a Pi 4**. A decoder is one thread, so it is **not expected to keep up on a Pi 4**. It
-  would lose IQ blocks (counted in `droppedBlocks`). On a Pi 5 it fits with little margin.
+- **ADS-B** takes 13-14 % of a core here (offline, per second of signal), so roughly 20 %
+  on a Pi 5 and **45 % on a Pi 4**. It is now expected to keep up on a Pi 4. No estimate
+  is made for a Pi 3B+ (Cortex-A53): the factors below do not cover it.
 
 ## Measured: decoders
 
@@ -22,8 +23,8 @@ noted. It includes reading the file, the channel filter, the demodulator and the
 
 | decoder | input | ms/s median (min-max) | Pi 5 est. | Pi 4 est. |
 |---|---|---|---|---|
-| ADS-B, 2.048 MS/s | published DF17 frame, 500/s | 446 (435-456) | 67 % | 147 % |
-| ADS-B, 2.048 MS/s | noise | 440 (440-442) | 66 % | 145 % |
+| ADS-B, 2.048 MS/s (2026-12-29) | published DF17 frame, 500/s | 138 (138-144) | 21 % | 46 % |
+| ADS-B, 2.048 MS/s (2026-12-29) | noise | 133 (132-134) | 20 % | 44 % |
 | Meteor LRPT | real off-air recording | 108 (107-109) | 16 % | 36 % |
 | Meteor LRPT | noise | 58 (58-59) | 9 % | 19 % |
 | FT4 | 1 signal | 65 (65-65) | 10 % | 21 % |
@@ -42,6 +43,46 @@ noted. It includes reading the file, the channel filter, the demodulator and the
 Doubling the sample rate roughly doubles the cost of the narrow-band decoders (see APRS),
 because most of it is filtering the wide input down.
 
+## ADS-B, before and after
+
+Same host (Neoverse-N1, 2 cores; **nothing was run on a Pi**), 2026-12-29. "Before" is
+commit `d756421`. Release binaries, the two run alternately on the same files. Load average
+was 2-8 because other builds ran on the host.
+
+Offline `decode --input`, CPU ms per second of signal, median (min-max) of 5 runs:
+
+| input | before | after | messages, before and after |
+|---|---|---|---|
+| `adsb-dublin`, real, 2.4 MS/s, 10 s | 458 (456-461) | 142 (141-143) | 4661 |
+| `adsb-indoor`, real, 2.4 MS/s, 4 s | 465 (464-467) | 140 (139-141) | 61 |
+| published DF17 frame, 500/s, 2.048 MS/s | 441 (439-442) | 138 (138-144) | 14985 |
+| noise, 2.048 MS/s | 447 (447-450) | 133 (132-134) | 0 |
+
+Live `serve` with ADS-B enabled and one waterfall client, percent of one core, median
+(min-max) of 5 windows of 10 s:
+
+| source | process before | process after | decoder thread before | decoder thread after |
+|---|---|---|---|---|
+| `adsb-dublin` looped, 2.4 MS/s | 58.4 (53.6-61.5) | 24.8 (24.6-25.0) | 46.7 | 14.2 |
+| DF17 frames, 2.048 MS/s | 53.7 (47.0-61.5) | 23.3 (21.4-25.1) | 44.8 | 14.5 |
+| noise, 2.048 MS/s | 52.7 (49.9-56.5) | 21.5 (21.5-21.7) | 45.4 | 13.4 |
+
+The decoder thread includes the resampling to 4 MS/s. The "before" run on `adsb-dublin`
+dropped 6 decoder blocks; the runs behind the "after" figures dropped none. One earlier
+"after" run on the DF17 frames, at load average about 8, dropped blocks and was repeated.
+
+**Decoded messages.** On both real recordings the JSON output is byte-identical before and
+after. Both were also resampled (linearly) to 2.0, 2.048, 2.56 and 3.2 MS/s and, at those
+rates and at 2.4, given added noise (standard deviation 0, 3 and 8 counts of 255 per
+component): in 30 cases no frame was lost, 27 outputs were byte-identical and 3 had one
+frame more.
+
+What changed: the preamble and bit tests read one precomputed sum per chip instead of
+adding the samples at every position; positions that fail the pulse-and-gap shape are found
+by a vectorized pass and skipped; a candidate with an unsupported downlink format is dropped
+after 5 bits; and the resampler to 4 MS/s stores the few filter phases that a ratio such as
+5/3 visits, instead of interpolating between 64.
+
 ## Measured: `serve`
 
 Release binary, `rtl_tcp://` source (a local fake server pacing a file), one WebSocket
@@ -55,7 +96,7 @@ process only, percent of one core, median (min-max) of 5 windows of 10 s.
 | + NFM audio | 5.4 (5.2-6.1) | 7.9 (7.8-8.0) | 7 |
 | + WFM audio | 6.8 (6.6-7.0) | 9.0 (8.9-9.2) | 8 |
 | waterfall, NFM, APRS + POCSAG + ACARS + FT8 | 15.4 (12.6-16.5) | 20.5 (20.2-23.2) | 18 |
-| waterfall, NFM, ADS-B + Meteor + DMR + FT8 | | 70 (67-70) | 32 |
+| waterfall, NFM, ADS-B + Meteor + DMR + FT8 (with the earlier ADS-B) | | 70 (67-70) | 32 |
 | waterfall, Meteor on the real recording | 15.6 (15.4-15.8) | | 12 |
 
 The DSP thread computes the spectrum (50 per second) whether or not anybody watches, so a

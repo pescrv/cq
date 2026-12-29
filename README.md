@@ -46,7 +46,7 @@ State on 2026-12-27; on-air results are from that day and the one before, scoped
 | `sentinel` (sweep and fixed window) | **Works with a fake `rtl_tcp`** | Through the running `serve`: a sweep over a chosen range (short transmissions can be missed) or one window of about 2 MHz with every signal in it, both into the history, which says what was not looked at. CLI, RPC and MCP; Studio only shows that a sweep is running. Not tried on a dongle ([details](docs/guides/mcp-safety.md#two-levels-of-watching)) |
 | `sat` | **Works** | Predicts from now with your `--tle`; matches the reference `sgp4` library. Old elements are flagged or refused |
 | CQ Studio (web) | **Works on the simulator** | Every tab checked in a browser at desktop width and at 390 px against `serve --device sim`, which sends nothing the decoders can read. No desktop bundle yet |
-| CPU cost | **Measured on one server; Pi figures are estimates** | Nothing was run on a Raspberry Pi. ADS-B is not expected to keep up on a Pi 4 ([details](docs/guides/cpu-cost.md)) |
+| CPU cost | **Measured on one server; Pi figures are estimates** | Nothing was run on a Raspberry Pi. ADS-B is estimated to fit a Pi 4; no estimate for a Pi 3B+ ([details](docs/guides/cpu-cost.md)) |
 
 Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") come from our own encoders. They are **self-consistency tests**: they cannot catch a misunderstanding shared by encoder and decoder. Results against independent generators:
 

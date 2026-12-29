@@ -235,6 +235,11 @@ pub struct AdsbDecoder {
     resample_phase: f64,
     elapsed_sec: f64,
     mag_buf: Vec<f32>,
+    /// Scratch kept between calls: input magnitudes, 3-sample sums of `mag_buf` (one chip,
+    /// which is all the preamble and bit tests read) and preamble candidate flags.
+    magnitudes: Vec<f32>,
+    sums: Vec<f32>,
+    candidates: Vec<u8>,
     cpr_state: BTreeMap<u32, CprPair>,
     decoded_frames: u64,
 }
@@ -246,6 +251,9 @@ impl AdsbDecoder {
             resample_phase: 0.0,
             elapsed_sec: 0.0,
             mag_buf: Vec::new(),
+            magnitudes: Vec::new(),
+            sums: Vec::new(),
+            candidates: Vec::new(),
             cpr_state: BTreeMap::new(),
             decoded_frames: 0,
         }
@@ -276,47 +284,39 @@ impl AdsbDecoder {
 
         let sr = f64::from(sample_rate_hz);
         let step = sr / 8_000_000.0;
-        // One magnitude per input sample: the 8 MSPS grid visits each of them several times.
-        // Samples are within full scale, so `sqrt` needs none of `hypot`'s overflow care.
-        let magnitudes: Vec<f32> = iq
-            .chunks_exact(2)
-            .map(|s| {
-                let m = (s[0] * s[0] + s[1] * s[1]).sqrt();
-                if m.is_finite() {
-                    m
-                } else {
-                    0.0
-                }
-            })
-            .collect();
-        while self.resample_phase < (count - 1) as f64 {
-            let i0 = self.resample_phase as usize;
-            let frac = (self.resample_phase - i0 as f64) as f32;
-            let (m0, m1) = (magnitudes[i0], magnitudes[i0 + 1]);
-            let mag = m0 + frac * (m1 - m0);
-            self.mag_buf.push(if mag.is_finite() { mag } else { 0.0 });
-            self.resample_phase += step;
-        }
-        self.resample_phase -= count as f64;
-        if self.resample_phase < 0.0 {
-            self.resample_phase = 0.0;
-        }
+        self.push_magnitudes(iq, step);
 
         if self.mag_buf.len() < LONG_FRAME_SAMPLES + 64 {
             return Vec::new();
         }
 
-        let mut frames = Vec::new();
         let limit = self.mag_buf.len() - LONG_FRAME_SAMPLES;
+        let mut sums = std::mem::take(&mut self.sums);
+        let mut candidates = std::mem::take(&mut self.candidates);
+        chip_sums(&self.mag_buf, &mut sums);
+        preamble_candidates(&sums, limit, &mut candidates);
+
+        let mut frames = Vec::new();
         let mut i = 0usize;
         while i < limit {
-            if let Some((frame, advance)) = self.try_decode_at(i, timestamp_sec) {
-                frames.push(frame);
-                i += advance;
-            } else {
-                i += 1;
+            // Most positions fail the preamble shape, so step over them eight at a time.
+            if let Some(block) = candidates.get(i..i + 8) {
+                if block == [0; 8] {
+                    i += 8;
+                    continue;
+                }
             }
+            if candidates[i] != 0 {
+                if let Some((frame, advance)) = self.try_decode_at(&sums[i..], timestamp_sec) {
+                    frames.push(frame);
+                    i += advance;
+                    continue;
+                }
+            }
+            i += 1;
         }
+        self.sums = sums;
+        self.candidates = candidates;
 
         if i > 0 {
             let erase_len = i.min(self.mag_buf.len().saturating_sub(LONG_FRAME_SAMPLES));
@@ -327,56 +327,83 @@ impl AdsbDecoder {
         frames
     }
 
-    fn try_decode_at(&mut self, i: usize, timestamp_sec: f64) -> Option<(AdsbFrame, usize)> {
-        let b = &self.mag_buf[i..];
-        let p0 = f64::from(b[1]) + f64::from(b[2]) + f64::from(b[3]);
-        let p1 = f64::from(b[9]) + f64::from(b[10]) + f64::from(b[11]);
-        let p2 = f64::from(b[29]) + f64::from(b[30]) + f64::from(b[31]);
-        let p3 = f64::from(b[37]) + f64::from(b[38]) + f64::from(b[39]);
-        let g0 = f64::from(b[5]) + f64::from(b[6]) + f64::from(b[7]);
-        let g1 = f64::from(b[13]) + f64::from(b[14]) + f64::from(b[15]);
-        let g2 = f64::from(b[21]) + f64::from(b[22]) + f64::from(b[23]);
-        let g3 = f64::from(b[41]) + f64::from(b[42]) + f64::from(b[43]);
-        let gap_before_p3 = f64::from(b[33]) + f64::from(b[34]) + f64::from(b[35]);
+    /// Appends the envelope of `iq`, interpolated to 8 MSPS, to `mag_buf`.
+    fn push_magnitudes(&mut self, iq: &[f32], step: f64) {
+        // One magnitude per input sample: the 8 MSPS grid visits each of them several times.
+        // Samples are within full scale, so `sqrt` needs none of `hypot`'s overflow care.
+        self.magnitudes.clear();
+        self.magnitudes.extend(iq.chunks_exact(2).map(|s| {
+            let m = (s[0] * s[0] + s[1] * s[1]).sqrt();
+            if m.is_finite() {
+                m
+            } else {
+                0.0
+            }
+        }));
+        let count = self.magnitudes.len();
+        let end = (count - 1) as f64;
+        // 4 MSPS, the rate CQ's front end delivers: every other output is a midpoint.
+        #[allow(clippy::float_cmp)] // Both values are exact in binary.
+        if step == 0.5 && self.resample_phase == 0.0 {
+            self.mag_buf.reserve(2 * count);
+            self.mag_buf.extend(
+                self.magnitudes
+                    .windows(2)
+                    .flat_map(|m| [m[0], m[0] + 0.5 * (m[1] - m[0])]),
+            );
+            self.resample_phase = end;
+        }
+        while self.resample_phase < end {
+            let i0 = self.resample_phase as usize;
+            let frac = (self.resample_phase - i0 as f64) as f32;
+            let (m0, m1) = (self.magnitudes[i0], self.magnitudes[i0 + 1]);
+            let mag = m0 + frac * (m1 - m0);
+            self.mag_buf.push(if mag.is_finite() { mag } else { 0.0 });
+            self.resample_phase += step;
+        }
+        self.resample_phase -= count as f64;
+        if self.resample_phase < 0.0 {
+            self.resample_phase = 0.0;
+        }
+    }
+
+    /// Decodes a frame whose preamble starts where `s`, the chip sums, starts.
+    fn try_decode_at(&mut self, s: &[f32], timestamp_sec: f64) -> Option<(AdsbFrame, usize)> {
+        let at = |k: usize| f64::from(s[k]);
+        let (p0, p1, p2, p3) = (at(1), at(9), at(29), at(37));
+        let (g0, g1, g2, g3) = (at(5), at(13), at(21), at(41));
 
         let high = (p0 + p1 + p2 + p3) / 12.0;
         let low = (g0 + g1 + g2 + g3) / 12.0;
 
-        if !(high.is_finite()
-            && low.is_finite()
-            && high > 0.0002
-            && high > low * 1.85
-            && p0 > g0
-            && p1 > g1
-            && p2 > g2
-            && p3 > gap_before_p3)
-        {
+        // The pulse-against-gap comparisons are already done by `preamble_candidates`.
+        if !(high.is_finite() && low.is_finite() && high > 0.0002 && high > low * 1.85) {
             return None;
         }
 
         let mut msg = [0u8; 14];
-        let bit_base = 64;
         let mut sig_accum = 0.0f64;
-        for bit in 0..112 {
-            let off = bit_base + bit * 8;
-            let s0 = f64::from(b[off + 1]) + f64::from(b[off + 2]) + f64::from(b[off + 3]);
-            let s1 = f64::from(b[off + 5]) + f64::from(b[off + 6]) + f64::from(b[off + 7]);
-            if bit < 56 {
-                sig_accum += s0.max(s1) / 3.0;
+        let mut slice_bits = |msg: &mut [u8; 14], bits: std::ops::Range<usize>| {
+            for bit in bits {
+                let off = 64 + bit * 8;
+                let (s0, s1) = (s[off + 1], s[off + 5]);
+                sig_accum += f64::from(s0.max(s1)) / 3.0;
+                if s0 > s1 {
+                    msg[bit >> 3] |= 1u8 << (7 - (bit & 7));
+                }
             }
-            if s0 > s1 {
-                msg[bit >> 3] |= 1u8 << (7 - (bit & 7));
-            }
-        }
+        };
 
-        let df = (msg[0] >> 3) & 0x1F;
+        // Five bits name the format; most false preambles end here.
+        slice_bits(&mut msg, 0..5);
+        let df = msg[0] >> 3;
+        if !matches!(df, 4 | 5 | 11 | 17 | 18) {
+            return None;
+        }
+        slice_bits(&mut msg, 5..56);
+
         if df == 17 || df == 18 {
-            for bit in 56..112 {
-                let off = bit_base + bit * 8;
-                let s0 = f64::from(b[off + 1]) + f64::from(b[off + 2]) + f64::from(b[off + 3]);
-                let s1 = f64::from(b[off + 5]) + f64::from(b[off + 6]) + f64::from(b[off + 7]);
-                sig_accum += s0.max(s1) / 3.0;
-            }
+            slice_bits(&mut msg, 56..112);
             let mut expected =
                 (u32::from(msg[11]) << 16) | (u32::from(msg[12]) << 8) | u32::from(msg[13]);
             let mut got_crc = compute_mode_s_crc24(&msg[..11]);
@@ -400,22 +427,18 @@ impl AdsbDecoder {
             return None;
         }
 
-        if df == 11 || df == 4 || df == 5 {
-            let short_msg: [u8; 7] = [msg[0], msg[1], msg[2], msg[3], msg[4], msg[5], msg[6]];
-            let rssi_db = (20.0 * (sig_accum / 56.0).max(1e-6).log10()) as f32;
-            let rssi_db = if rssi_db.is_finite() { rssi_db } else { 0.0 };
-            let frame = Self::parse_short_frame(&short_msg, rssi_db)?;
-            if df == 4 || df == 5 {
-                let icao_val = u32::from_str_radix(&frame.icao, 16).ok()?;
-                if !self.is_known_icao(icao_val) {
-                    return None;
-                }
+        let short_msg: [u8; 7] = [msg[0], msg[1], msg[2], msg[3], msg[4], msg[5], msg[6]];
+        let rssi_db = (20.0 * (sig_accum / 56.0).max(1e-6).log10()) as f32;
+        let rssi_db = if rssi_db.is_finite() { rssi_db } else { 0.0 };
+        let frame = Self::parse_short_frame(&short_msg, rssi_db)?;
+        if df == 4 || df == 5 {
+            let icao_val = u32::from_str_radix(&frame.icao, 16).ok()?;
+            if !self.is_known_icao(icao_val) {
+                return None;
             }
-            self.decoded_frames += 1;
-            return Some((frame, 512));
         }
-
-        None
+        self.decoded_frames += 1;
+        Some((frame, 512))
     }
 
     /// Parses a CRC-verified DF4/DF5 7-byte short frame directly (for unit/oracle testing or
@@ -637,6 +660,27 @@ impl StreamingDecoder for AdsbDecoder {
         self.mag_buf.clear();
         self.cpr_state.clear();
         self.decoded_frames = 0;
+    }
+}
+
+/// `out[k]` = `mag[k] + mag[k + 1] + mag[k + 2]`: the energy of the chip starting at `k`.
+fn chip_sums(mag: &[f32], out: &mut Vec<f32>) {
+    out.clear();
+    out.extend(mag.windows(3).map(|w| w[0] + w[1] + w[2]));
+}
+
+/// Flags the positions below `limit` where each of the four preamble pulses is stronger than
+/// its neighbouring gap. No branches, so the compiler vectorizes it.
+#[allow(clippy::needless_bitwise_bool)] // `&&` would branch and stop the vectorization.
+fn preamble_candidates(sums: &[f32], limit: usize, out: &mut Vec<u8>) {
+    let from = |k: usize| &sums[k..k + limit];
+    let (p0, p1, p2, p3) = (from(1), from(9), from(29), from(37));
+    let (g0, g1, g2, gap) = (from(5), from(13), from(21), from(33));
+    out.clear();
+    out.resize(limit, 0);
+    for (k, flag) in out.iter_mut().enumerate() {
+        *flag = u8::from((p0[k] > g0[k]) & (p1[k] > g1[k]))
+            & u8::from((p2[k] > g2[k]) & (p3[k] > gap[k]));
     }
 }
 
