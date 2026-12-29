@@ -1,0 +1,69 @@
+/* Gamepad focus ring, hint bar and controls map. */
+[data-gamepad-focused="true"] {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 1px;
+}
+
+.gp-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1100;
+  display: flex;
+  flex: none;
+  /* After the Field shell, which orders itself. */
+  order: 3;
+  align-items: center;
+  gap: 12px;
+  height: 28px;
+  margin-top: auto;
+  padding: 0 10px;
+  overflow: hidden;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  color: var(--ink-secondary);
+  font: 11px var(--font-mono);
+  white-space: nowrap;
+}
+
+.gp-bar strong {
+  color: var(--accent-ink);
+  text-transform: uppercase;
+}
+
+.gp-bar kbd {
+  margin-right: 4px;
+  padding: 1px 5px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  color: var(--ink-primary);
+  font: 700 11px var(--font-mono);
+}
+
+.gp-grow {
+  flex: 1;
+}
+
+.gp-map {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.gp-map th,
+.gp-map td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.gp-map th {
+  color: var(--ink-muted);
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.gp-map .gp-on {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}

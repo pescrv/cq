@@ -292,3 +292,23 @@ export function saveBookmarks(
     return false;
   }
 }
+
+/** Sent after bookmarks are written from outside the component that shows them. */
+export const BOOKMARKS_CHANGED = "cq-studio:bookmarks";
+
+/**
+ * Save the frequency in this mode, or forget it if it is saved. A built-in preset is left
+ * as it is.
+ */
+export function toggleQuickBookmark(list: readonly BookmarkEntry[], freqHz: number, mode: string): BookmarkEntry[] {
+  const key = `${Math.round(freqHz)}:${mode.toUpperCase()}`;
+  if (DEFAULT_BOOKMARKS.some((b) => bookmarkKey(b) === key)) return [...list];
+  const saved = list.find((b) => bookmarkKey(b) === key);
+  if (saved) return removeBookmark(list, saved.id);
+  return addBookmark(list, {
+    label: `${formatFreqShortMhz(freqHz)} MHz`,
+    freqHz,
+    mode: mode.toUpperCase() as DemodMode,
+    category: "Saved",
+  }).bookmarks;
+}
