@@ -124,26 +124,45 @@ impl Ft4Decoder {
 
         let bin_span = MAX_BIN - MIN_BIN;
         let mut wf_db = vec![0.0f32; num_blocks * bin_span];
-        for blk in 0..num_blocks {
-            let start = blk * HOP;
+        // Two real blocks share one complex transform and are separated by symmetry.
+        let to_db = |c: C32| {
+            let pwr = 0.25 * c.mag_sq();
+            let db = if pwr.is_finite() {
+                10.0 * (pwr + 1e-12).log10()
+            } else {
+                20.0 * (0.5 * c.mag()).max(1e-6).log10()
+            };
+            if db.is_finite() {
+                db
+            } else {
+                -120.0
+            }
+        };
+        for (pair, rows) in wf_db.chunks_mut(2 * bin_span).enumerate() {
+            let first = pair * 2 * HOP;
+            let second_exists = rows.len() > bin_span;
             for i in 0..WIN_SAMPLES {
-                self.fft_buf[i] = C32::new(resampled[start + i] * self.hann_win[i], 0.0);
+                let w = self.hann_win[i];
+                let im = if second_exists {
+                    resampled[first + HOP + i] * w
+                } else {
+                    0.0
+                };
+                self.fft_buf[i] = C32::new(resampled[first + i] * w, im);
             }
             for slot in &mut self.fft_buf[WIN_SAMPLES..FFT_SIZE] {
                 *slot = C32::default();
             }
             self.fft_plan.fft_in_place(&mut self.fft_buf);
 
-            let row = &mut wf_db[blk * bin_span..(blk + 1) * bin_span];
-            for (b, slot) in row.iter_mut().enumerate() {
-                let c = self.fft_buf[MIN_BIN + b];
-                let pwr = c.mag_sq();
-                let db = if pwr.is_finite() {
-                    10.0 * (pwr + 1e-12).log10()
-                } else {
-                    20.0 * c.mag().max(1e-6).log10()
-                };
-                *slot = if db.is_finite() { db } else { -120.0 };
+            let (row_a, row_b) = rows.split_at_mut(bin_span);
+            for b in 0..bin_span {
+                let p = self.fft_buf[MIN_BIN + b];
+                let q = self.fft_buf[FFT_SIZE - MIN_BIN - b];
+                row_a[b] = to_db(C32::new(p.re + q.re, p.im - q.im));
+                if let Some(slot) = row_b.get_mut(b) {
+                    *slot = to_db(C32::new(p.im + q.im, q.re - p.re));
+                }
             }
         }
 
@@ -172,25 +191,32 @@ fn find_ft4_candidates(wf_db: &[f32], num_blocks: usize, bin_span: usize) -> Vec
     ];
 
     let max_t = num_blocks.saturating_sub(102 * 4 + 1);
+    let row_len = bin_span - 6;
+    let mut sync_buf = vec![0.0f32; row_len];
+    let mut total_buf = vec![0.0f32; row_len];
     let mut raw_cands = Vec::new();
     for t in 0..=max_t {
-        for f in 0..=(bin_span - 7) {
-            let mut sync_sum = 0.0f32;
-            let mut bg_sum = 0.0f32;
-            for &(base_sym, pattern) in &sync_groups {
-                for (k, &expected) in pattern.iter().enumerate() {
-                    let blk = t + (base_sym + k) * 4;
-                    let row = &wf_db[blk * bin_span + f..];
-                    let exp_u = usize::from(expected);
-                    sync_sum += row[exp_u * 2];
-                    for tone in 0..4usize {
-                        if tone != exp_u {
-                            bg_sum += row[tone * 2];
-                        }
-                    }
+        sync_buf.fill(0.0);
+        total_buf.fill(0.0);
+        for &(base_sym, pattern) in &sync_groups {
+            for (k, &expected) in pattern.iter().enumerate() {
+                let blk = t + (base_sym + k) * 4;
+                let row = &wf_db[blk * bin_span..(blk + 1) * bin_span];
+                let exp_off = usize::from(expected) * 2;
+                let r0 = &row[..row_len];
+                let r2 = &row[2..2 + row_len];
+                let r4 = &row[4..4 + row_len];
+                let r6 = &row[6..6 + row_len];
+                let re = &row[exp_off..exp_off + row_len];
+                for f in 0..row_len {
+                    sync_buf[f] += re[f];
+                    total_buf[f] += r0[f] + r2[f] + r4[f] + r6[f];
                 }
             }
-            let score = sync_sum / 16.0 - bg_sum / 48.0;
+        }
+        // sync / 16 - (total - sync) / 48 == (4 * sync - total) / 48
+        for f in 0..row_len {
+            let score = (4.0 * sync_buf[f] - total_buf[f]) * (1.0 / 48.0);
             if score > 0.65 {
                 raw_cands.push(Candidate {
                     f_bin: f,

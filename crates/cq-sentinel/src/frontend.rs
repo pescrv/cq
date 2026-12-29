@@ -741,8 +741,9 @@ impl DecodeSession {
                     sample_rate_hz,
                 )?;
                 let mut channelizer = Channelizer::new(sample_rate_hz, offset, bandwidth, rate);
-                // ADS-B resamples upwards to 4 MS/s, where the filter is most of the cost.
-                if spec.id == "adsb" {
+                // Resampling with exact phases avoids interpolating between 64 rows when the
+                // rate ratio is a small fraction (ADS-B, LoRa, Meteor LRPT, FT4, FT8).
+                if matches!(spec.id, "adsb" | "meteor-lrpt" | "lora" | "ft4" | "ft8") {
                     channelizer = channelizer.exact_phases();
                 }
                 let out_rate = channelizer.output_rate_hz();

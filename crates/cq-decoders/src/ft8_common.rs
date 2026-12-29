@@ -321,6 +321,34 @@ pub fn bp_decode(llr: &[f32; LDPC_N], max_iters: usize, plain: &mut [u8; LDPC_N]
     bp_decode_soft(llr, max_iters, plain, &mut [0.0; LDPC_N])
 }
 
+/// Fast `tanh(x)` using Padé `[7/6]`, accurate to `< 3e-4` everywhere without a libm call.
+#[inline]
+fn fast_tanh(x: f32) -> f32 {
+    if x >= 4.5 {
+        return 1.0;
+    }
+    if x <= -4.5 {
+        return -1.0;
+    }
+    let x2 = x * x;
+    let a = x * (135_135.0 + x2 * (17_325.0 + x2 * (378.0 + x2)));
+    let b = 135_135.0 + x2 * (62_370.0 + x2 * (3_150.0 + x2 * 28.0));
+    a / b
+}
+
+/// Fast `atanh(y) = 0.5 * ln((1 + y) / (1 - y))` for `|y| < 1`, accurate to `~1e-5`.
+#[inline]
+fn fast_atanh(y: f32) -> f32 {
+    let r = (1.0 + y) / (1.0 - y);
+    let bits = r.to_bits();
+    let exp = ((bits >> 23) as i32) - 127;
+    let m = f32::from_bits((bits & 0x007F_FFFF) | 0x3F80_0000);
+    let t = (m - 1.0) / (m + 1.0);
+    let t2 = t * t;
+    let ln_m = 2.0 * t * (1.0 + t2 * (1.0 / 3.0 + t2 * (1.0 / 5.0 + t2 * (1.0 / 7.0))));
+    0.5 * (exp as f32 * std::f32::consts::LN_2 + ln_m)
+}
+
 /// [`bp_decode`] that also adds up the bit beliefs of every iteration in `belief_sum`.
 ///
 /// When decoding fails, the sum is a better reliability estimate than `llr` alone because it
@@ -336,12 +364,14 @@ pub fn bp_decode_soft(
     }
     let mut tov = [[0.0f32; 3]; LDPC_N];
     let mut toc = [[0.0f32; 7]; LDPC_M];
+    let mut beliefs = [0.0f32; LDPC_N];
     let mut min_errors = LDPC_M;
 
     for _ in 0..max_iters {
         let mut plain_sum = 0u32;
         for n in 0..LDPC_N {
             let belief = llr[n] + tov[n][0] + tov[n][1] + tov[n][2];
+            beliefs[n] = belief;
             belief_sum[n] += belief;
             let bit = u8::from(belief > 0.0);
             plain[n] = bit;
@@ -360,29 +390,47 @@ pub fn bp_decode_soft(
         }
 
         for m in 0..LDPC_M {
-            for n_idx in 0..LDPC_NUM_ROWS[m] {
-                let n = usize::from(LDPC_NM[m][n_idx]) - 1;
-                let mut tnm = llr[n];
-                for m_idx in 0..3 {
-                    if (usize::from(LDPC_MN[n][m_idx]) - 1) != m {
-                        tnm += tov[n][m_idx];
-                    }
-                }
-                toc[m][n_idx] = (-tnm * 0.5).clamp(-9.0, 9.0).tanh();
+            let w = LDPC_NUM_ROWS[m];
+            let row = &LDPC_NM[m];
+            for n_idx in 0..w {
+                let n = usize::from(row[n_idx]) - 1;
+                let mn = &LDPC_MN[n];
+                let m_pos = if usize::from(mn[0]) - 1 == m {
+                    0
+                } else if usize::from(mn[1]) - 1 == m {
+                    1
+                } else {
+                    2
+                };
+                let tnm = beliefs[n] - tov[n][m_pos];
+                toc[m][n_idx] = fast_tanh(-tnm * 0.5);
             }
         }
 
-        for n in 0..LDPC_N {
-            for m_idx in 0..3 {
-                let m = usize::from(LDPC_MN[n][m_idx]) - 1;
-                let mut tmn = 1.0f32;
-                for n_idx in 0..LDPC_NUM_ROWS[m] {
-                    if (usize::from(LDPC_NM[m][n_idx]) - 1) != n {
-                        tmn *= toc[m][n_idx];
-                    }
-                }
-                tmn = tmn.clamp(-0.999_99, 0.999_99);
-                tov[n][m_idx] = -2.0 * tmn.atanh();
+        // Prefix/suffix products avoid recomputing the (w - 1)-factor product w times per check.
+        for m in 0..LDPC_M {
+            let w = LDPC_NUM_ROWS[m];
+            let row = &LDPC_NM[m];
+            let c = &toc[m];
+            let mut prefix = [1.0f32; 7];
+            for i in 1..w {
+                prefix[i] = prefix[i - 1] * c[i - 1];
+            }
+            let mut suffix = 1.0f32;
+            for i in (0..w).rev() {
+                let tmn = (prefix[i] * suffix).clamp(-0.999_99, 0.999_99);
+                let msg = -2.0 * fast_atanh(tmn);
+                let n = usize::from(row[i]) - 1;
+                let mn = &LDPC_MN[n];
+                let m_pos = if usize::from(mn[0]) - 1 == m {
+                    0
+                } else if usize::from(mn[1]) - 1 == m {
+                    1
+                } else {
+                    2
+                };
+                tov[n][m_pos] = msg;
+                suffix *= c[i];
             }
         }
     }
