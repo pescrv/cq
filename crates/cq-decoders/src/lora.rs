@@ -571,9 +571,14 @@ fn windowed_sinc(t: f64) -> f64 {
 struct ChipResampler {
     table: Vec<f32>,
     rate_hz: u32,
+    chip_hz: u32,
+    /// Precomputed exact FIR kernel when `rate_hz` is an integer multiple of `chip_hz`.
+    fixed_kernel: Vec<f32>,
+    fixed_step: usize,
     history: Vec<(f32, f32)>,
     /// Position of the next output within `history`, in input samples.
     next: f64,
+    next_idx: usize,
 }
 
 impl ChipResampler {
@@ -583,23 +588,66 @@ impl ChipResampler {
                 .map(|i| windowed_sinc(i as f64 / KERNEL_STEPS as f64) as f32)
                 .collect(),
             rate_hz: 0,
+            chip_hz: 0,
+            fixed_kernel: Vec::new(),
+            fixed_step: 0,
             history: Vec::new(),
             next: 0.0,
+            next_idx: 0,
         }
     }
 
     fn reset(&mut self) {
         self.history.clear();
         self.next = 0.0;
+        self.next_idx = 0;
     }
 
     fn process(&mut self, samples: &[f32], rate_hz: u32, chip_hz: u32, out: &mut Vec<(f32, f32)>) {
-        if self.rate_hz != rate_hz {
+        if self.rate_hz != rate_hz || self.chip_hz != chip_hz {
             self.reset();
             self.rate_hz = rate_hz;
+            self.chip_hz = chip_hz;
+            self.fixed_kernel.clear();
+            self.fixed_step = 0;
+            if chip_hz > 0 && rate_hz % chip_hz == 0 {
+                let step = (rate_hz / chip_hz) as usize;
+                let reach = KERNEL_HALF_CHIPS * step;
+                let gain = 1.0 / step as f64;
+                self.fixed_step = step;
+                self.fixed_kernel = (0..=2 * reach)
+                    .map(|k| {
+                        let d = k as isize - reach as isize;
+                        (windowed_sinc(d as f64 / step as f64) * gain) as f32
+                    })
+                    .collect();
+            }
         }
         self.history
             .extend(samples.chunks_exact(2).map(|p| (p[0], p[1])));
+        if self.fixed_step > 0 {
+            let step = self.fixed_step;
+            let reach = KERNEL_HALF_CHIPS * step;
+            let klen = self.fixed_kernel.len();
+            while self.next_idx + reach < self.history.len() {
+                let first = self.next_idx.saturating_sub(reach);
+                let skip = (reach as isize - self.next_idx as isize).max(0) as usize;
+                let hist = &self.history[first..=(self.next_idx + reach)];
+                let kern = &self.fixed_kernel[skip..klen];
+                let mut acc0 = 0.0f32;
+                let mut acc1 = 0.0f32;
+                for (&(re, im), &h) in hist.iter().zip(kern) {
+                    acc0 += re * h;
+                    acc1 += im * h;
+                }
+                out.push((acc0, acc1));
+                self.next_idx += step;
+            }
+            let done = self.next_idx.saturating_sub(reach).min(self.history.len());
+            self.history.drain(..done);
+            self.next_idx -= done;
+            return;
+        }
         let step = f64::from(rate_hz) / f64::from(chip_hz);
         let reach = KERNEL_HALF_CHIPS as f64 * step;
         let gain = (1.0 / step) as f32;

@@ -47,9 +47,9 @@ pub(super) struct Candidate {
     pub marker_errors: u32,
 }
 
-/// Signs of the encoded marker for the positions of G1 and G2.
+/// Signs of the encoded marker for the positions of G1 and G2 (`+1` or `-1`).
 #[derive(Clone, Copy)]
-struct MarkerSigns([[f32; MARKER_PAIRS]; 2]);
+struct MarkerSigns([[i8; MARKER_PAIRS]; 2]);
 
 impl MarkerSigns {
     fn new(differential: bool) -> Self {
@@ -59,10 +59,10 @@ impl MarkerSigns {
             last = if differential { last ^ bit } else { bit };
             last
         });
-        let mut signs = [[0.0; MARKER_PAIRS]; 2];
+        let mut signs = [[0i8; MARKER_PAIRS]; 2];
         for (k, (g1, g2)) in conv_encode_bits(bits).skip(6).enumerate() {
-            signs[0][k] = f32::from(g1) * 2.0 - 1.0;
-            signs[1][k] = f32::from(g2) * 2.0 - 1.0;
+            signs[0][k] = if g1 != 0 { 1 } else { -1 };
+            signs[1][k] = if g2 != 0 { 1 } else { -1 };
         }
         Self(signs)
     }
@@ -96,41 +96,65 @@ impl Framer {
     /// Normalized correlation of the marker at `position`: ±1 for a clean one.
     fn correlate(&self, position: usize) -> Match {
         let window = &self.soft[position + 12..position + 12 + 2 * MARKER_PAIRS];
-        let energy: f32 = window.iter().map(|&s| f32::from(s).powi(2)).sum();
-        let norm = (energy * window.len() as f32).sqrt().max(1.0);
-        let mut best = Match {
-            position,
-            score: 0.0,
-            variant: Variant {
-                differential: true,
-                swapped: false,
-                signs: [1; 2],
-            },
+        let energy: i32 = window
+            .iter()
+            .map(|&s| {
+                let v = i32::from(s);
+                v * v
+            })
+            .sum();
+        let norm = (energy as f32 * window.len() as f32).sqrt().max(1.0);
+        let mut best_abs_sum = -1i32;
+        let mut best_variant = Variant {
+            differential: true,
+            swapped: false,
+            signs: [1; 2],
         };
         for &(differential, MarkerSigns([g1, g2])) in &self.markers {
-            for swapped in [false, true] {
-                let mut sums = [0.0f32; 2];
-                for (k, pair) in window.chunks_exact(2).enumerate() {
-                    let (a, b) = if swapped {
-                        (pair[1], pair[0])
-                    } else {
-                        (pair[0], pair[1])
-                    };
-                    sums[0] += f32::from(a) * g1[k];
-                    sums[1] += f32::from(b) * g2[k];
-                }
-                let score = (sums[0].abs() + sums[1].abs()) / norm;
-                if score > best.score {
-                    best.score = score;
-                    best.variant = Variant {
-                        differential,
-                        swapped,
-                        signs: sums.map(|s| if s < 0.0 { -1 } else { 1 }),
-                    };
-                }
+            let mut s0_norm = 0i32;
+            let mut s1_norm = 0i32;
+            let mut s0_swap = 0i32;
+            let mut s1_swap = 0i32;
+            for (k, pair) in window.chunks_exact(2).enumerate() {
+                let a = i32::from(pair[0]);
+                let b = i32::from(pair[1]);
+                let m1 = i32::from(g1[k]);
+                let m2 = i32::from(g2[k]);
+                s0_norm += a * m1;
+                s1_norm += b * m2;
+                s0_swap += b * m1;
+                s1_swap += a * m2;
+            }
+            let sum_norm = s0_norm.abs() + s1_norm.abs();
+            if sum_norm > best_abs_sum {
+                best_abs_sum = sum_norm;
+                best_variant = Variant {
+                    differential,
+                    swapped: false,
+                    signs: [
+                        if s0_norm < 0 { -1 } else { 1 },
+                        if s1_norm < 0 { -1 } else { 1 },
+                    ],
+                };
+            }
+            let sum_swap = s0_swap.abs() + s1_swap.abs();
+            if sum_swap > best_abs_sum {
+                best_abs_sum = sum_swap;
+                best_variant = Variant {
+                    differential,
+                    swapped: true,
+                    signs: [
+                        if s0_swap < 0 { -1 } else { 1 },
+                        if s1_swap < 0 { -1 } else { 1 },
+                    ],
+                };
             }
         }
-        best
+        Match {
+            position,
+            score: best_abs_sum.max(0) as f32 / norm,
+            variant: best_variant,
+        }
     }
 
     fn decode(&self, position: usize, score: f32, v: Variant) -> Candidate {
