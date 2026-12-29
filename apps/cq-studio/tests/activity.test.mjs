@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import {
   activeModule,
   centreFor,
+  compatibility,
+  inSpan,
   loadRadio,
   readRadio,
   restoreSteps,
@@ -10,6 +12,7 @@ import {
   switchActivity,
   switchSteps,
   tabOf,
+  tunerOwnership,
   viewOf,
 } from "../src/lib/activity.ts";
 
@@ -219,5 +222,87 @@ describe("looking at passes", () => {
   });
   it("shows what was heard once the source has stopped", () => {
     assert.equal(viewOf(null, "adsb"), "adsb");
+  });
+});
+
+describe("tuner ownership", () => {
+  const ask = (state, more = {}) =>
+    tunerOwnership(state, { connected: true, level: "simple", browsing: null, ...more });
+  const radio = { owner: "radio", module: null, locked: false, view: null, browsing: null };
+
+  it("is the radio's when nothing else holds it, or without a connection", () => {
+    assert.deepEqual(ask(makeState()), radio);
+    assert.deepEqual(ask(null), radio);
+    assert.deepEqual(ask(makeState({ on: ["adsb"] }), { connected: false, browsing: "ais" }), radio);
+  });
+
+  it("is a decoder's, locked except in Full", () => {
+    const planes = makeState({ on: ["adsb"] });
+    const owned = { owner: "decoder", module: "adsb", locked: true, view: "adsb", browsing: null };
+    assert.deepEqual(ask(planes), owned);
+    assert.deepEqual(ask(planes, { level: "field" }), owned);
+    assert.deepEqual(ask(planes, { level: "full" }), { ...owned, locked: false });
+  });
+
+  it("is a sweep's at every level", () => {
+    const sweeping = { ...makeState(), live: { sweep: { active: true } } };
+    for (const level of ["full", "simple", "field"]) {
+      assert.deepEqual(ask(sweeping, { level }), { ...radio, owner: "sweep", locked: true });
+    }
+  });
+
+  it("follows the switch in progress before the server does", () => {
+    assert.equal(ask(makeState(), { pending: "aprs" }).module, "aprs");
+    assert.equal(ask(makeState({ on: ["aprs"] }), { pending: null }).owner, "radio");
+    const sweeping = { ...makeState(), live: { sweep: { active: true } } };
+    assert.equal(ask(sweeping, { pending: "aprs" }).owner, "decoder");
+  });
+
+  it("separates looking from receiving", () => {
+    assert.deepEqual(ask(makeState(), { browsing: "meteor-lrpt" }), {
+      ...radio,
+      view: "meteor-lrpt",
+      browsing: "meteor-lrpt",
+    });
+    const planes = ask(makeState({ on: ["adsb"] }), { browsing: "meteor-lrpt" });
+    assert.equal(planes.module, "adsb");
+    assert.equal(planes.browsing, "meteor-lrpt");
+    assert.equal(ask(makeState({ on: ["meteor-lrpt"] }), { browsing: "meteor-lrpt" }).browsing, null);
+  });
+});
+
+describe("in span or retune", () => {
+  const at = (centerFreq, sampleRate = 2_048_000) => ({ centerFreq, sampleRate });
+  const aprs = { module: "aprs", defaultFrequency: 144_800_000 };
+
+  it("needs the whole channel within 0.42 of the sample rate from the centre", () => {
+    const edge = 0.42 * 2_048_000 - 7_000;
+    assert.equal(inSpan(aprs, at(144_800_000 + edge - 1)), true);
+    assert.equal(inSpan(aprs, at(144_800_000 - edge + 1)), true);
+    assert.equal(inSpan(aprs, at(144_800_000 + edge + 1)), false);
+    assert.equal(inSpan({ module: "dmr" }, at(438_800_000)), false);
+  });
+
+  it("uses the width the decoder reports", () => {
+    const lora = { module: "lora", defaultFrequency: 868_100_000, bandwidthHz: 500_000 };
+    assert.equal(inSpan(lora, at(868_800_000)), false);
+    assert.equal(inSpan({ ...lora, bandwidthHz: 125_000 }, at(868_800_000)), true);
+  });
+
+  it("needs both AIS channels and a rate that holds Mode S", () => {
+    const ais = { module: "ais", defaultFrequency: 162_000_000 };
+    assert.equal(inSpan(ais, at(162_000_000)), true);
+    assert.equal(inSpan(ais, at(162_000_000 - 830_000)), false);
+    const adsb = { module: "adsb", defaultFrequency: 1_090_000_000 };
+    assert.equal(inSpan(adsb, at(1_090_000_000)), true);
+    assert.equal(inSpan(adsb, at(1_090_000_000, 1_024_000)), false);
+  });
+
+  it("names what starting a decoder would take", () => {
+    const dec = { instance: "aprs", enabled: false, ...aprs };
+    assert.equal(compatibility(dec, at(145_000_000)), "in-span");
+    assert.equal(compatibility(dec, at(97_700_000)), "retune");
+    assert.equal(compatibility({ ...dec, enabled: true }, at(97_700_000)), "on");
+    assert.equal(compatibility({ ...dec, unavailable: "out of range" }, at(145_000_000)), "out-of-range");
   });
 });

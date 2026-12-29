@@ -16,6 +16,7 @@ import BookmarksPanel from "./components/BookmarksPanel";
 import DiagnosticsBar from "./components/DiagnosticsBar";
 import FirstLaunchModal from "./components/FirstLaunchModal";
 import LanguageSelect from "./components/LanguageSelect";
+import LevelSwitcher from "./components/LevelSwitcher";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
 import QthSettings from "./components/QthSettings";
 import SettingsModal from "./components/SettingsModal";
@@ -27,7 +28,6 @@ import { useAudioPlayer } from "./hooks/useAudioPlayer";
 import {
   SATELLITE_MODULE,
   VFO_MODULES,
-  activeModule,
   loadRadio,
   moduleLabel,
   readRadio,
@@ -35,7 +35,7 @@ import {
   saveRadio,
   switchActivity,
   tabOf,
-  viewOf,
+  tunerOwnership,
   type RadioSettings,
   type Target,
 } from "./lib/activity";
@@ -71,6 +71,7 @@ import {
 } from "./lib/wsUrl";
 import { closeFirstLaunch, isFirstLaunch } from "./lib/firstLaunch";
 import { getLang, subscribeLang, tr } from "./lib/i18n";
+import { getUiLevel, subscribeUiLevel } from "./lib/uiLevel";
 
 /** How long a seek waits for settled spectrum lines on one frequency. */
 const SEEK_FRAME_TIMEOUT_MS = 4000;
@@ -82,6 +83,9 @@ const RADIO_SETTLE_MS = 3000;
 export default function App() {
   // Every string below follows the language: a change renders the whole tree again.
   useSyncExternalStore(subscribeLang, getLang);
+  // Full and Field have no layout of their own yet: all levels render the same tree, so
+  // switching keeps the connection, audio, decoders and waterfall.
+  const level = useSyncExternalStore(subscribeUiLevel, getUiLevel);
   // Asked first: what renders below starts storing its own settings.
   const [firstLaunch, setFirstLaunch] = useState(() => isFirstLaunch(window.localStorage));
   const clientRef = useRef<CqBridgeClient | null>(null);
@@ -530,9 +534,9 @@ export default function App() {
   }, [isConnected, refreshState]);
 
   const decoders = engineState?.decoders ?? [];
-  const module = !isConnected ? null : pending !== undefined ? pending : activeModule(decoders);
+  const tuner = tunerOwnership(engineState, { connected: isConnected, level, pending, browsing });
+  const { module, view } = tuner;
   const inRadio = module === null;
-  const view = isConnected ? viewOf(module, browsing) : null;
 
   // Once the server is doing what is being looked at, the view is the activity's own.
   const runningModule = pending === undefined ? module : null;
@@ -568,7 +572,7 @@ export default function App() {
 
   // What the radio is doing while it is a radio is what "back to" returns to.
   const settled =
-    isConnected && isSourceRunning && inRadio && pending === undefined && engineState
+    isConnected && isSourceRunning && tuner.owner === "radio" && pending === undefined && engineState
       ? JSON.stringify(readRadio(engineState))
       : null;
   useEffect(() => {
@@ -875,7 +879,7 @@ export default function App() {
   );
 
   return (
-    <div className={`shell${isSimulated ? " shell-simulated" : ""}`}>
+    <div className={`shell${isSimulated ? " shell-simulated" : ""}`} data-ui-level={level}>
       <header className="topbar">
         <div className="brand">
           <img className="brand-mark" src="./cq-mark.svg" alt="CQ" width={28} height={28} />
@@ -894,7 +898,7 @@ export default function App() {
               {tr("conn.reconnecting")}
             </span>
           )}
-          {isConnected && engineState?.live?.sweep?.active && (
+          {tuner.owner === "sweep" && (
             <span className="badge badge-loss" role="status" title={tr("app.sweepingTitle")}>
               {tr("app.sweeping")}
             </span>
@@ -949,6 +953,7 @@ export default function App() {
               )}
             </>
           )}
+          <LevelSwitcher />
           <button
             type="button"
             className="btn"
@@ -1060,7 +1065,7 @@ export default function App() {
           nowMs={nowMs}
           backLabel={view === module || module === null ? backLabel : `← ${moduleLabel(module)}`}
           busy={pending !== undefined}
-          looking={view !== module && !decoders.find((d) => d.module === view)?.enabled}
+          looking={tuner.browsing !== null && !decoders.find((d) => d.module === view)?.enabled}
           losing={losing.any}
           onStop={() => (view === module ? void selectActivity(null) : setBrowsing(null))}
           onClear={() => setHistory(({ [view]: _, ...rest }) => rest)}
