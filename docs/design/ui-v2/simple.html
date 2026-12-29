@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CQ Studio — Simple (UI v2 Mockup)</title>
+<style>
+  :root {
+    --bg-chassis: #0d1014;
+    --bg-panel: #14181f;
+    --bg-panel-alt: #10141a;
+    --bg-well: #090c10;
+    --bg-hover: #1c222c;
+    --border: #252c38;
+    --border-subtle: #1c222c;
+    --border-strong: #364050;
+    --ink-primary: #f0f2f5;
+    --ink-secondary: #a4aebd;
+    --ink-muted: #6e7888;
+    --accent: #e89c30;
+    --accent-soft: rgba(232, 156, 48, 0.14);
+    --accent-ink: #f5b85c;
+    --rf-cyan: #38bdf8;
+    --ok: #4ade80;
+    --ok-soft: rgba(74, 222, 128, 0.13);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+    --scope-bg: #080a0d;
+    --radius-sm: 3px;
+    --radius-md: 6px;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%; width: 100%; overflow: hidden;
+    background: var(--bg-chassis); color: var(--ink-primary);
+    font-family: var(--font-sans); font-size: 13px; line-height: 1.4;
+    -webkit-font-smoothing: antialiased; user-select: none;
+  }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  .shell { display: flex; flex-direction: column; height: 100vh; padding: 10px; gap: 10px; }
+
+  /* TOPBAR */
+  .topbar {
+    height: 46px; flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 0 12px;
+    background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .brand-name { font-size: 14px; font-weight: 700; letter-spacing: -0.02em; }
+  .brand-name span { font-weight: 400; color: var(--ink-secondary); }
+  .divider { width: 1px; height: 22px; background: var(--border); }
+
+  .seg {
+    display: inline-flex; background: var(--bg-well); border: 1px solid var(--border);
+    border-radius: var(--radius-sm); padding: 2px; gap: 2px;
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--ink-secondary);
+    padding: 3px 9px; font-size: 11px; font-weight: 500; border-radius: 2px; cursor: pointer;
+  }
+  .seg button.active { background: var(--accent-soft); color: var(--accent-ink); box-shadow: 0 0 0 1px var(--accent); font-weight: 600; }
+
+  /* ACTIVITY TABS */
+  .act-tabs { display: flex; align-items: center; gap: 2px; height: 100%; margin-left: 4px; }
+  .act-tab {
+    position: relative; height: 100%; padding: 0 12px; border: 0; border-bottom: 2px solid transparent;
+    background: transparent; color: var(--ink-secondary); font-size: 12px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .act-tab:hover { color: var(--ink-primary); }
+  .act-tab.active { color: var(--ink-primary); border-bottom-color: var(--accent); font-weight: 600; }
+  .owner-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: none; }
+  .act-tab.owning .owner-dot { display: inline-block; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    height: 30px; padding: 0 11px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border); background: var(--bg-chassis); color: var(--ink-primary);
+    font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-hover); }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-xs { height: 24px; padding: 0 8px; font-size: 11px; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #0d1014; font-weight: 700; }
+  .btn-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+    border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+    border: 1px solid var(--border); background: var(--bg-well); color: var(--ink-secondary);
+  }
+  .pill-lock { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+  .pill-live { border-color: rgba(74,222,128,0.45); background: var(--ok-soft); color: var(--ok); }
+  .pill-warn { border-color: rgba(251,191,36,0.45); background: var(--warn-soft); color: var(--warn); }
+  .pill-danger { border-color: rgba(248,113,113,0.45); background: var(--danger-soft); color: var(--danger); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+  .sample-bar {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px;
+    border-radius: var(--radius-sm); background: var(--warn-soft); border: 1px solid rgba(251,191,36,0.45);
+    margin-left: auto;
+  }
+  .sample-tag { font-family: var(--font-mono); font-size: 9px; font-weight: 800; color: var(--warn); letter-spacing: 0.05em; }
+  .sample-bar button {
+    border: 0; background: transparent; color: var(--ink-secondary);
+    font-family: var(--font-mono); font-size: 10px; padding: 2px 6px; border-radius: 2px; cursor: pointer;
+  }
+  .sample-bar button.active { background: var(--warn); color: #1a1202; font-weight: 700; }
+
+  .conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .conn-dot.off { background: var(--danger); }
+
+  /* BANNERS */
+  .banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 12px; border-radius: var(--radius-md); font-size: 12px; flex-shrink: 0;
+  }
+  .banner.show { display: flex; }
+  .banner-lock { background: var(--accent-soft); border: 1px solid rgba(232,156,48,0.45); color: var(--accent-ink); }
+  .banner-err { background: var(--danger-soft); border: 1px solid rgba(248,113,113,0.45); color: var(--danger); }
+
+  /* RADIO GRID */
+  .radio-grid {
+    flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 336px; gap: 10px;
+  }
+  .radio-grid[hidden] { display: none; }
+  .left-col { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
+
+  .panel {
+    display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 12px; border-bottom: 1px solid var(--border);
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-secondary);
+  }
+  .sel {
+    height: 24px; padding: 0 7px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border); background: var(--bg-well); color: var(--ink-primary);
+    font-family: var(--font-mono); font-size: 11px;
+  }
+
+  /* SPECTRUM */
+  .spec-panel { flex: 1; }
+  .spec-stage { position: relative; flex: 1; min-height: 0; background: var(--scope-bg); }
+  .spec-stage canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+
+  /* BOOKMARKS + DECODE HERE */
+  .bm-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 12px; }
+  .bm-chip {
+    display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px;
+    border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-chassis);
+    color: var(--ink-primary); font-size: 12px; cursor: pointer;
+  }
+  .bm-chip:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+  .bm-chip.active { border-color: var(--accent); background: var(--accent-soft); }
+  .bm-chip .m { font-family: var(--font-mono); font-size: 11px; color: var(--accent-ink); }
+  .decode-here {
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+    border-top: 1px solid var(--border-subtle); background: var(--bg-panel-alt);
+  }
+  .decode-here-lbl { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-muted); }
+
+  /* RIGHT VFO PANEL */
+  .vfo-panel { padding: 14px; gap: 14px; justify-content: flex-start; }
+  .dbfs-meter { display: flex; flex-direction: column; gap: 6px; }
+  .dbfs-track {
+    position: relative; height: 12px; background: var(--bg-well);
+    border: 1px solid var(--border); border-radius: 3px; overflow: hidden;
+  }
+  .dbfs-fill { height: 100%; width: 64%; background: linear-gradient(90deg, var(--rf-cyan), var(--ok) 75%, var(--accent) 92%, var(--danger)); }
+  .dbfs-peak { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink-primary); left: 70%; }
+  .dbfs-sql { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--warn); left: 45%; }
+  .dbfs-nums { display: flex; justify-content: space-between; font-size: 12px; font-family: var(--font-mono); }
+
+  .freq-box {
+    display: flex; align-items: baseline; justify-content: space-between; padding: 10px 12px;
+    background: var(--bg-well); border: 1px solid var(--border); border-radius: var(--radius-md);
+  }
+  .freq-val { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink-primary); }
+  .freq-unit { font-size: 12px; color: var(--ink-muted); }
+
+  .step-row { display: grid; grid-template-columns: 38px 38px 1fr 38px 38px; gap: 6px; }
+  .step-row .btn, .step-row .sel { height: 34px; font-size: 13px; }
+
+  .mode-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .mode-btn {
+    height: 30px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: var(--bg-chassis); color: var(--ink-secondary);
+    font-family: var(--font-mono); font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .mode-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+
+  .ctrl-row { display: grid; grid-template-columns: 86px 1fr 72px; align-items: center; gap: 8px; }
+  .ctrl-val { font-family: var(--font-mono); font-size: 12px; text-align: right; color: var(--ink-secondary); white-space: nowrap; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  input[type="checkbox"] { accent-color: var(--accent); }
+
+  /* DECODER VIEW */
+  .activity-view { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+  .activity-view[hidden] { display: none; }
+  .mini-spec-wrap { height: 84px; background: var(--scope-bg); border-top: 1px solid var(--border); }
+  .track-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.1fr 1fr; gap: 10px; }
+
+  .tbl-wrap { flex: 1; min-height: 0; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th {
+    position: sticky; top: 0; background: var(--bg-panel-alt); color: var(--ink-muted);
+    font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em;
+    padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border);
+  }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--border-subtle); white-space: nowrap; }
+  tbody tr.selected { background: var(--accent-soft); }
+
+  /* OFFLINE VIEW */
+  .offline-view {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+  }
+  .offline-view[hidden] { display: none; }
+  .offline-box {
+    width: 420px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
+    background: var(--bg-panel); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  }
+  .input {
+    height: 32px; padding: 0 10px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border); background: var(--bg-well); color: var(--ink-primary);
+    font-family: var(--font-mono); font-size: 12px; width: 100%;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- TOPBAR -->
+  <header class="topbar">
+    <div class="brand">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="26" height="26" role="img" aria-label="CQ">
+        <rect width="128" height="128" rx="28" fill="#0d1014"/>
+        <g transform="translate(3.09 3.09) scale(0.94)">
+          <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+          <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+        </g>
+      </svg>
+      <div class="brand-name">CQ <span>Studio</span></div>
+    </div>
+
+    <div class="seg" aria-label="Complexity level">
+      <button type="button" onclick="window.location.href='full.html'">Full</button>
+      <button type="button" class="active">Simple</button>
+      <button type="button" onclick="window.location.href='field.html'">Field</button>
+    </div>
+
+    <div class="divider"></div>
+
+    <nav class="act-tabs" id="actTabs">
+      <button type="button" class="act-tab active owning" data-tab="radio"><span class="owner-dot"></span>Radio</button>
+      <button type="button" class="act-tab" data-tab="planes"><span class="owner-dot"></span>Planes</button>
+      <button type="button" class="act-tab" data-tab="ships"><span class="owner-dot"></span>Ships</button>
+      <button type="button" class="act-tab" data-tab="aprs"><span class="owner-dot"></span>APRS</button>
+      <button type="button" class="act-tab" data-tab="satellite"><span class="owner-dot"></span>Satellite</button>
+      <button type="button" class="act-tab" data-tab="more">More ▾</button>
+    </nav>
+
+    <div class="sample-bar">
+      <span class="sample-tag">SAMPLE DATA</span>
+      <button type="button" data-state="radio" class="active">Radio</button>
+      <button type="button" data-state="decoder">ADS-B</button>
+      <button type="button" data-state="offline">Offline</button>
+    </div>
+
+    <span class="conn-dot" id="connDot" title="Connected"></span>
+    <button type="button" class="btn btn-xs" id="startStopBtn">Stop radio</button>
+    <button type="button" class="btn btn-xs" title="Settings">⚙</button>
+  </header>
+
+  <!-- TUNER OWNERSHIP LOCK STRIP -->
+  <div class="banner banner-lock" id="lockBanner">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span class="pill pill-lock"><span class="dot"></span>LOCKED BY ADS-B</span>
+      <span class="mono">1090.000 MHz · Audio paused</span>
+    </div>
+    <button type="button" class="btn btn-xs btn-primary" onclick="setState('radio')">← Return to 99.900 MHz</button>
+  </div>
+
+  <!-- ERROR BANNER -->
+  <div class="banner banner-err" id="errBanner">
+    <span class="mono">ws://127.0.0.1:5259 · Connection refused · Retrying in 5 s</span>
+    <button type="button" class="btn btn-xs btn-primary" onclick="setState('radio')">Reconnect</button>
+  </div>
+
+  <!-- RADIO WORKSPACE -->
+  <main class="radio-grid" id="radioGrid">
+    <div class="left-col">
+      <section class="panel spec-panel">
+        <div class="panel-head">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span>Spectrum</span>
+            <span class="mono" style="color:var(--ink-muted);text-transform:none;">2.048 MHz · 1000 Hz/bin</span>
+            <span class="mono" style="color:var(--rf-cyan);text-transform:none;">99.900000 MHz · -38.4 dBFS</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="btn btn-xs" id="freezeBtn">Freeze</button>
+            <button type="button" class="btn btn-xs">Auto dB</button>
+            <select class="sel" id="cmapSel">
+              <option value="inferno" selected>Inferno</option>
+              <option value="turbo">Turbo</option>
+              <option value="viridis">Viridis</option>
+              <option value="grayscale">Grayscale</option>
+            </select>
+            <select class="sel">
+              <option>Wide</option>
+              <option selected>Standard</option>
+              <option>Strong</option>
+              <option>Weak</option>
+            </select>
+          </div>
+        </div>
+        <div class="spec-stage">
+          <canvas id="simpleScope"></canvas>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="bm-strip">
+          <button type="button" class="bm-chip active" data-f="99900000" data-m="WFM"><span>FM Broadcast</span><span class="m">99.900 WFM</span></button>
+          <button type="button" class="bm-chip" data-f="118000000" data-m="AM"><span>Airband Low</span><span class="m">118.000 AM</span></button>
+          <button type="button" class="bm-chip" data-f="121500000" data-m="AM"><span>Airband Guard</span><span class="m">121.500 AM</span></button>
+          <button type="button" class="bm-chip" data-f="145500000" data-m="NFM"><span>2m FM Calling</span><span class="m">145.500 NFM</span></button>
+          <button type="button" class="bm-chip" data-f="145775000" data-m="NFM"><span>R7 Madrid</span><span class="m">145.775 NFM</span></button>
+          <button type="button" class="bm-chip">+ Save</button>
+        </div>
+        <div class="decode-here">
+          <span class="decode-here-lbl">Decode here</span>
+          <button type="button" class="btn btn-xs">DMR</button>
+          <button type="button" class="btn btn-xs">POCSAG</button>
+          <button type="button" class="btn btn-xs">LoRa</button>
+          <button type="button" class="btn btn-xs">ACARS</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- VFO PANEL -->
+    <section class="panel vfo-panel">
+      <!-- HONEST dBFS METER (NO UNCALIBRATED S-UNITS) -->
+      <div class="dbfs-meter">
+        <div class="dbfs-track">
+          <div class="dbfs-fill"></div>
+          <div class="dbfs-peak"></div>
+          <div class="dbfs-sql"></div>
+        </div>
+        <div class="dbfs-nums">
+          <strong>-38.4 dBFS</strong>
+          <span style="color:var(--ok);">SNR 29 dB</span>
+        </div>
+      </div>
+
+      <div class="freq-box">
+        <span class="freq-val mono" id="freqDisp">99.900000</span>
+        <span class="freq-unit mono">MHz</span>
+      </div>
+
+      <div class="step-row">
+        <button type="button" class="btn" title="Seek previous (Shift+←)" onclick="stepFreq(-200000)">⏮</button>
+        <button type="button" class="btn" onclick="stepFreq(-100000)">−</button>
+        <select class="sel" id="stepSel">
+          <option value="12500">12.5 kHz</option>
+          <option value="25000">25 kHz</option>
+          <option value="100000" selected>100 kHz</option>
+          <option value="200000">200 kHz</option>
+        </select>
+        <button type="button" class="btn" onclick="stepFreq(100000)">+</button>
+        <button type="button" class="btn" title="Seek next (Shift+→)" onclick="stepFreq(200000)">⏭</button>
+      </div>
+
+      <div class="mode-grid" id="modeGrid">
+        <button type="button" class="mode-btn">NFM</button>
+        <button type="button" class="mode-btn active">WFM</button>
+        <button type="button" class="mode-btn">AM</button>
+        <button type="button" class="mode-btn">SAM</button>
+        <button type="button" class="mode-btn">USB</button>
+        <button type="button" class="mode-btn">LSB</button>
+        <button type="button" class="mode-btn">CW</button>
+      </div>
+
+      <div class="ctrl-row">
+        <button type="button" class="btn btn-xs btn-active" id="audioBtn">Audio on</button>
+        <input type="range" min="0" max="100" value="75" oninput="document.getElementById('volVal').textContent=this.value+'%'" />
+        <span class="ctrl-val" id="volVal">75%</span>
+      </div>
+
+      <div class="ctrl-row">
+        <button type="button" class="btn btn-xs btn-active">Squelch</button>
+        <input type="range" min="-120" max="0" value="-66" oninput="document.getElementById('sqlVal').textContent=this.value+' dBFS'" />
+        <span class="ctrl-val" id="sqlVal">-66 dBFS</span>
+      </div>
+
+      <div class="ctrl-row">
+        <span style="color:var(--ink-secondary);font-size:12px;">RF Gain</span>
+        <input type="range" min="0" max="49.6" step="0.1" value="28.0" oninput="document.getElementById('gVal').textContent=Number(this.value).toFixed(1)+' dB'" />
+        <span class="ctrl-val" id="gVal">28.0 dB</span>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;padding-top:6px;border-top:1px solid var(--border-subtle);font-size:12px;">
+        <label style="display:flex;align-items:center;gap:6px;color:var(--ink-secondary);cursor:pointer;">
+          <input type="checkbox" /> Hardware AGC
+        </label>
+        <span class="mono" style="font-size:11px;color:var(--ink-muted);">rtlsdr://0</span>
+      </div>
+    </section>
+  </main>
+
+  <!-- DECODER WORKSPACE (ADS-B SAMPLE) -->
+  <section class="activity-view" id="decoderView" hidden>
+    <div class="panel">
+      <div class="panel-head" style="text-transform:none;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <strong class="mono" style="color:var(--ink-primary);font-size:13px;">1090.000 MHz</strong>
+          <span class="pill pill-live"><span class="dot"></span>Listening</span>
+          <span class="pill pill-warn">SAMPLE</span>
+          <span class="mono">412 msg · 1s ago</span>
+          <span style="color:var(--ok);font-weight:600;">Signal</span>
+        </div>
+        <span class="mono" style="font-size:11px;color:var(--ink-muted);">2.048 MSPS · 0 dropped</span>
+      </div>
+      <div class="mini-spec-wrap">
+        <canvas id="simpleMiniSpec" style="width:100%;height:100%;display:block;"></canvas>
+      </div>
+    </div>
+
+    <div class="track-split">
+      <section class="panel">
+        <div class="panel-head"><span>Map · Sample Tracks</span><span class="mono">QTH IN80dk</span></div>
+        <div style="flex:1;min-height:0;background:#090f17;">
+          <canvas id="simpleMap" style="width:100%;height:100%;display:block;"></canvas>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <span>6 aircraft</span>
+          <div style="display:flex;gap:5px;">
+            <button type="button" class="btn btn-xs">CSV</button>
+            <button type="button" class="btn btn-xs">JSONL</button>
+            <button type="button" class="btn btn-xs">Clear</button>
+          </div>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>Flight</th><th>Alt ft</th><th>kt</th><th>Hdg</th><th>km</th><th>Brg</th><th>Age</th></tr></thead>
+            <tbody class="mono">
+              <tr class="selected"><td><strong>IBE3412</strong></td><td>36000</td><td>458</td><td>042°</td><td>29.4</td><td>048°</td><td style="color:var(--ok);">1s</td></tr>
+              <tr><td>VLG2104</td><td>28750</td><td>426</td><td>118°</td><td>44.1</td><td>132°</td><td style="color:var(--ok);">2s</td></tr>
+              <tr><td>RYR48K</td><td>34100</td><td>441</td><td>295°</td><td>61.8</td><td>310°</td><td style="color:var(--ok);">3s</td></tr>
+              <tr><td>DLH1123</td><td>37000</td><td>462</td><td>058°</td><td>78.5</td><td>025°</td><td>6s</td></tr>
+              <tr><td>ANE8742</td><td>19500</td><td>342</td><td>162°</td><td>94.2</td><td>184°</td><td>11s</td></tr>
+              <tr><td>TAP1021</td><td>31200</td><td>438</td><td>255°</td><td>118.0</td><td>266°</td><td style="color:var(--ink-muted);">19s</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <!-- OFFLINE STATE -->
+  <section class="offline-view" id="offlineView" hidden>
+    <div class="offline-box">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong class="mono">Not connected</strong>
+        <span class="pill pill-danger">OFFLINE</span>
+      </div>
+      <input class="input" value="ws://127.0.0.1:5259" aria-label="WebSocket URL" />
+      <input class="input" type="password" placeholder="Access token" aria-label="Access token" />
+      <div style="display:flex;justify-content:flex-end;">
+        <button type="button" class="btn btn-primary" onclick="setState('radio')">Connect</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+let freqHz = 99900000;
+let cmap = 'inferno';
+
+function lut(v) {
+  v = Math.max(0, Math.min(1, v));
+  const stops = cmap === 'grayscale' ? [[0,0,0,0],[1,255,255,255]]
+    : cmap === 'viridis' ? [[0,18,12,48],[0.5,33,156,138],[1,253,231,37]]
+    : cmap === 'turbo' ? [[0,30,18,59],[0.35,40,150,232],[0.7,249,192,42],[1,210,35,18]]
+    : [[0,8,9,16],[0.25,46,16,88],[0.52,164,42,88],[0.78,236,138,38],[0.94,252,220,96],[1,255,252,235]];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i], b = stops[i+1];
+    if (v >= a[0] && v <= b[0]) {
+      const k = (v - a[0]) / Math.max(1e-6, b[0] - a[0]);
+      return [Math.round(a[1]+(b[1]-a[1])*k), Math.round(a[2]+(b[2]-a[2])*k), Math.round(a[3]+(b[3]-a[3])*k)];
+    }
+  }
+  return [255,255,255];
+}
+
+function drawSimpleSpectrum(canvas, centerHz, isAdsb, mini) {
+  if (!canvas) return;
+  const r = canvas.getBoundingClientRect();
+  if (r.width < 10 || r.height < 10) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = r.width, H = r.height;
+  ctx.fillStyle = '#080a0d'; ctx.fillRect(0, 0, W, H);
+  const left = 44, right = 12, top = 8, axisH = 20;
+  const plotW = W - left - right;
+  const specH = mini ? H - top - axisH : Math.floor((H - top - axisH) * 0.42);
+  const wfTop = top + specH + axisH, wfH = Math.max(0, H - wfTop - 2);
+  const minDb = -110, maxDb = -10;
+
+  ctx.strokeStyle = '#181e27'; ctx.lineWidth = 1;
+  ctx.font = '10px ui-monospace, monospace'; ctx.fillStyle = '#6e7888'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let i = 0; i <= 4; i++) {
+    const y = top + (specH / 4) * i;
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + plotW, y); ctx.stroke();
+    if (!mini || i % 2 === 0) ctx.fillText((maxDb - (maxDb - minDb)*(i/4)).toFixed(0), left - 6, y);
+  }
+  ctx.save(); ctx.translate(10, top + specH/2); ctx.rotate(-Math.PI/2); ctx.textAlign='center'; ctx.fillText('dBFS', 0, 0); ctx.restore();
+
+  const spanHz = 2048000;
+  for (let i = 0; i <= 6; i++) {
+    const x = left + (plotW * i) / 6;
+    ctx.strokeStyle = i === 3 ? '#2c3646' : '#141922';
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + specH); ctx.stroke();
+    ctx.fillStyle = i === 3 ? '#f0f2f5' : '#6e7888';
+    ctx.textAlign = i === 0 ? 'left' : i === 6 ? 'right' : 'center';
+    ctx.fillText(((centerHz - spanHz/2 + (spanHz*i)/6)/1e6).toFixed(3), x, top + specH + axisH/2);
+  }
+
+  const sigs = isAdsb
+    ? [{p:0.5,w:0.08,a:36}]
+    : [{p:0.5,w:0.048,a:56},{p:0.24,w:0.042,a:40},{p:0.78,w:0.04,a:44}];
+
+  const vx = left + plotW * 0.5, bwPx = isAdsb ? plotW * 0.2 : plotW * 0.1;
+  ctx.fillStyle = isAdsb ? 'rgba(232,156,48,0.14)' : 'rgba(56,189,248,0.13)';
+  ctx.fillRect(vx - bwPx/2, top, bwPx, specH);
+  ctx.strokeStyle = isAdsb ? '#e89c30' : '#38bdf8';
+  ctx.beginPath(); ctx.moveTo(vx, top); ctx.lineTo(vx, top + specH); ctx.stroke();
+
+  const N = 400;
+  ctx.beginPath(); ctx.moveTo(left, top + specH);
+  for (let i = 0; i < N; i++) {
+    const u = i / (N - 1);
+    let db = -94 + Math.sin(i * 19.7) * 1.9;
+    for (const s of sigs) { const d = (u - s.p) / s.w; db += s.a * Math.exp(-0.5 * d * d); }
+    const x = left + u * plotW, y = top + specH - Math.max(0, Math.min(1, (db - minDb)/(maxDb - minDb))) * specH;
+    ctx.lineTo(x, y);
+  }
+  ctx.lineTo(left + plotW, top + specH); ctx.closePath();
+  ctx.fillStyle = isAdsb ? 'rgba(232,156,48,0.12)' : 'rgba(56,189,248,0.12)'; ctx.fill();
+
+  ctx.beginPath(); ctx.strokeStyle = isAdsb ? '#f5b85c' : '#38bdf8'; ctx.lineWidth = 1.4;
+  for (let i = 0; i < N; i++) {
+    const u = i / (N - 1);
+    let db = -94 + Math.sin(i * 19.7) * 1.9;
+    for (const s of sigs) { const d = (u - s.p) / s.w; db += s.a * Math.exp(-0.5 * d * d); }
+    const x = left + u * plotW, y = top + specH - Math.max(0, Math.min(1, (db - minDb)/(maxDb - minDb))) * specH;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  if (wfH > 10) {
+    const w = Math.floor(plotW), h = Math.floor(wfH);
+    const img = ctx.createImageData(w, h); const d = img.data;
+    for (let y = 0; y < h; y++) {
+      const mod = Math.sin(y * 0.18) * 0.006;
+      for (let x = 0; x < w; x++) {
+        const u = x / (w - 1) + mod;
+        let db = -96 + ((x * 29 + y * 73) % 13) * 0.4;
+        for (const s of sigs) { const k = (u - s.p) / s.w; db += s.a * Math.exp(-0.5 * k * k); }
+        const [rr, gg, bb] = lut((db - minDb) / (maxDb - minDb));
+        const idx = (y * w + x) * 4;
+        d[idx] = rr; d[idx+1] = gg; d[idx+2] = bb; d[idx+3] = 255;
+      }
+    }
+    const tmp = document.createElement('canvas'); tmp.width = w; tmp.height = h;
+    tmp.getContext('2d').putImageData(img, 0, 0);
+    ctx.drawImage(tmp, left, wfTop, plotW, wfH);
+    ctx.strokeStyle = '#252c38'; ctx.strokeRect(left, wfTop, plotW, wfH);
+  }
+  ctx.strokeStyle = '#252c38'; ctx.strokeRect(left, top, plotW, specH);
+}
+
+function drawSimpleMap() {
+  const c = document.getElementById('simpleMap');
+  const r = c.getBoundingClientRect();
+  if (r.width < 10 || r.height < 10) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+  const ctx = c.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = r.width, H = r.height;
+  ctx.fillStyle = '#090f17'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#121a26'; ctx.strokeStyle = '#243247'; ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(W*0.14,H*0.2); ctx.lineTo(W*0.8,H*0.18); ctx.lineTo(W*0.84,H*0.76); ctx.lineTo(W*0.18,H*0.82); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+
+  const qx = W * 0.48, qy = H * 0.50, ru = Math.min(W, H) * 0.14;
+  [1, 2, 3].forEach((m) => {
+    ctx.strokeStyle = 'rgba(148,163,184,0.18)'; ctx.setLineDash([4,4]);
+    ctx.beginPath(); ctx.arc(qx, qy, ru * m, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+  });
+  ctx.fillStyle = '#e89c30'; ctx.beginPath(); ctx.arc(qx, qy, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f5b85c'; ctx.font = '700 10px ui-monospace, monospace'; ctx.fillText('QTH', qx + 8, qy + 3);
+
+  const planes = [
+    { id:'IBE3412', dx:0.55, dy:-0.45, hdg:42, sel:true },
+    { id:'VLG2104', dx:0.72, dy:0.68, hdg:118 },
+    { id:'RYR48K', dx:-1.15, dy:-0.78, hdg:295 },
+    { id:'DLH1123', dx:0.68, dy:-1.55, hdg:58 },
+    { id:'ANE8742', dx:-0.18, dy:1.85, hdg:162 },
+  ];
+  planes.forEach((p) => {
+    const px = qx + p.dx * ru, py = qy + p.dy * ru;
+    ctx.save(); ctx.translate(px, py); ctx.rotate(p.hdg * Math.PI / 180);
+    ctx.fillStyle = p.sel ? '#e89c30' : '#38bdf8';
+    ctx.beginPath(); ctx.moveTo(0,-8); ctx.lineTo(6,6); ctx.lineTo(0,3); ctx.lineTo(-6,6); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    ctx.font = '600 10px ui-monospace, monospace';
+    const w = ctx.measureText(p.id).width + 8;
+    ctx.fillStyle = p.sel ? 'rgba(232,156,48,0.92)' : 'rgba(13,16,20,0.85)';
+    ctx.fillRect(px + 9, py - 8, w, 16);
+    ctx.fillStyle = p.sel ? '#0d1014' : '#f0f2f5';
+    ctx.fillText(p.id, px + 13, py + 3);
+  });
+}
+
+function stepFreq(d) {
+  freqHz = Math.max(100000, freqHz + d);
+  document.getElementById('freqDisp').textContent = (freqHz / 1e6).toFixed(6);
+  drawAll();
+}
+
+function setState(st) {
+  document.querySelectorAll('.sample-bar button').forEach(b => b.classList.toggle('active', b.dataset.state === st));
+  const radioGrid = document.getElementById('radioGrid');
+  const decoderView = document.getElementById('decoderView');
+  const offlineView = document.getElementById('offlineView');
+  const lockBanner = document.getElementById('lockBanner');
+  const errBanner = document.getElementById('errBanner');
+  const connDot = document.getElementById('connDot');
+  const tabs = document.querySelectorAll('#actTabs .act-tab');
+
+  radioGrid.hidden = st !== 'radio';
+  decoderView.hidden = st !== 'decoder';
+  offlineView.hidden = st !== 'offline';
+  lockBanner.classList.toggle('show', st === 'decoder');
+  errBanner.classList.toggle('show', st === 'offline');
+  connDot.classList.toggle('off', st === 'offline');
+  document.getElementById('startStopBtn').textContent = st === 'offline' ? 'Connect' : 'Stop radio';
+
+  tabs.forEach(t => {
+    t.classList.remove('active', 'owning');
+    if (st === 'radio' && t.dataset.tab === 'radio') t.classList.add('active', 'owning');
+    if (st === 'decoder' && t.dataset.tab === 'planes') t.classList.add('active', 'owning');
+  });
+  requestAnimationFrame(drawAll);
+}
+
+function drawAll() {
+  drawSimpleSpectrum(document.getElementById('simpleScope'), freqHz, false, false);
+  drawSimpleSpectrum(document.getElementById('simpleMiniSpec'), 1090000000, true, true);
+  drawSimpleMap();
+}
+
+document.querySelectorAll('.sample-bar button').forEach(b => b.onclick = () => setState(b.dataset.state));
+document.querySelectorAll('#actTabs .act-tab').forEach(t => {
+  t.onclick = () => { if (t.dataset.tab === 'radio') setState('radio'); else setState('decoder'); };
+});
+document.getElementById('cmapSel').onchange = (e) => { cmap = e.target.value; drawAll(); };
+document.getElementById('audioBtn').onclick = (e) => {
+  const on = e.target.classList.toggle('btn-active');
+  e.target.textContent = on ? 'Audio on' : 'Audio off';
+};
+window.addEventListener('resize', drawAll);
+const params = new URLSearchParams(window.location.search);
+setState(params.get('state') || 'radio');
+</script>
+</body>
+</html>
