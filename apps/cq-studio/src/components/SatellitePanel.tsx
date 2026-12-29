@@ -22,6 +22,8 @@ interface SatellitePanelProps {
   fetchReport: (qth: Qth) => Promise<SatelliteReport>;
   onTune: () => void;
   onSetQth: () => void;
+  /** Side of each map marker's hit area. */
+  hitPx?: number;
 }
 
 export default function SatellitePanel(props: SatellitePanelProps) {
@@ -122,6 +124,7 @@ export default function SatellitePanel(props: SatellitePanelProps) {
           fadeMs={Infinity}
           maxZoom={4}
           world
+          hitPx={props.hitPx}
         />
       </section>
       <section className="panel panel-log">
