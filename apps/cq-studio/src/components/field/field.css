@@ -804,10 +804,16 @@
     flex-direction: column;
     gap: 4px;
     width: 76px;
-    padding: 6px;
+    padding: 6px 3px;
     overflow-y: auto;
     background: var(--panel);
     border-right: 1px solid var(--border);
+  }
+
+  /* The longest tab name, in Spanish, has to fit the rail. */
+  .field .f-rail .f-nav-btn {
+    padding: 0;
+    font-size: 10px;
   }
 
   .field .f-main {
