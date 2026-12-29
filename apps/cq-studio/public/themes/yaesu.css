@@ -99,6 +99,18 @@
   --input-bg: #090b0e;
   --input-border: #383e48;
   --input-text: #eef1f5;
+
+  /* Palette names used directly by Studio, so the theme stays dark in light mode */
+  --bg-well: #090b0e;
+  --bg-hover: #222831;
+  --border-strong: #454c58;
+  --ink-primary: #eef1f5;
+  --ink-secondary: #939ca8;
+  --ink-muted: #6f7885;
+  --accent-ink: #ffbf5e;
+  --accent-text: #ff9f2e;
+  --scope-bg: #080a0d;
+  --map-filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9);
 }
 
 /* Brushed dark-anodized metal chassis backdrop */
@@ -189,11 +201,6 @@ body,
 
 .smeter-peak {
   box-shadow: 0 0 6px rgba(255, 207, 102, 0.75);
-}
-
-.smeter-scale {
-  color: #6fd8c6;
-  opacity: 0.88;
 }
 
 /* Recessed input wells */
