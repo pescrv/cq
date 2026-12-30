@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://cqradio.dev/sitemap.xml
