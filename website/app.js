@@ -6,6 +6,7 @@
   var root = document.documentElement;
   var explode = document.querySelector(".explode");
   var stage = document.querySelector(".stage");
+  var stageCam = document.querySelector(".stage-cam");
   var win = document.querySelector(".win");
   var steps = Array.prototype.slice.call(document.querySelectorAll(".steps li"));
   var layers = Array.prototype.slice.call(document.querySelectorAll("[data-layer]"));
@@ -14,14 +15,184 @@
   var storyVisual = document.querySelector(".story-visual");
   var storyArt = document.querySelector(".story-art");
 
-  // Reduced motion or ultra-short viewport: keep exploded stage clean & static.
-  // Desktop and mobile both get the interactive scroll-driven 3D exploded scene.
+  // #modes scroll-morphing showcase + 3D titanium smartphone
+  var modesMorph = document.querySelector(".modes-morph");
+  var morphStage = document.querySelector(".morph-stage");
+  var morphFrame = document.querySelector(".morph-frame");
+  var modePillsWrap = document.querySelector(".mode-pills");
+  var modePills = Array.prototype.slice.call(document.querySelectorAll(".mode-pill"));
+  var modeCaps = Array.prototype.slice.call(document.querySelectorAll(".morph-cap"));
+  var imgFull = document.querySelector(".morph-img-full");
+  var imgSimple = document.querySelector(".morph-img-simple");
+  var imgField = document.querySelector(".morph-img-field");
+
+  // Reduced motion or ultra-short viewport: keep exploded/morph stages clean & static.
+  // Desktop and mobile both get the interactive scroll-driven 3D scenes.
   var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   var staticExplode = window.matchMedia("(prefers-reduced-motion: reduce), (max-height: 440px)");
   var finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
 
-  var OPEN_END = 0.2; // share of scroll inside .explode spent pulling the window apart
+  function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function clampSigned(v) { return v < -1 ? -1 : v > 1 ? 1 : v; }
+  function clampRange(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function ease(t) { return t * t * (3 - 2 * t); }
+  function smoothstep(edge0, edge1, x) {
+    return ease(clamp((x - edge0) / Math.max(0.0001, edge1 - edge0)));
+  }
+
+  // --- #studio 3D exploded scene & damped camera rig ---
+  var OPEN_END = 0.2;
   var target = 0, current = 0, active = null, ticking = false, last = 0;
+
+  var CAM_OVERVIEW = { x: 0, y: 0, s: 1.0, rx: 48, rz: -30 };
+  var STEP_CAMERAS = {
+    spectrum:  { x: 2.5,  y: 1.0,  s: 1.18, rx: 22, rz: -10 },
+    bandplan:  { x: 2.0,  y: 13.5, s: 1.24, rx: 19, rz: -7 },
+    inspector: { x: -5.5, y: 1.0,  s: 1.20, rx: 19, rz: -7 },
+    decoders:  { x: 1.0,  y: 1.5,  s: 1.18, rx: 17, rz: -6 }
+  };
+
+  var cam = { x: 0, y: 0, s: 1.0, rx: 48, rz: -30 };
+  var camT = { x: 0, y: 0, s: 1.0, rx: 48, rz: -30 };
+
+  function updateCameraTargets(name) {
+    var base = (name && STEP_CAMERAS[name]) ? STEP_CAMERAS[name] : CAM_OVERVIEW;
+    var mobile = window.innerWidth <= 900;
+    camT.x = mobile ? base.x * 0.25 : base.x;
+    camT.y = mobile ? 0 : base.y;
+    camT.s = mobile ? 1 + (base.s - 1) * 0.38 : base.s;
+    camT.rx = base.rx;
+    camT.rz = base.rz;
+  }
+
+  function writeCamera() {
+    if (stageCam) {
+      stageCam.style.setProperty("--cam-x", cam.x.toFixed(3) + "%");
+      stageCam.style.setProperty("--cam-y", cam.y.toFixed(3) + "%");
+    }
+    if (stage) {
+      stage.style.setProperty("--cam-s", cam.s.toFixed(4));
+      stage.style.setProperty("--cam-rx", cam.rx.toFixed(2) + "deg");
+      stage.style.setProperty("--cam-rz", cam.rz.toFixed(2) + "deg");
+    }
+  }
+
+  function setActive(i) {
+    if (i === active) return;
+    active = i;
+    var name = i >= 0 && steps[i] ? steps[i].getAttribute("data-step") : null;
+    steps.forEach(function (li, n) { li.classList.toggle("on", n === i); });
+    layers.forEach(function (el) { el.classList.toggle("on", el.getAttribute("data-layer") === name); });
+    if (win) win.classList.toggle("focus", i >= 0);
+    updateCameraTargets(name);
+  }
+
+  // --- #modes continuous morph & 3D titanium smartphone state ---
+  var modeTarget = 0, modeCur = 0, activeModeIdx = -1;
+  var mStageW = 900, mStageH = 560;
+  var mRx = 0, mRy = 0, mTRx = 0, mTRy = 0;
+  var mHover = false, mHoverNx = 0, mHoverNy = 0, mHoverMix = 0;
+
+  function measureModesStage() {
+    if (!morphStage) return;
+    var r = morphStage.getBoundingClientRect();
+    if (r.width > 0) mStageW = r.width;
+    if (r.height > 0) mStageH = Math.max(240, r.height - 24);
+  }
+
+  function setModeUi(idx) {
+    if (idx === activeModeIdx) return;
+    activeModeIdx = idx;
+    if (morphFrame) morphFrame.setAttribute("data-active-mode", String(idx));
+    if (modePillsWrap) modePillsWrap.style.setProperty("--mode-idx", String(idx));
+    modePills.forEach(function (b, n) {
+      var on = n === idx;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    modeCaps.forEach(function (cp, n) { cp.classList.toggle("on", n === idx); });
+  }
+
+  function drawModes(p, isStatic) {
+    if (!morphFrame) return;
+    var t01 = smoothstep(0.22, 0.40, p);
+    var t12 = smoothstep(0.56, 0.84, p);
+    var simpleMix = t01 * (1 - t12);
+    var isMobile = window.innerWidth <= 900;
+
+    var availW = Math.max(260, mStageW);
+    var availH = Math.max(240, mStageH);
+
+    // Desktop Full (16:10) -> Desktop Simple (slightly refined 16:10) -> 3D Titanium Field Phone
+    var w0 = isMobile
+      ? Math.min(availW, 350)
+      : Math.min(availW * 0.94, 880, availH * 1.6);
+    var h0 = w0 / 1.6;
+    var w1 = w0 * (isMobile ? 0.95 : 0.935);
+    var h1 = w1 / 1.6;
+
+    // Field smartphone exact proportions matching field-phone.webp (780 x 1688) + safe-area top bar + titanium bezel
+    var inset2 = isMobile ? 6 : 7;
+    var topSafe = isMobile ? 23 : 26;
+    var h2 = isMobile ? Math.min(availH * 0.94, 468) : Math.min(availH * 0.95, 556);
+    var imgAreaH = Math.max(180, h2 - inset2 * 2 - topSafe);
+    var w2 = Math.round(imgAreaH * (780 / 1688) + inset2 * 2);
+    if (isMobile && w2 > availW * 0.72) {
+      w2 = Math.round(availW * 0.72);
+      h2 = Math.round((w2 - inset2 * 2) * (1688 / 780) + inset2 * 2 + topSafe);
+    }
+
+    var w = lerp(lerp(w0, w1, t01), w2, t12);
+    var h = lerp(lerp(h0, h1, t01), h2, t12);
+    var r = lerp(lerp(16, 18, t01), isMobile ? 38 : 44, t12);
+    var inset = lerp(1, inset2, t12);
+
+    morphFrame.style.setProperty("--m-w", w.toFixed(2) + "px");
+    morphFrame.style.setProperty("--m-h", h.toFixed(2) + "px");
+    morphFrame.style.setProperty("--m-r", r.toFixed(2) + "px");
+    morphFrame.style.setProperty("--m-inset", inset.toFixed(2) + "px");
+    morphFrame.style.setProperty("--phone", t12.toFixed(4));
+    morphFrame.style.setProperty("--simple", simpleMix.toFixed(4));
+
+    var modePos = t01 + t12;
+    if (modePillsWrap) {
+      modePillsWrap.style.setProperty("--mode-pos", modePos.toFixed(4));
+    }
+
+    // Smooth z-stacked screenshot crossfades (zero dark dip between modes)
+    if (imgFull) {
+      imgFull.style.opacity = (1 - smoothstep(0.0, 0.55, t12)).toFixed(4);
+    }
+    if (imgSimple) {
+      imgSimple.style.opacity = (t01 * (1 - smoothstep(0.50, 0.92, t12))).toFixed(4);
+    }
+    if (imgField) {
+      var fieldOp = smoothstep(0.14, 0.80, t12);
+      imgField.style.opacity = fieldOp.toFixed(4);
+      imgField.style.transform = isStatic
+        ? "none"
+        : "scale(" + (1 + (1 - t12) * 0.045).toFixed(4) + ")";
+    }
+
+    // Subtle 3D titanium smartphone tilt, side-edge extrusion, and specular sheen
+    var rx = isStatic ? 0 : mRx;
+    var ry = isStatic ? 0 : mRy;
+    morphFrame.style.setProperty("--m-rx", rx.toFixed(3) + "deg");
+    morphFrame.style.setProperty("--m-ry", ry.toFixed(3) + "deg");
+    morphFrame.style.setProperty("--m-edge-x", clampRange(-ry * 0.44, -6.5, 6.5).toFixed(2) + "px");
+    morphFrame.style.setProperty("--m-edge-y", clampRange(rx * 0.32, -4, 4).toFixed(2) + "px");
+    morphFrame.style.setProperty("--m-sheen-x", clampRange(42 + ry * 2.2, 5, 95).toFixed(2) + "%");
+    morphFrame.style.setProperty("--m-sx", clampRange(34 + ry * 1.8, 8, 92).toFixed(2) + "%");
+    morphFrame.style.setProperty("--m-sy", clampRange(24 - rx * 1.8, 8, 92).toFixed(2) + "%");
+    morphFrame.style.setProperty("--m-hover", isStatic ? "0" : mHoverMix.toFixed(4));
+
+    var idx = t12 > 0.5 ? 2 : (t01 > 0.5 ? 1 : 0);
+    setModeUi(idx);
+    modePills.forEach(function (b, n) {
+      b.classList.toggle("on", Math.abs(modePos - n) < 0.36);
+    });
+  }
 
   // Hero subtle 3D tilt state
   var heroTargetRx = 2.6, heroTargetRy = 0, heroRx = 2.6, heroRy = 0, heroHover = false;
@@ -31,16 +202,24 @@
   var storyTargetSy = 0, storyTargetSs = 1, storySy = 0, storySs = 1;
   var storyHover = false;
 
-  function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-  function clampSigned(v) { return v < -1 ? -1 : v > 1 ? 1 : v; }
-  function ease(t) { return t * t * (3 - 2 * t); }
-
   function setMode() {
     var useScrollScene = !staticExplode.matches;
     root.classList.toggle("js", useScrollScene);
+    measureModesStage();
+
     if (!useScrollScene && stage && win) {
       stage.style.removeProperty("--e");
+      stage.style.removeProperty("--cam-s");
+      stage.style.removeProperty("--cam-rx");
+      stage.style.removeProperty("--cam-rz");
+      if (stageCam) {
+        stageCam.style.removeProperty("--cam-x");
+        stageCam.style.removeProperty("--cam-y");
+      }
       setActive(-1);
+    }
+    if (!useScrollScene && morphFrame) {
+      drawModes(activeModeIdx === 2 ? 1 : (activeModeIdx === 1 ? 0.5 : 0), true);
     }
     if (reduceMotion.matches && heroFrame) {
       heroFrame.style.removeProperty("--rx");
@@ -58,43 +237,6 @@
     request();
   }
 
-  // Per-step 3D camera zoom & pan targets (kept clear of the left text column)
-  var STEP_CAMERAS = {
-    spectrum:  { x: "2%",  y: "3%",   s: 1.16, rx: "20deg", rz: "-8deg" },
-    bandplan:  { x: "2%",  y: "14%",  s: 1.24, rx: "18deg", rz: "-6deg" },
-    inspector: { x: "-8%", y: "3%",   s: 1.22, rx: "16deg", rz: "-5deg" },
-    statusbar: { x: "0%",  y: "-16%", s: 1.22, rx: "16deg", rz: "-4deg" },
-    decoders:  { x: "0%",  y: "2%",   s: 1.18, rx: "16deg", rz: "-5deg" }
-  };
-
-  function applyCamera(name) {
-    if (!stage) return;
-    var cam = name && STEP_CAMERAS[name];
-    if (!cam) {
-      stage.style.removeProperty("--cam-x");
-      stage.style.removeProperty("--cam-y");
-      stage.style.removeProperty("--cam-s");
-      stage.style.removeProperty("--cam-rx");
-      stage.style.removeProperty("--cam-rz");
-      return;
-    }
-    stage.style.setProperty("--cam-x", cam.x);
-    stage.style.setProperty("--cam-y", cam.y);
-    stage.style.setProperty("--cam-s", String(cam.s));
-    stage.style.setProperty("--cam-rx", cam.rx);
-    stage.style.setProperty("--cam-rz", cam.rz);
-  }
-
-  function setActive(i) {
-    if (i === active) return;
-    active = i;
-    var name = i >= 0 ? steps[i].getAttribute("data-step") : null;
-    steps.forEach(function (li, n) { li.classList.toggle("on", n === i); });
-    layers.forEach(function (el) { el.classList.toggle("on", el.getAttribute("data-layer") === name); });
-    if (win) win.classList.toggle("focus", i >= 0);
-    applyCamera(name);
-  }
-
   function measure() {
     var max = root.scrollHeight - window.innerHeight;
     root.style.setProperty("--read", max > 0 ? clamp(window.scrollY / max).toFixed(4) : "0");
@@ -104,8 +246,13 @@
       target = clamp(-box.top / Math.max(1, box.height - window.innerHeight));
     }
 
+    if (modesMorph && !staticExplode.matches) {
+      var mr = modesMorph.getBoundingClientRect();
+      var mScrollable = Math.max(1, mr.height - window.innerHeight);
+      modeTarget = clamp(-mr.top / mScrollable);
+    }
+
     if (heroFrame && !reduceMotion.matches && !heroHover) {
-      // Gently flatten the hero instrument frame as the user scrolls past the fold.
       var progress = clamp(window.scrollY / Math.max(260, window.innerHeight * 0.65));
       heroTargetRx = 2.6 * (1 - progress);
       heroTargetRy = 0;
@@ -128,6 +275,7 @@
     // Frame-rate independent damping across 30, 60, and 120 Hz displays.
     var dt = last ? Math.min(100, now - last) : 16.7;
     var k = 1 - Math.pow(0.84, dt / 16.7);
+    var kCam = 1 - Math.pow(0.86, dt / 16.7);
     last = now;
     measure();
 
@@ -138,9 +286,52 @@
       if (Math.abs(target - current) < 0.0004) current = target;
       else needMore = true;
 
-      stage.style.setProperty("--e", ease(clamp((current - 0.03) / OPEN_END)).toFixed(4));
+      stage.style.setProperty("--e", ease(clamp((current - 0.02) / OPEN_END)).toFixed(4));
       var at = (current - OPEN_END) / (1 - OPEN_END);
       setActive(at < 0 ? -1 : Math.min(steps.length - 1, Math.floor(at * steps.length)));
+
+      // Smoothly damp the 3D camera rig in sync with the RAF loop (zero CSS transition fight)
+      cam.x += (camT.x - cam.x) * kCam;
+      cam.y += (camT.y - cam.y) * kCam;
+      cam.s += (camT.s - cam.s) * kCam;
+      cam.rx += (camT.rx - cam.rx) * kCam;
+      cam.rz += (camT.rz - cam.rz) * kCam;
+
+      if (Math.abs(camT.x - cam.x) < 0.01) cam.x = camT.x; else needMore = true;
+      if (Math.abs(camT.y - cam.y) < 0.01) cam.y = camT.y; else needMore = true;
+      if (Math.abs(camT.s - cam.s) < 0.0005) cam.s = camT.s; else needMore = true;
+      if (Math.abs(camT.rx - cam.rx) < 0.02) cam.rx = camT.rx; else needMore = true;
+      if (Math.abs(camT.rz - cam.rz) < 0.02) cam.rz = camT.rz; else needMore = true;
+
+      writeCamera();
+    }
+
+    if (modesMorph && morphFrame && !staticExplode.matches) {
+      modeCur += (modeTarget - modeCur) * k;
+      if (Math.abs(modeTarget - modeCur) < 0.0004) modeCur = modeTarget;
+      else needMore = true;
+
+      var t12Now = smoothstep(0.56, 0.84, modeCur);
+      var isMobile = window.innerWidth <= 900;
+      var hoverGoal = mHover && !isMobile ? 1 : 0;
+
+      if (mHover && !isMobile) {
+        mTRx = -mHoverNy * (7 + 10 * t12Now);
+        mTRy = mHoverNx * (9 + 16 * t12Now);
+      } else {
+        mTRx = (isMobile ? 2.4 : 4.2) * t12Now;
+        mTRy = (isMobile ? -5.8 : -11.5) * t12Now;
+      }
+
+      mRx += (mTRx - mRx) * kCam;
+      mRy += (mTRy - mRy) * kCam;
+      mHoverMix += (hoverGoal - mHoverMix) * kCam;
+
+      if (Math.abs(mTRx - mRx) < 0.015) mRx = mTRx; else needMore = true;
+      if (Math.abs(mTRy - mRy) < 0.015) mRy = mTRy; else needMore = true;
+      if (Math.abs(hoverGoal - mHoverMix) < 0.005) mHoverMix = hoverGoal; else needMore = true;
+
+      drawModes(modeCur, false);
     }
 
     if (heroFrame && !reduceMotion.matches) {
@@ -184,11 +375,11 @@
     requestAnimationFrame(frame);
   }
 
-  // Click or keyboard-activate any step to jump smoothly to that layer inside the scene.
+  // Click or keyboard-activate any #studio step to jump smoothly to that layer inside the scene.
   function scrollToStep(index) {
     if (!explode || staticExplode.matches) return;
     var scrollable = Math.max(1, explode.offsetHeight - window.innerHeight);
-    var share = OPEN_END + ((index + 0.45) / steps.length) * (1 - OPEN_END);
+    var share = OPEN_END + ((index + 0.5) / steps.length) * (1 - OPEN_END);
     var top = explode.getBoundingClientRect().top + window.scrollY + scrollable * share;
     window.scrollTo({ top: top, behavior: "smooth" });
   }
@@ -203,6 +394,36 @@
     });
   });
 
+  // Click any #modes pill to jump smoothly (or switch directly under reduced motion)
+  modePills.forEach(function (btn, idx) {
+    btn.addEventListener("click", function () {
+      if (!modesMorph || staticExplode.matches) {
+        drawModes(idx === 0 ? 0 : (idx === 1 ? 0.5 : 1), true);
+        return;
+      }
+      var scrollable = Math.max(1, modesMorph.offsetHeight - window.innerHeight);
+      var share = idx === 0 ? 0.08 : (idx === 1 ? 0.48 : 0.92);
+      var top = modesMorph.getBoundingClientRect().top + window.scrollY + scrollable * share;
+      window.scrollTo({ top: top, behavior: "smooth" });
+    });
+  });
+
+  if (morphStage && finePointer.matches) {
+    morphStage.addEventListener("pointermove", function (e) {
+      if (reduceMotion.matches || window.innerWidth <= 900) return;
+      var rect = morphStage.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      mHover = true;
+      mHoverNx = clampSigned(((e.clientX - rect.left) / rect.width - 0.5) * 2) * 0.5;
+      mHoverNy = clampSigned(((e.clientY - rect.top) / rect.height - 0.5) * 2) * 0.5;
+      request();
+    });
+    morphStage.addEventListener("pointerleave", function () {
+      mHover = false;
+      request();
+    });
+  }
+
   if (heroStage && heroFrame && finePointer.matches) {
     heroStage.addEventListener("pointermove", function (e) {
       if (reduceMotion.matches) return;
@@ -211,8 +432,8 @@
       var nx = (e.clientX - rect.left) / rect.width - 0.5;
       var ny = (e.clientY - rect.top) / rect.height - 0.5;
       heroHover = true;
-      heroTargetRx = (-ny * 4.5);
-      heroTargetRy = (nx * 4.5);
+      heroTargetRx = -ny * 4.5;
+      heroTargetRy = nx * 4.5;
       request();
     });
     heroStage.addEventListener("pointerleave", function () {
@@ -244,7 +465,11 @@
   }
 
   window.addEventListener("scroll", request, { passive: true });
-  window.addEventListener("resize", request);
+  window.addEventListener("resize", function () {
+    measureModesStage();
+    updateCameraTargets(active >= 0 && steps[active] ? steps[active].getAttribute("data-step") : null);
+    request();
+  });
   if (staticExplode.addEventListener) {
     staticExplode.addEventListener("change", setMode);
     reduceMotion.addEventListener("change", setMode);
@@ -287,7 +512,7 @@
     });
   });
 
-  // --- Interactive scroll-driven 3D motion for #modes, #sentinel, #quickstart, #themes, and #download 3D block ---
+  // --- Interactive scroll-driven 3D motion for #sentinel, #quickstart, #themes, and #download 3D block ---
   var blockWrap = document.querySelector(".download-art");
   var blockImg = blockWrap ? blockWrap.querySelector("img") : null;
   var themesImg = document.querySelector(".themes img");
@@ -424,53 +649,6 @@
 
   window.addEventListener("scroll", requestExtra, { passive: true });
   window.addEventListener("resize", requestExtra);
-
-  // --- Scroll-driven morphing #modes switcher (Full -> Simple -> Field) ---
-  var modesMorph = document.querySelector(".modes-morph");
-  var morphFrame = document.querySelector(".morph-frame");
-  var modePillsWrap = document.querySelector(".mode-pills");
-  var modePills = Array.prototype.slice.call(document.querySelectorAll(".mode-pill"));
-  var modeImgs = Array.prototype.slice.call(document.querySelectorAll(".morph-img"));
-  var modeCaps = Array.prototype.slice.call(document.querySelectorAll(".morph-cap"));
-  var activeModeIdx = 0;
-
-  function setModeIdx(idx) {
-    if (idx === activeModeIdx && morphFrame && morphFrame.getAttribute("data-active-mode") === String(idx)) return;
-    activeModeIdx = idx;
-    if (morphFrame) morphFrame.setAttribute("data-active-mode", String(idx));
-    if (modePillsWrap) modePillsWrap.style.setProperty("--mode-idx", String(idx));
-    modePills.forEach(function (b, n) {
-      var on = n === idx;
-      b.classList.toggle("on", on);
-      b.setAttribute("aria-selected", on ? "true" : "false");
-    });
-    modeImgs.forEach(function (im, n) { im.classList.toggle("on", n === idx); });
-    modeCaps.forEach(function (cp, n) { cp.classList.toggle("on", n === idx); });
-  }
-
-  function updateModesMorph() {
-    if (!modesMorph || staticExplode.matches) return;
-    var mr = modesMorph.getBoundingClientRect();
-    var scrollable = Math.max(1, mr.height - window.innerHeight);
-    var p = clamp(-mr.top / scrollable);
-    var idx = p < 0.34 ? 0 : (p < 0.68 ? 1 : 2);
-    setModeIdx(idx);
-  }
-
-  modePills.forEach(function (btn, idx) {
-    btn.addEventListener("click", function () {
-      setModeIdx(idx);
-      if (!modesMorph || staticExplode.matches) return;
-      var scrollable = Math.max(1, modesMorph.offsetHeight - window.innerHeight);
-      var share = idx === 0 ? 0.12 : (idx === 1 ? 0.50 : 0.88);
-      var top = modesMorph.getBoundingClientRect().top + window.scrollY + scrollable * share;
-      window.scrollTo({ top: top, behavior: "smooth" });
-    });
-  });
-
-  window.addEventListener("scroll", updateModesMorph, { passive: true });
-  window.addEventListener("resize", updateModesMorph);
-  updateModesMorph();
 
   setMode();
   requestExtra();

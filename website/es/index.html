@@ -14,8 +14,8 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=20261230d">
-  <script src="/app.js?v=20261230e" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20261230f">
+  <script src="/app.js?v=20261230f" defer></script>
 
   <!-- Open Graph -->
   <meta property="og:type" content="website">
@@ -261,10 +261,6 @@
               <h3>Controles y medidor de señal</h3>
               <p>Elige el modo de audio, ajusta la ganancia y consulta la intensidad real de la señal.</p>
             </li>
-            <li data-step="statusbar" tabindex="0">
-              <h3>Estado en vivo</h3>
-              <p>Salud de la conexión y streaming ligero pensado para el Wi-Fi de casa o VPN.</p>
-            </li>
             <li data-step="decoders" tabindex="0">
               <h3>Decodificadores y mapa integrados</h3>
               <p>Sigue aviones (ADS-B), barcos (AIS), balizas (APRS) y satélites meteorológicos.</p>
@@ -273,15 +269,17 @@
         </div>
 
         <div class="stage">
-          <div class="win" role="img" aria-label="La ventana de CQ Studio separada en 3D por paneles: barra de frecuencia, marcadores de banda, espectro y cascada en vivo, barra de salto rápido, controles y medidor de señal, barra de estado y decodificadores integrados.">
-            <div class="plate"></div>
-            <picture class="ly ly-topbar" data-layer="bandplan"><img src="/assets/layers/ui-topbar.webp" alt="" width="1424" height="46" loading="lazy"></picture>
-            <picture class="ly ly-bandplan" data-layer="bandplan"><img src="/assets/layers/ui-bandplan.webp" alt="" width="1116" height="28" loading="lazy"></picture>
-            <picture class="ly ly-spectrum" data-layer="spectrum"><img src="/assets/layers/ui-spectrum.webp" alt="" width="1116" height="709" loading="lazy"></picture>
-            <picture class="ly ly-minimap" data-layer="spectrum"><img src="/assets/layers/ui-minimap.webp" alt="" width="1116" height="43" loading="lazy"></picture>
-            <picture class="ly ly-inspector" data-layer="inspector"><img src="/assets/layers/ui-inspector.webp" alt="" width="300" height="788" loading="lazy"></picture>
-            <picture class="ly ly-statusbar" data-layer="statusbar"><img src="/assets/layers/ui-statusbar.webp" alt="" width="1424" height="26" loading="lazy"></picture>
-            <picture class="ly ly-decoders ly-overlay" data-layer="decoders"><img src="/assets/layers/ui-decoders.webp" alt="" width="1080" height="623" loading="lazy"></picture>
+          <div class="stage-cam">
+            <div class="win" role="img" aria-label="La ventana de CQ Studio separada en 3D por paneles: barra de frecuencia, marcadores de banda, espectro y cascada en vivo, barra de salto rápido, controles y medidor de señal, barra de estado y decodificadores integrados.">
+              <div class="plate"></div>
+              <picture class="ly ly-topbar" data-layer="bandplan"><img src="/assets/layers/ui-topbar.webp" alt="" width="1424" height="46" loading="lazy"></picture>
+              <picture class="ly ly-bandplan" data-layer="bandplan"><img src="/assets/layers/ui-bandplan.webp" alt="" width="1116" height="28" loading="lazy"></picture>
+              <picture class="ly ly-spectrum" data-layer="spectrum"><img src="/assets/layers/ui-spectrum.webp" alt="" width="1116" height="709" loading="lazy"></picture>
+              <picture class="ly ly-minimap" data-layer="spectrum"><img src="/assets/layers/ui-minimap.webp" alt="" width="1116" height="43" loading="lazy"></picture>
+              <picture class="ly ly-inspector" data-layer="inspector"><img src="/assets/layers/ui-inspector.webp" alt="" width="300" height="788" loading="lazy"></picture>
+              <picture class="ly ly-statusbar"><img src="/assets/layers/ui-statusbar.webp" alt="" width="1424" height="26" loading="lazy"></picture>
+              <picture class="ly ly-decoders ly-overlay" data-layer="decoders"><img src="/assets/layers/ui-decoders.webp" alt="" width="1080" height="623" loading="lazy"></picture>
+            </div>
           </div>
         </div>
 
@@ -305,11 +303,23 @@
         </div>
 
         <div class="morph-stage">
-          <div class="morph-frame" data-active-mode="0">
-            <div class="morph-island" aria-hidden="true"></div>
-            <img class="morph-img on" data-mode-img="0" src="/assets/shots/full-default-1x.webp" width="1440" height="900" loading="lazy" alt="Modo completo de escritorio de CQ Studio con espectro en vivo, cascada, barra de salto rápido y todos los controles de radio">
-            <img class="morph-img" data-mode-img="1" src="/assets/shots/simple-radio.webp" width="1440" height="900" loading="lazy" alt="Modo simple de CQ Studio con un espectro limpio, gran indicador de frecuencia y memorias en un clic">
-            <img class="morph-img" data-mode-img="2" src="/assets/shots/field-phone.webp" width="780" height="1688" loading="lazy" alt="Modo campo de CQ Studio en un móvil mostrando espectro en vivo, cascada, botones táctiles grandes y navegación inferior">
+          <div class="morph-rig">
+            <div class="morph-frame" data-active-mode="0">
+              <div class="morph-edge" aria-hidden="true"></div>
+              <span class="morph-btn morph-btn-action" aria-hidden="true"></span>
+              <span class="morph-btn morph-btn-vol-up" aria-hidden="true"></span>
+              <span class="morph-btn morph-btn-vol-down" aria-hidden="true"></span>
+              <span class="morph-btn morph-btn-power" aria-hidden="true"></span>
+              <div class="morph-bezel" aria-hidden="true"></div>
+              <div class="morph-screen">
+                <div class="morph-island" aria-hidden="true"><span class="morph-lens"></span></div>
+                <img class="morph-img morph-img-full on" data-mode-img="0" src="/assets/shots/full-default-1x.webp" width="1440" height="900" loading="lazy" alt="Modo completo de escritorio de CQ Studio con espectro en vivo, cascada, barra de salto rápido y todos los controles de radio">
+                <img class="morph-img morph-img-simple" data-mode-img="1" src="/assets/shots/simple-radio.webp" width="1440" height="900" loading="lazy" alt="Modo simple de CQ Studio con un espectro limpio, gran indicador de frecuencia y memorias en un clic">
+                <img class="morph-img morph-img-field" data-mode-img="2" src="/assets/shots/field-phone.webp" width="780" height="1688" loading="lazy" alt="Modo campo de CQ Studio en un teléfono inteligente mostrando espectro en vivo, cascada, botones táctiles grandes y navegación inferior">
+                <div class="morph-sheen" aria-hidden="true"></div>
+              </div>
+            </div>
+            <div class="morph-shadow" aria-hidden="true"></div>
           </div>
         </div>
 

@@ -734,15 +734,25 @@ body.home {
 
 .stage {
   --e: 1;
+  --cam-x: 0%;
+  --cam-y: 0%;
+  --cam-s: 1;
+  --cam-rx: 48deg;
+  --cam-rz: -30deg;
   display: grid;
   place-items: center;
   min-width: 0;
   padding: 7vw 0;
 }
 
+.stage-cam {
+  transform: translate3d(var(--cam-x, 0%), var(--cam-y, 0%), 0);
+  will-change: transform;
+}
+
 /* Independent layer projection (no nested preserve-3d) for Safari z-sorting safety */
 .win {
-  --w: min(50vw, 84vh, 760px);
+  --w: min(47vw, 76vh, 700px);
   position: relative;
   isolation: isolate;
   width: var(--w);
@@ -754,12 +764,12 @@ body.home {
   --z: 0;
   transform:
     perspective(2600px)
-    translate(calc(var(--e) * var(--w) * -0.01 + var(--cam-x, 0px)), calc(var(--e) * var(--w) * 0.055 + var(--cam-y, 0px)))
-    rotateX(calc(var(--e) * var(--cam-rx, 52deg)))
-    rotateZ(calc(var(--e) * var(--cam-rz, -34deg)))
-    scale(calc((1 - var(--e) * 0.1) * var(--cam-s, 1)))
+    translate3d(calc(var(--e) * var(--w) * -0.008), calc(var(--e) * var(--w) * 0.045), 0)
+    rotateX(calc(var(--e) * var(--cam-rx, 48deg)))
+    rotateZ(calc(var(--e) * var(--cam-rz, -30deg)))
+    scale(calc(var(--cam-s, 1) * (1 - var(--e) * 0.1)))
     translateZ(calc(var(--e) * var(--z) * var(--w) / 1000));
-  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.4s ease;
+  will-change: transform;
 }
 
 .plate {
@@ -773,6 +783,7 @@ body.home {
     0 0 0 7px #333a45,
     -30px 50px 90px 10px rgba(0, 0, 0, 0.94),
     0 0 160px 0 rgba(94, 234, 212, 0.07);
+  transition: opacity 0.36s ease;
 }
 
 .ly {
@@ -784,8 +795,7 @@ body.home {
   width: calc(var(--pw) * 1%);
   height: calc(var(--ph) * 1%);
   transform-origin: calc((50 - var(--l)) / var(--pw) * 100%) calc((50 - var(--t)) / var(--ph) * 100%);
-  transition: opacity 0.45s ease;
-  will-change: transform;
+  transition: opacity 0.36s ease;
 }
 
 .ly img {
@@ -829,7 +839,7 @@ body.home {
 
 /* Active scroll-driven pinned scene on desktop */
 .js .explode {
-  height: 500vh;
+  height: 440vh;
   padding: 0;
 }
 
@@ -893,7 +903,7 @@ body.home {
 }
 
 .js .win.focus .ly {
-  opacity: 0.34;
+  opacity: 0.28;
 }
 
 .js .win.focus .ly-overlay {
@@ -903,6 +913,7 @@ body.home {
 .js .win.focus .ly.on,
 .js .win.focus .ly-overlay.on {
   opacity: 1;
+  z-index: calc(var(--z) + 300);
 }
 
 .js .ly.on::after {
@@ -910,14 +921,14 @@ body.home {
 }
 
 /* --- Scroll-Driven Morphing #modes Showcase (Full -> Simple -> Field) --- */
-.modes-morph {
+.modes.modes-morph {
   position: relative;
   padding: 0;
   background: #000;
 }
 
-.js .modes-morph {
-  height: 300vh;
+.js .modes.modes-morph {
+  height: 310vh;
 }
 
 .modes-pin {
@@ -925,7 +936,7 @@ body.home {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: clamp(22px, 3vw, 38px);
+  gap: clamp(18px, 2.4vw, 32px);
 }
 
 .js .modes-pin {
@@ -933,7 +944,7 @@ body.home {
   top: 0;
   height: 100vh;
   height: 100svh;
-  padding: calc(var(--bar) + 22px) var(--gut) 28px;
+  padding: calc(var(--bar) + 20px) var(--gut) 22px;
   justify-content: center;
   overflow: clip;
 }
@@ -945,7 +956,7 @@ body.home {
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 18px 28px;
+  gap: 16px 28px;
 }
 
 .modes-morph-title h2 {
@@ -976,9 +987,14 @@ body.home {
   width: calc((100% - 8px) / 3);
   border-radius: 999px;
   background: var(--amber);
-  transform: translateX(calc(var(--mode-idx, 0) * 100%));
-  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translateX(calc(var(--mode-pos, var(--mode-idx, 0)) * 100%));
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
+  will-change: transform;
+}
+
+.js .mode-pill-thumb {
+  transition: none;
 }
 
 .mode-pill {
@@ -992,7 +1008,7 @@ body.home {
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 0.3s ease;
+  transition: color 0.25s ease;
 }
 
 .mode-pill.on {
@@ -1006,59 +1022,194 @@ body.home {
   justify-content: center;
   min-height: 0;
   flex: 1 1 auto;
-  max-height: min(62vh, 590px);
+  max-height: min(64vh, 600px);
+}
+
+.morph-rig {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding-bottom: 24px;
+  perspective: 1400px;
 }
 
 .morph-frame {
+  --m-w: min(88vw, 880px);
+  --m-h: min(55vw, 550px);
+  --m-r: 16px;
+  --m-inset: 1px;
+  --phone: 0;
+  --simple: 0;
+  --m-rx: 0deg;
+  --m-ry: 0deg;
+  --m-edge-x: 0px;
+  --m-edge-y: 0px;
+  --m-sx: 32%;
+  --m-sy: 24%;
+  --m-sheen-x: 38%;
+  --m-hover: 0;
   position: relative;
-  width: min(88vw, 900px);
-  aspect-ratio: 16 / 10;
-  max-height: 100%;
-  border-radius: 16px;
-  background: #0a0d11;
-  overflow: hidden;
-  box-shadow: 0 36px 90px rgba(0, 0, 0, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.14);
-  transition:
-    width 0.72s cubic-bezier(0.22, 1, 0.36, 1),
-    aspect-ratio 0.72s cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 0.72s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.6s ease;
-}
-
-.morph-frame[data-active-mode="1"] {
-  width: min(84vw, 840px);
-  border-radius: 18px;
-  box-shadow: 0 36px 90px rgba(0, 0, 0, 0.85), inset 0 0 0 1px rgba(232, 156, 48, 0.34);
-}
-
-.morph-frame[data-active-mode="2"] {
-  width: min(62vw, 272px);
-  aspect-ratio: 9 / 19.3;
-  border-radius: 36px;
+  width: var(--m-w);
+  height: var(--m-h);
+  border-radius: var(--m-r);
+  transform-style: preserve-3d;
+  transform: perspective(1400px) rotateX(var(--m-rx)) rotateY(var(--m-ry)) translateZ(0);
+  will-change: transform;
+  background: #0b0e13;
   box-shadow:
-    0 40px 100px rgba(0, 0, 0, 0.9),
-    inset 0 0 0 3px #1e242c,
-    0 0 0 2px rgba(255, 255, 255, 0.16);
+    0 34px 86px rgba(0, 0, 0, 0.86),
+    0 0 0 1px rgba(255, 255, 255, calc(0.14 - var(--phone) * 0.14)),
+    0 0 42px rgba(232, 156, 48, calc(var(--simple) * 0.15 + var(--phone) * 0.08));
 }
 
+/* 3D extruded titanium side-wall that reveals thickness as the smartphone tilts */
+.morph-edge {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  transform: translate3d(var(--m-edge-x), var(--m-edge-y), -8px);
+  background: linear-gradient(
+    155deg,
+    #6d7684 0%,
+    #323842 22%,
+    #1c2026 52%,
+    #5c6573 78%,
+    #252a32 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px rgba(220, 230, 245, 0.24),
+    0 24px 60px rgba(0, 0, 0, 0.85);
+  opacity: var(--phone);
+  pointer-events: none;
+}
+
+/* Multi-layer machined titanium outer bezel */
+.morph-bezel {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    142deg,
+    #8d96a6 0%,
+    #4c5360 14%,
+    #232830 34%,
+    #67707e 54%,
+    #272c35 74%,
+    #7e8796 90%,
+    #3d434e 100%
+  );
+  box-shadow:
+    inset 0 1.2px 0.8px rgba(255, 255, 255, 0.44),
+    inset 0 -1.2px 1px rgba(0, 0, 0, 0.78),
+    inset 0 0 0 1.5px rgba(235, 242, 255, 0.15),
+    0 0 0 1px rgba(175, 186, 202, 0.34),
+    0 30px 76px rgba(0, 0, 0, 0.9);
+  opacity: var(--phone);
+  pointer-events: none;
+}
+
+.morph-bezel::after {
+  content: "";
+  position: absolute;
+  inset: 2.5px;
+  border-radius: calc(var(--m-r) - 2.5px);
+  background: #07090c;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 0 0 0.75px rgba(0, 0, 0, 0.86);
+}
+
+/* Machined titanium side hardware buttons */
+.morph-btn {
+  position: absolute;
+  width: 3px;
+  background: linear-gradient(180deg, #9aa4b4 0%, #565e6b 32%, #292e37 68%, #77808f 100%);
+  opacity: var(--phone);
+  pointer-events: none;
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.72),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.45);
+}
+
+.morph-btn-action {
+  left: -3px;
+  top: 16.5%;
+  height: 4.2%;
+  border-radius: 2px 0 0 2px;
+  transform: translate3d(calc((1 - var(--phone)) * 3px), 0, -2px);
+}
+
+.morph-btn-vol-up {
+  left: -3px;
+  top: 23.5%;
+  height: 8.6%;
+  border-radius: 2px 0 0 2px;
+  transform: translate3d(calc((1 - var(--phone)) * 3px), 0, -2px);
+}
+
+.morph-btn-vol-down {
+  left: -3px;
+  top: 34.2%;
+  height: 8.6%;
+  border-radius: 2px 0 0 2px;
+  transform: translate3d(calc((1 - var(--phone)) * 3px), 0, -2px);
+}
+
+.morph-btn-power {
+  right: -3px;
+  top: 26.8%;
+  height: 12.6%;
+  border-radius: 0 2px 2px 0;
+  transform: translate3d(calc((1 - var(--phone)) * -3px), 0, -2px);
+}
+
+/* Inner OLED glass screen */
+.morph-screen {
+  position: absolute;
+  inset: var(--m-inset);
+  border-radius: calc(var(--m-r) - var(--m-inset) * 0.85);
+  overflow: hidden;
+  background: #14181d;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, calc(0.08 + var(--simple) * 0.16));
+  transform: translateZ(1px);
+}
+
+/* Dynamic Island pill + subtle front camera lens optic */
 .morph-island {
   position: absolute;
-  top: 10px;
+  top: 7px;
   left: 50%;
   width: 74px;
-  height: 19px;
+  height: 20px;
   border-radius: 999px;
-  background: #000;
-  transform: translateX(-50%) scale(0.4);
-  opacity: 0;
-  z-index: 4;
+  background: #020305;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 2px 6px rgba(0, 0, 0, 0.72);
+  transform: translateX(-50%) scale(calc(0.55 + 0.45 * var(--phone)));
+  opacity: var(--phone);
+  z-index: 6;
   pointer-events: none;
-  transition: opacity 0.4s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.morph-frame[data-active-mode="2"] .morph-island {
-  opacity: 1;
-  transform: translateX(-50%) scale(1);
+.morph-lens {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: radial-gradient(
+    circle at 34% 30%,
+    rgba(155, 198, 255, 0.8) 0%,
+    rgba(62, 102, 180, 0.56) 32%,
+    rgba(18, 30, 56, 0.92) 64%,
+    #03050a 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px rgba(130, 165, 225, 0.28),
+    0 0 4px rgba(90, 140, 220, 0.22);
 }
 
 .morph-img {
@@ -1069,14 +1220,68 @@ body.home {
   object-fit: cover;
   object-position: top center;
   opacity: 0;
-  transform: scale(1.03);
-  transition: opacity 0.5s ease, transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
+  will-change: opacity, transform;
 }
 
-.morph-img.on {
+.morph-img-full { z-index: 1; }
+.morph-img-simple { z-index: 2; }
+.morph-img-field {
+  z-index: 3;
+  top: calc(var(--phone) * 26px);
+  height: calc(100% - var(--phone) * 26px);
+}
+
+/* Fallback for no-JS / prefers-reduced-motion */
+html:not(.js) .morph-img.on {
   opacity: 1;
-  transform: scale(1);
+}
+
+/* Subtle diagonal glass reflection sheen over the display */
+.morph-sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  background:
+    linear-gradient(
+      118deg,
+      transparent 18%,
+      rgba(255, 255, 255, 0.03) 34%,
+      rgba(255, 255, 255, 0.14) 44%,
+      rgba(210, 232, 255, 0.06) 51%,
+      transparent 64%
+    ),
+    radial-gradient(
+      72% 54% at var(--m-sx) var(--m-sy),
+      rgba(255, 255, 255, 0.09) 0%,
+      rgba(232, 156, 48, 0.035) 45%,
+      transparent 74%
+    );
+  background-size: 210% 100%, 100% 100%;
+  background-position: var(--m-sheen-x) 0, 0 0;
+  opacity: calc(var(--phone) * 0.92 + var(--m-hover) * 0.24);
+}
+
+/* Soft grounded contact shadow underneath */
+.morph-shadow {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: calc(var(--m-w) * (0.86 - var(--phone) * 0.08));
+  height: 28px;
+  transform: translateX(-50%) scale(calc(0.92 + var(--phone) * 0.12));
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0.94) 0%,
+    rgba(40, 48, 62, calc(0.24 + var(--phone) * 0.16)) 40%,
+    rgba(232, 156, 48, calc(0.04 + var(--phone) * 0.06)) 60%,
+    transparent 78%
+  );
+  filter: blur(11px);
+  pointer-events: none;
 }
 
 .morph-captions {
@@ -1095,7 +1300,7 @@ body.home {
   font-size: clamp(15px, 1.3vw, 18px);
   opacity: 0;
   transform: translateY(8px);
-  transition: opacity 0.4s ease, transform 0.45s ease;
+  transition: opacity 0.35s ease, transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
 }
 
@@ -1109,24 +1314,42 @@ body.home {
 }
 
 @media (max-width: 900px) {
-  .js .modes-morph {
-    height: 260vh;
+  .js .modes.modes-morph {
+    height: 270vh;
+  }
+  .js .modes-pin {
+    padding: calc(var(--bar) + 14px) var(--gut) 18px;
+    gap: 14px;
   }
   .modes-morph-head {
     flex-direction: column;
     align-items: flex-start;
-    gap: 14px;
+    gap: 12px;
   }
   .mode-pill {
     padding: 9px 16px;
     font-size: 12px;
   }
-  .morph-frame[data-active-mode="2"] {
-    width: min(56vw, 224px);
-    border-radius: 30px;
+  .morph-rig {
+    padding-bottom: 18px;
+  }
+  .morph-island {
+    width: 64px;
+    height: 17px;
+    top: 6px;
+  }
+  .morph-lens {
+    width: 8px;
+    height: 8px;
+    right: 5px;
+  }
+  .morph-img-field {
+    top: calc(var(--phone) * 23px);
+    height: calc(100% - var(--phone) * 23px);
   }
   .morph-captions {
     text-align: left;
+    min-height: 3.1em;
   }
 }
 .modes {
@@ -1908,7 +2131,7 @@ body.home {
   }
 
   .js .explode {
-    height: 360vh;
+    height: 320vh;
     padding: 0;
   }
 
@@ -1932,12 +2155,12 @@ body.home {
   }
 
   .js .stage {
-    padding: 18px 0 6px;
+    padding: 12px 0 34px;
     min-height: 0;
   }
 
   .js .win {
-    --w: min(74vw, 310px);
+    --w: min(68vw, 276px);
   }
 
   .js .steps {
@@ -1949,7 +2172,7 @@ body.home {
     padding: 9px 0 9px 14px;
   }
 
-  .js .steps strong {
+  .js .steps h3 {
     font-size: 16px;
   }
 
@@ -2147,8 +2370,15 @@ body.home {
     transition: none !important;
   }
 
-  .story-art {
+  .story-art,
+  .stage-cam,
+  .morph-frame {
     transform: none !important;
+    will-change: auto;
+  }
+
+  .plate,
+  .ly {
     will-change: auto;
   }
 
