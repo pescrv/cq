@@ -401,20 +401,57 @@ export default function FullSpectrum({
     ctx.restore();
   }, [shown, frozen, size, range.minDb, range.maxDb, lut, loHz, hiHz, layout.peak, layout.phosphor, markers]);
 
-  // Wheel zooms about the pointer; sideways, or with Shift, it pans.
+  // Wheel tunes/pans the receiver even at 1x zoom; Ctrl/Meta+wheel (or trackpad pinch) zooms about the pointer.
+  const wheelAccumRef = useRef({ x: 0, y: 0, lastAt: 0 });
+  const pendingTuneRef = useRef<{ hz: number; at: number } | null>(null);
   const wheelRef = useRef<(e: WheelEvent) => void>(() => undefined);
   wheelRef.current = (e) => {
     if (!shown) return;
     e.preventDefault();
-    const sideways = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
-    if (sideways) {
-      const travel = e.deltaX || e.deltaY;
-      setView(clampView({ ...view, panHz: view.panHz + (travel / plotW) * (hiHz - loHz) }, shown.sampleRateHz, shown.bins.length));
-    } else {
+    if (e.ctrlKey || e.metaKey) {
       const x = e.clientX - (stageRef.current?.getBoundingClientRect().left ?? 0);
       const frac = Math.min(1, Math.max(0, (x - PAD) / plotW));
-      setView(zoomAt(view, frac, Math.exp(-e.deltaY * 0.002), shown.sampleRateHz, shown.bins.length));
+      setView(zoomAt(view, frac, Math.exp(-e.deltaY * 0.005), shown.sampleRateHz, shown.bins.length));
+      return;
     }
+    const now = performance.now();
+    const acc = wheelAccumRef.current;
+    if (now - acc.lastAt > 250) {
+      acc.x = 0;
+      acc.y = 0;
+    }
+    acc.lastAt = now;
+    const absX = Math.abs(e.deltaX);
+    const absY = Math.abs(e.deltaY);
+    const sideways = e.shiftKey || absX > absY;
+    if (sideways && view.zoom > 1.001) {
+      const travel = e.deltaX || e.deltaY;
+      const next = clampView(
+        { ...view, panHz: view.panHz + (travel / plotW) * (hiHz - loHz) },
+        shown.sampleRateHz,
+        shown.bins.length,
+      );
+      if (Math.abs(next.panHz - view.panHz) > 1) {
+        setView(next);
+        return;
+      }
+    }
+    const delta = absX > absY ? e.deltaX : e.deltaY;
+    if (delta === 0) return;
+    acc.y += delta;
+    if (Math.abs(acc.y) < 16) return;
+    const dir = absX > absY ? Math.sign(acc.y) : acc.y < 0 ? 1 : -1;
+    acc.y = 0;
+    const fast = e.shiftKey ? 5 : 1;
+    const serverHz = shown.centerFreqHz + (selectedVfo?.offset ?? 0);
+    const baseHz =
+      pendingTuneRef.current && now - pendingTuneRef.current.at < 300
+        ? pendingTuneRef.current.hz
+        : serverHz;
+    const baseStep = Math.max(1_000, Math.round(shown.sampleRateHz / 200));
+    const nextHz = Math.round(baseHz + dir * baseStep * fast);
+    pendingTuneRef.current = { hz: nextHz, at: now };
+    onTune(nextHz);
   };
   useEffect(() => {
     const el = stageRef.current;
