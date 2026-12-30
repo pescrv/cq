@@ -50,9 +50,10 @@
     "description": "Open-source, receive-only software-defined radio (SDR) workstation, single-binary Rust CLI engine, and native RX-only MCP server for RTL-SDR, ADS-B, and Meteor-M2 LRPT.",
     "image": "https://cqradio.dev/assets/img/hero.webp",
     "screenshot": [
+      "https://cqradio.dev/assets/img/story-setup.webp",
       "https://cqradio.dev/assets/shots/full-default-1x.webp",
       "https://cqradio.dev/assets/shots/simple-radio.webp",
-      "https://cqradio.dev/assets/shots/field-tune-pad.webp"
+      "https://cqradio.dev/assets/shots/field-phone.webp"
     ],
     "offers": {
       "@type": "Offer",
@@ -80,8 +81,10 @@
         <span>CQ</span>
       </a>
       <nav aria-label="Primary">
+        <a href="#story">Story</a>
         <a href="#studio">Studio</a>
-        <a href="#modes">Modes</a>
+        <a href="#sentinel">Sentinel</a>
+        <a href="#quickstart">Quick Start</a>
         <a href="/docs/">Docs</a>
         <a href="https://github.com/pescrv/cq">GitHub</a>
       </nav>
@@ -119,7 +122,36 @@
       <p class="note hero-note">Real CQ Studio window. Signals simulated (<code>SIMULATED</code> badge visible).</p>
     </section>
 
-    <!-- 2. 3D Exploded UI v2 Stage -->
+    <!-- 2. The Story & Hardware Setup -->
+    <section class="story" id="story" aria-labelledby="story-h">
+      <div class="story-copy">
+        <p class="eyebrow">THE SETUP</p>
+        <h2 id="story-h">One box by the antenna.<br>Everything on your desk.</h2>
+        <p class="story-lead">
+          Leave a Raspberry Pi and an RTL-SDR listening 24/7. Tune from your Mac, follow aircraft, catch Meteor weather passes, or query the band over MCP &mdash; no Python glue, no ffmpeg, no cloud.
+        </p>
+      </div>
+      <figure class="story-stage">
+        <div class="story-art">
+          <img
+            src="/assets/img/story-setup.webp"
+            width="1344"
+            height="756"
+            loading="lazy"
+            alt="A compact Raspberry Pi connected to an RTL-SDR dongle and whip antenna streaming live RF over the network to CQ Studio on a MacBook, with a Meteor weather satellite arcing overhead on pure black."
+          >
+        </div>
+        <figcaption class="story-caption">
+          <span>Pi + Antenna</span>
+          <span class="story-dot" aria-hidden="true">&middot;</span>
+          <span>Mac + CQ Studio</span>
+          <span class="story-dot" aria-hidden="true">&middot;</span>
+          <span>Meteor-M2 LRPT</span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <!-- 3. 3D Exploded UI v2 Stage -->
     <section class="explode" id="studio" aria-labelledby="studio-h">
       <div class="explode-pin">
         <div class="explode-text">
@@ -206,17 +238,22 @@
 
         <figure class="mode-card">
           <div class="mode-media mode-media-field">
-            <img
-              src="/assets/shots/field-tune-pad.webp"
-              width="1280"
-              height="720"
-              loading="lazy"
-              alt="CQ Studio Field handheld mode on 1280x720 with touch controls and ROG Ally gamepad HUD bindings"
-            >
+            <div class="phone-frame" aria-hidden="false">
+              <div class="phone-screen">
+                <div class="phone-island" aria-hidden="true"></div>
+                <img
+                  src="/assets/shots/field-phone.webp"
+                  width="780"
+                  height="1688"
+                  loading="lazy"
+                  alt="CQ Studio Field mode running on a smartphone at 390x844 showing 145.775 MHz NFM, live spectrum, waterfall, touch buttons, and bottom navigation tabs"
+                >
+              </div>
+            </div>
           </div>
           <figcaption>
             <h3>Field</h3>
-            <p>Touch + ROG Ally gamepad.</p>
+            <p>Phone touch &amp; ROG Ally gamepad.</p>
           </figcaption>
         </figure>
       </div>
@@ -283,7 +320,103 @@
       <p class="note themes-note">Simulated signals. CQ is not affiliated with Yaesu.</p>
     </section>
 
-    <!-- 6. 3D Aluminum Hardware Block & Download -->
+    <!-- 6. CQ Sentinel Spotlight -->
+    <section class="sentinel" id="sentinel" aria-labelledby="sentinel-h">
+      <div class="sentinel-head">
+        <div>
+          <p class="eyebrow">CQ SENTINEL</p>
+          <h2 id="sentinel-h">Meet CQ Sentinel.</h2>
+        </div>
+        <p class="sentinel-sub">One native binary. Zero runtime bloat.</p>
+      </div>
+
+      <div class="sentinel-grid">
+        <article class="sentinel-pill">
+          <div class="sentinel-pill-head">
+            <span class="sentinel-tag">CLI</span>
+            <span class="sentinel-meta">SI syntax</span>
+          </div>
+          <p><code>spectrum</code>, <code>scan</code>, <code>tune</code>, <code>weak</code>, <code>sat</code>, <code>decode</code> with <code>144.8M</code> / <code>1090M</code> SI syntax.</p>
+        </article>
+
+        <article class="sentinel-pill">
+          <div class="sentinel-pill-head">
+            <span class="sentinel-tag">24/7 Daemon</span>
+            <span class="sentinel-meta">Thin-Stream</span>
+          </div>
+          <p><code>serve</code> owns the dongle, recovers from USB unplugs, streams <code>80&ndash;300 KB/s</code> Thin-Stream.</p>
+        </article>
+
+        <article class="sentinel-pill">
+          <div class="sentinel-pill-head">
+            <span class="sentinel-tag">RX-Only MCP</span>
+            <span class="sentinel-meta">stdio &middot; HTTP</span>
+          </div>
+          <p><code>mcp</code> attaches live to <code>serve</code> (stdio or token-auth HTTP). Never hijacks hardware.</p>
+        </article>
+
+        <article class="sentinel-pill">
+          <div class="sentinel-pill-head">
+            <span class="sentinel-tag">SigMF v1.0.0</span>
+            <span class="sentinel-meta">Auto-metadata</span>
+          </div>
+          <p><code>record</code> writes <code>core:datetime</code> &amp; <code>core:hw</code> automatically.</p>
+        </article>
+      </div>
+
+      <p class="note sentinel-note">
+        Receive-only by design.
+        <a href="/docs/mcp-safety.html">MCP safety architecture &rarr;</a>
+      </p>
+    </section>
+
+    <!-- 7. Crisp 3-Step Quick Start -->
+    <section class="quickstart" id="quickstart" aria-labelledby="quickstart-h">
+      <div class="quickstart-layout">
+        <div class="quickstart-head">
+          <p class="eyebrow">QUICK START</p>
+          <h2 id="quickstart-h">On the air in three steps.</h2>
+          <p class="quickstart-sub">Install one package, spin up the radio daemon, and tune from Studio or MCP.</p>
+          <p class="note quickstart-doc-link">
+            <a href="/docs/quickstart-blog-v4.html">Full RTL-SDR Blog V4 quickstart &rarr;</a>
+          </p>
+        </div>
+
+        <ol class="qs-steps">
+          <li class="qs-card">
+            <div class="qs-card-top">
+              <span class="qs-num">01</span>
+              <h3>Install</h3>
+              <button class="qs-copy" type="button" data-copy="sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb</code></pre>
+            <p class="qs-alt">Or build from source: <code>cargo build --release -p cq-sentinel</code></p>
+          </li>
+
+          <li class="qs-card">
+            <div class="qs-card-top">
+              <span class="qs-num">02</span>
+              <h3>Start the radio</h3>
+              <button class="qs-copy" type="button" data-copy="cq-sentinel serve --port 5259 --freq 145.5M" aria-label="Copy serve command">Copy</button>
+            </div>
+            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> cq-sentinel serve --port 5259 --freq 145.5M</code></pre>
+            <p class="qs-alt">No dongle attached? Add <code>--device sim</code>.</p>
+          </li>
+
+          <li class="qs-card">
+            <div class="qs-card-top">
+              <span class="qs-num">03</span>
+              <h3>Open Studio or MCP</h3>
+              <button class="qs-copy" type="button" data-copy="cq-sentinel decode --decoder adsb --freq 1090M" aria-label="Copy decode command">Copy</button>
+            </div>
+            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> cq-sentinel decode --decoder adsb --freq 1090M</code></pre>
+            <p class="qs-alt">Or attach an agent over MCP: <code>cq-sentinel mcp</code></p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- 8. 3D Aluminum Hardware Block & Download -->
     <section class="download-block" id="download" aria-labelledby="download-h">
       <div class="download-grid">
         <picture class="download-art">

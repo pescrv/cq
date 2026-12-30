@@ -150,5 +150,41 @@
     staticExplode.addEventListener("change", setMode);
     reduceMotion.addEventListener("change", setMode);
   }
+
+  // Progressive copy-to-clipboard for Quick Start terminal cards.
+  var copyButtons = Array.prototype.slice.call(document.querySelectorAll(".qs-copy"));
+  copyButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.getAttribute("data-copy") || "";
+      if (!text) return;
+      var finish = function () {
+        btn.textContent = "Copied";
+        btn.classList.add("is-copied");
+        window.setTimeout(function () {
+          btn.textContent = "Copy";
+          btn.classList.remove("is-copied");
+        }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(finish, function () {});
+      } else {
+        try {
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+          finish();
+        } catch (err) {
+          // Ignore clipboard failure in restricted contexts.
+        }
+      }
+    });
+  });
+
   setMode();
 })();
