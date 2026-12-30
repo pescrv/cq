@@ -68,7 +68,7 @@
   border: 0;
   font-size: 10px;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: default;
 }
 
 .field .f-link-text {
@@ -771,7 +771,8 @@
 }
 
 .field dialog .theme-bar {
-  display: none;
+  display: flex;
+  flex-wrap: wrap;
 }
 
 /* Landscape and wide screens: a rail, and two columns that scroll on their own. */

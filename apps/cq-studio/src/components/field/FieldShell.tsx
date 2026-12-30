@@ -186,11 +186,10 @@ export default function FieldShell(props: FieldShellProps) {
     <div className="f-shell">
       <header className="f-top">
         <img src="./cq-mark.svg" alt="CQ" width={28} height={28} />
-        <button type="button" className="f-link mono" onClick={props.onOpenSettings} aria-label={tr("settings.title")}>
+        <span className="f-link mono" aria-live="polite">
           <span className={`f-dot${connected ? "" : " f-dot-off"}`} />
           <span className="f-link-text">{link}</span>
-          <span aria-hidden="true">⚙</span>
-        </button>
+        </span>
         {props.thinStream && connected && <span className="f-pill f-pill-ok f-wide">THIN</span>}
         <span className={`f-pill f-pill-${chip.kind}`} role="status">
           {chip.text}
@@ -215,6 +214,15 @@ export default function FieldShell(props: FieldShellProps) {
             {engineState?.running || props.recovering ? "■" : "▶"}
           </button>
         )}
+        <button
+          type="button"
+          className="f-btn f-square"
+          onClick={props.onOpenSettings}
+          aria-label={tr("settings.title")}
+          title={tr("settings.title")}
+        >
+          ⚙
+        </button>
         <LevelSwitcher />
       </header>
       {props.errorStrip}
