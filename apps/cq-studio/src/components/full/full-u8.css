@@ -854,3 +854,51 @@
   font-size: var(--fs-body);
   color: var(--ink-muted);
 }
+
+/* ---------- Tablet / Mobile Responsive (Pro workspaces) ---------- */
+@media (max-width: 900px) {
+  .shell[data-ui-level="full"]:has(> .full-workspace) {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+
+  .full-workspace {
+    overflow: visible;
+  }
+
+  .full-decoders {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: visible;
+  }
+
+  .full-dec-rail {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 6px;
+    gap: 8px;
+  }
+
+  .full-dec-rail > div {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .full-dec-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .full-map {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: visible;
+  }
+
+  .full-map-stage {
+    min-height: 320px;
+  }
+}

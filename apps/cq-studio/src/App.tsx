@@ -1755,7 +1755,7 @@ export default function App() {
 
         <ThemeControl />
 
-        {!field && <DiagnosticsBar snapshot={diagnosticsSnapshot} />}
+        <DiagnosticsBar snapshot={diagnosticsSnapshot} />
 
         <section className="settings-section" aria-label={tr("settings.shortcuts")} hidden={field}>
           <h3>{tr("settings.shortcuts")}</h3>

@@ -14,8 +14,9 @@ interface FieldDefaults {
 }
 
 /**
- * Field is dark, and asks the server for low bandwidth unless the user turns it off there.
- * Leaving Field puts back the theme and the spectrum settings that were in place.
+ * Field requests low bandwidth from the server unless the user turns it off there,
+ * while respecting the user's saved color mode and custom theme so light mode stays
+ * available outdoors. Leaving Field restores the prior spectrum settings.
  */
 export function useFieldDefaults({ field, connected, clientRef, urlRef, onThin, onError }: FieldDefaults) {
   const [fieldThin, setFieldThin] = useState(true);
@@ -23,10 +24,11 @@ export function useFieldDefaults({ field, connected, clientRef, urlRef, onThin, 
   const queue = useRef<Promise<void>>(Promise.resolve());
 
   useLayoutEffect(() => {
-    applyColorMode(field ? "dark" : loadColorMode());
-    // A custom theme may be a light one.
+    // Respect the user's saved color mode and custom theme on mobile/tablet so
+    // high-contrast light mode stays available outdoors.
+    applyColorMode(loadColorMode());
     const theme = document.getElementById(THEME_LINK_ELEMENT_ID) as HTMLLinkElement | null;
-    if (theme) theme.media = field ? "not all" : "";
+    if (theme) theme.media = "";
   }, [field]);
 
   useEffect(() => {
