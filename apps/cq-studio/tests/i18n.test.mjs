@@ -43,7 +43,8 @@ describe("choosing the language", () => {
     setLang("es", storage);
     assert.equal(tr("sat.in", { span: "5:00" }), "en 5:00");
     initLang(storage, ["en-GB"]);
-    assert.equal(tr("tab.planes"), "Aviones");
+    assert.equal(tr("tab.planes"), "ADS-B");
+    assert.equal(tr("tab.more"), "Más");
     setLang("en", storage);
   });
 });

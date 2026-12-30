@@ -443,7 +443,8 @@ export default function FullSpectrum({
     const dir = absX > absY ? Math.sign(acc.y) : acc.y < 0 ? 1 : -1;
     acc.y = 0;
     const fast = e.shiftKey ? 5 : 1;
-    const serverHz = shown.centerFreqHz + (selectedVfo?.offset ?? 0);
+    const activeVfo = vfos.find((v) => v.name === selectedVfo);
+    const serverHz = shown.centerFreqHz + (activeVfo?.offset ?? 0);
     const baseHz =
       pendingTuneRef.current && now - pendingTuneRef.current.at < 300
         ? pendingTuneRef.current.hz
