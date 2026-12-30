@@ -7,7 +7,10 @@
   <meta name="description" content="CQ v0.1.0-alpha.1: open-source, receive-only SDR workstation (CQ Studio), single-binary Rust CLI (CQ Sentinel), and native MCP server for RTL-SDR, ADS-B, and Meteor-M2 LRPT. Zero accounts, zero telemetry, AGPL-3.0-or-later.">
   <link rel="canonical" href="https://cqradio.dev/">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
 
   <!-- Open Graph -->
   <meta property="og:type" content="website">
@@ -80,6 +83,10 @@
         <a href="https://github.com/pescrv/cq">GitHub</a>
       </nav>
     </div>
+    <!-- Tuning dial: amber needle tracks scroll progress across the page. -->
+    <div class="dial-wrap" aria-hidden="true">
+      <div class="dial"><i></i></div>
+    </div>
   </header>
 
   <main>
@@ -104,29 +111,31 @@
           <a class="btn" href="https://github.com/pescrv/cq">github.com/pescrv/cq</a>
         </div>
 
-        <figure class="shot-frame shot-frame-hero">
-          <div class="shot-bar">
-            <span class="shot-bar-title">
-              <span class="shot-bar-dot" aria-hidden="true"></span>
-              CQ Studio &mdash; Full Radio (1&times; &middot; 2.048 MHz Span &middot; 3&times; Fs Panoramic Minimap)
-            </span>
-            <span class="shot-sim-pill">SIMULATED (--device sim)</span>
-          </div>
-          <div class="shot-media">
-            <img
-              src="/assets/shots/full-default-1x.webp"
-              alt="CQ Studio Full Radio desktop interface at 1x zoom showing a 2.048 MHz spectrum plot, waterfall, ITU-R1 band bar, 3x Fs panoramic minimap at bottom, Inspector Dock with Radio, Memory, and System tabs on the right, and a yellow SIMULATED badge"
-              width="1440"
-              height="900"
-              fetchpriority="high"
-            >
-          </div>
-          <figcaption class="shot-caption">
-            <strong>Full Radio workstation (1&times; default):</strong> 2.048 MHz live spectrum with dBFS scale, 2000 Hz/bin readout,
-            ITU-R1 band markers, 3&times; Fs panoramic minimap, and the Inspector Dock (Radio, Memory, System, multi-VFO).
-            <em>Simulator capture against <code>--device sim</code> &mdash; the yellow <code>SIMULATED</code> badge is preserved untouched.</em>
-          </figcaption>
-        </figure>
+        <div class="hero-stage">
+          <figure class="shot-frame shot-frame-hero">
+            <div class="shot-bar">
+              <span class="shot-bar-title">
+                <span class="shot-bar-dot" aria-hidden="true"></span>
+                CQ Studio &mdash; Full Radio (1&times; &middot; 2.048 MHz Span &middot; 3&times; Fs Panoramic Minimap)
+              </span>
+              <span class="shot-sim-pill">SIMULATED (--device sim)</span>
+            </div>
+            <div class="shot-media">
+              <img
+                src="/assets/shots/full-default-1x.webp"
+                alt="CQ Studio Full Radio desktop interface at 1x zoom showing a 2.048 MHz spectrum plot, waterfall, ITU-R1 band bar, 3x Fs panoramic minimap at bottom, Inspector Dock with Radio, Memory, and System tabs on the right, and a yellow SIMULATED badge"
+                width="1440"
+                height="900"
+                fetchpriority="high"
+              >
+            </div>
+            <figcaption class="shot-caption">
+              <strong>Full Radio workstation (1&times; default):</strong> 2.048 MHz live spectrum with dBFS scale, 2000 Hz/bin readout,
+              ITU-R1 band markers, 3&times; Fs panoramic minimap, and the Inspector Dock (Radio, Memory, System, multi-VFO).
+              <em>Simulator capture against <code>--device sim</code> &mdash; the yellow <code>SIMULATED</code> badge is preserved untouched.</em>
+            </figcaption>
+          </figure>
+        </div>
 
         <div class="spec-strip">
           <div class="spec-cell">
@@ -153,9 +162,55 @@
       </div>
     </section>
 
-    <section class="section" id="studio">
+    <section class="explode" id="studio" aria-labelledby="studio-h">
+      <div class="explode-pin">
+        <div class="explode-text">
+          <div class="section-kicker">CQ Studio UI v2 &middot; Exploded Architecture</div>
+          <h2 id="studio-h">CQ Studio, piece by piece.</h2>
+          <ol class="steps">
+            <li data-step="spectrum" tabindex="0">
+              <h3>Spectrum, waterfall &amp; 3&times; Fs minimap</h3>
+              <p>Live 2.048 MHz FFT and waterfall at 2000 Hz/bin with cursor-anchored zoom, grab-and-drag panning, and the persistent 3&times; Fs panoramic minimap lens underneath.</p>
+            </li>
+            <li data-step="bandplan" tabindex="0">
+              <h3>Command bar &amp; ITU-R1 bandplan</h3>
+              <p>Digit-scrubbable VFO (<code>00.145.500.000 MHz</code>), untouched <code>SIMULATED</code> badge, ITU-R1 band presets, <code>&#8984;K</code> palette, and live <code>Full | Simple | Field</code> switching.</p>
+            </li>
+            <li data-step="inspector" tabindex="0">
+              <h3>Inspector Dock &amp; Multi-VFO</h3>
+              <p><code>Radio</code>, <code>Memory</code>, and <code>System</code> tabs with live dBFS/SNR meter, seven demod modes (<code>NFM</code>&ndash;<code>CW</code>), squelch/AGC sliders, and <code>+ VFO</code> slices.</p>
+            </li>
+            <li data-step="statusbar" tabindex="0">
+              <h3>Telemetry StatusBar &amp; Thin-Stream</h3>
+              <p>Real-time <code>PK</code>, <code>FLR</code>, <code>SNR</code>, and ADC <code>CLIP</code> indicators alongside live Thin-Stream link telemetry (<code>36.4 KB/s &middot; RTT 22 ms &middot; DROP 0</code>) and <code>rigctl</code> state.</p>
+            </li>
+            <li data-step="decoders" tabindex="0">
+              <h3>Decoders rail &amp; Unified Map</h3>
+              <p>Switch straight into categorized Aviation, Maritime/Space, Amateur/ISM, and Voice/Pager decoders with explicit <code>RETUNE</code> badges, live ADS-B map, and a persistent spectrum strip.</p>
+            </li>
+          </ol>
+        </div>
+
+        <div class="stage">
+          <div class="win" role="img" aria-label="The CQ Studio UI v2 Full Radio window separated in 3D into its panels: command bar, ITU-R1 bandplan strip, live spectrum and waterfall, 3x Fs panoramic minimap, right Inspector Dock with dBFS meter and multi-VFO, bottom telemetry StatusBar, and floating Decoders rail view.">
+            <div class="plate"></div>
+            <picture class="ly ly-topbar" data-layer="bandplan"><img src="/assets/layers/ui-topbar.webp" alt="" width="1424" height="46"></picture>
+            <picture class="ly ly-bandplan" data-layer="bandplan"><img src="/assets/layers/ui-bandplan.webp" alt="" width="1116" height="28"></picture>
+            <picture class="ly ly-spectrum" data-layer="spectrum"><img src="/assets/layers/ui-spectrum.webp" alt="" width="1116" height="709"></picture>
+            <picture class="ly ly-minimap" data-layer="spectrum"><img src="/assets/layers/ui-minimap.webp" alt="" width="1116" height="43"></picture>
+            <picture class="ly ly-inspector" data-layer="inspector"><img src="/assets/layers/ui-inspector.webp" alt="" width="300" height="788"></picture>
+            <picture class="ly ly-statusbar" data-layer="statusbar"><img src="/assets/layers/ui-statusbar.webp" alt="" width="1424" height="26"></picture>
+            <picture class="ly ly-decoders ly-overlay" data-layer="decoders"><img src="/assets/layers/ui-decoders.webp" alt="" width="1080" height="623"></picture>
+          </div>
+        </div>
+
+        <p class="explode-note">Real CQ Studio UI v2 panels captured against <code>--device sim</code> (<code>SIMULATED</code> badge untouched).</p>
+      </div>
+    </section>
+
+    <section class="section" id="studio-modes">
       <div class="container">
-        <div class="section-kicker">CQ Studio UI v2</div>
+        <div class="section-kicker">CQ Studio UI v2 &middot; Modes &amp; Views</div>
         <h2>Three complexity levels. One Thin-Stream backend.</h2>
         <p class="section-lead">
           Switch live between <strong>Full</strong> (workstation), <strong>Simple</strong> (clean desktop), and <strong>Field</strong>
