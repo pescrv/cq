@@ -732,7 +732,13 @@ body,
 }
 
 .spectrum-canvas-interactive {
-  cursor: crosshair;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.spectrum-canvas-grabbing {
+  cursor: grabbing;
 }
 
 .spectrum-empty {
