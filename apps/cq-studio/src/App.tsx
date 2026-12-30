@@ -494,6 +494,14 @@ export default function App() {
     [full, stationTune.tune, runRpc, activeVfoOffset, engineState?.selectedVfo],
   );
 
+  const handlePanCenter = useCallback(
+    (centerHz: number) => {
+      seekCancelRef.current?.();
+      stationTune.tuneCenter(centerHz, activeVfoOffset);
+    },
+    [stationTune.tuneCenter, activeVfoOffset],
+  );
+
   const handleSetMode = useCallback(
     (mode: DemodMode) => {
       runRpc((c) => c.setRadioMode(mode, engineState?.radio.instance));
@@ -1135,6 +1143,7 @@ export default function App() {
         onAutoRange={({ minDb, maxDb }) => runRpc((c) => c.setFftRange(minDb, maxDb), false)}
         onFrozenChange={setWaterfallFrozen}
         onTune={handleTune}
+        onPanCenter={handlePanCenter}
         onVfoOffset={(vfo, offsetHz) => stationTune.moveVfo({ vfo, offsetHz })}
         onVfoSelect={(vfo) => runRpc((c) => c.vfoSelect(vfo))}
       />
@@ -1156,8 +1165,11 @@ export default function App() {
           else if (!tuner.locked) void tuneStation(hz);
         }}
         onPan={
-          field && !tuner.locked && centerFreq !== undefined
-            ? (deltaHz) => void tuneStation(Math.round(centerFreq + (activeVfo?.offset ?? 0) + deltaHz))
+          !tuner.locked && centerFreq !== undefined
+            ? (deltaHz) => {
+                if (field) void tuneStation(Math.round(centerFreq + (activeVfo?.offset ?? 0) + deltaHz));
+                else handlePanCenter(Math.round(centerFreq + deltaHz));
+              }
             : undefined
         }
       />
