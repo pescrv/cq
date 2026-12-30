@@ -223,9 +223,10 @@ jobs:
           NFPM_VERSION: ${{ steps.version.outputs.version }}
           CQ_BIN_PATH: ${{ steps.stage.outputs.stage_dir }}/${{ env.BIN_NAME }}
         run: |
-          nfpm package --config packaging/linux/nfpm.yaml --packager deb \
+          envsubst < packaging/linux/nfpm.yaml > /tmp/nfpm.yaml
+          nfpm package --config /tmp/nfpm.yaml --packager deb \
             --target "out/${BIN_NAME}_${NFPM_VERSION}_${NFPM_ARCH}.deb"
-          nfpm package --config packaging/linux/nfpm.yaml --packager rpm \
+          nfpm package --config /tmp/nfpm.yaml --packager rpm \
             --target "out/${BIN_NAME}-${NFPM_VERSION}.${NFPM_ARCH}.rpm"
 
       - name: Upload target artifacts
