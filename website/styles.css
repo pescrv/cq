@@ -520,33 +520,40 @@ body.home {
   mix-blend-mode: screen;
 }
 
-.story-arc-aura {
-  opacity: 0.42;
+/* Propagating radio wavefront arcs from the satellite nose probe (963,200) toward the antenna tip (535,363) */
+.story-wave {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: story-wave-travel 3.4s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
 }
 
-.story-arc-base {
-  opacity: 0.46;
-}
+.story-wave-1 { animation-delay: 0s; }
+.story-wave-2 { animation-delay: -0.68s; }
+.story-wave-3 { animation-delay: -1.36s; }
+.story-wave-4 { animation-delay: -2.04s; }
+.story-wave-5 { animation-delay: -2.72s; }
 
-.story-arc-trail {
-  stroke-dasharray: 22 118;
-  stroke-dashoffset: 22;
-  opacity: 0.92;
-  animation: story-packet-trail 3.6s cubic-bezier(0.37, 0, 0.63, 1) infinite;
-}
-
-.story-arc-core {
-  stroke-dasharray: 6 134;
-  stroke-dashoffset: 6;
-  opacity: 0.98;
-  animation: story-packet-core 3.6s cubic-bezier(0.37, 0, 0.63, 1) infinite;
-}
-
-.story-arc-echo {
-  stroke-dasharray: 11 129;
-  stroke-dashoffset: 11;
-  opacity: 0.54;
-  animation: story-packet-echo 3.6s cubic-bezier(0.37, 0, 0.63, 1) -1.8s infinite;
+@keyframes story-wave-travel {
+  0% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.45);
+  }
+  16% {
+    opacity: 0.96;
+  }
+  55% {
+    opacity: 0.85;
+    transform: translate(-215px, 68px) scale(2.15);
+  }
+  88% {
+    opacity: 0.42;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-418px, 160px) scale(3.15);
+  }
 }
 
 .story-sat-origin {
@@ -1392,14 +1399,73 @@ body.home {
 }
 
 .download-art {
+  position: relative;
   display: block;
+  perspective: 1200px;
   -webkit-mask-image: radial-gradient(closest-side, #000 72%, transparent);
   mask-image: radial-gradient(closest-side, #000 72%, transparent);
   margin-left: calc(var(--gut) * -0.5);
+  transform-style: preserve-3d;
 }
 
 .download-art img {
   width: 100%;
+  transform-origin: center center;
+  transform: perspective(1200px) translate3d(0, var(--by, 0px), 0) rotateX(var(--brx, 4deg)) rotateY(var(--bry, -6deg)) scale(var(--bs, 1));
+  will-change: transform;
+  filter: drop-shadow(0 28px 60px rgba(232, 156, 48, 0.14));
+  transition: filter 0.35s ease;
+}
+
+.download-art:hover img {
+  filter: drop-shadow(0 32px 72px rgba(232, 156, 48, 0.24));
+}
+
+/* Interactive scroll-driven 3D tilt cards for #modes, #sentinel, #quickstart, #themes */
+.modes-strip,
+.sentinel-grid,
+.qs-grid {
+  perspective: 1200px;
+}
+
+.mode-card,
+.sentinel-card,
+.qs-card {
+  position: relative;
+  transform-style: preserve-3d;
+  transform: perspective(1100px) translate3d(0, var(--cy, 0px), 0) rotateX(var(--crx, 0deg)) rotateY(var(--cry, 0deg));
+  will-change: transform;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.mode-card.is-hover .mode-media,
+.sentinel-card.is-hover,
+.qs-card.is-hover {
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(232, 156, 48, 0.28);
+}
+
+.themes picture {
+  perspective: 1400px;
+}
+
+.themes img {
+  transform-origin: center center;
+  transform: perspective(1400px) translate3d(0, var(--ty, 0px), 0) rotateX(var(--trx, 0deg)) scale(var(--ts, 1));
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .story-wave {
+    animation: none !important;
+    opacity: 0.35 !important;
+  }
+  .download-art img,
+  .mode-card,
+  .sentinel-card,
+  .qs-card,
+  .themes img {
+    transform: none !important;
+  }
 }
 
 .download-copy h2 {
