@@ -11,6 +11,8 @@
   var layers = Array.prototype.slice.call(document.querySelectorAll("[data-layer]"));
   var heroStage = document.querySelector(".hero-stage");
   var heroFrame = document.querySelector(".shot-frame-hero");
+  var storyVisual = document.querySelector(".story-visual");
+  var storyArt = document.querySelector(".story-art");
 
   // Reduced motion, short screen, or mobile width: keep exploded stage clean & static.
   var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -23,7 +25,13 @@
   // Hero subtle 3D tilt state
   var heroTargetRx = 2.6, heroTargetRy = 0, heroRx = 2.6, heroRy = 0, heroHover = false;
 
+  // Story 3D interactive stage state (pointer tilt + scroll depth)
+  var storyTargetRx = 0, storyTargetRy = 0, storyRx = 0, storyRy = 0;
+  var storyTargetSy = 0, storyTargetSs = 1, storySy = 0, storySs = 1;
+  var storyHover = false;
+
   function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function clampSigned(v) { return v < -1 ? -1 : v > 1 ? 1 : v; }
   function ease(t) { return t * t * (3 - 2 * t); }
 
   function setMode() {
@@ -36,6 +44,15 @@
     if (reduceMotion.matches && heroFrame) {
       heroFrame.style.removeProperty("--rx");
       heroFrame.style.removeProperty("--ry");
+    }
+    if (reduceMotion.matches && storyArt) {
+      storyArt.style.removeProperty("--rx");
+      storyArt.style.removeProperty("--ry");
+      storyArt.style.removeProperty("--sy");
+      storyArt.style.removeProperty("--ss");
+      storyArt.style.removeProperty("--mx");
+      storyArt.style.removeProperty("--my");
+      if (storyVisual) storyVisual.classList.remove("is-hover");
     }
     request();
   }
@@ -63,6 +80,18 @@
       var progress = clamp(window.scrollY / Math.max(260, window.innerHeight * 0.65));
       heroTargetRx = 2.6 * (1 - progress);
       heroTargetRy = 0;
+    }
+
+    if (storyVisual && storyArt && !reduceMotion.matches) {
+      var srect = storyVisual.getBoundingClientRect();
+      var vh = Math.max(1, window.innerHeight);
+      var sprog = clampSigned(((srect.top + srect.height * 0.5) - vh * 0.5) / (vh * 0.85));
+      storyTargetSy = sprog * 16;
+      storyTargetSs = 1.018 - Math.abs(sprog) * 0.036;
+      if (!storyHover) {
+        storyTargetRx = sprog * 2.2;
+        storyTargetRy = 0;
+      }
     }
   }
 
@@ -94,6 +123,25 @@
       else needMore = true;
       heroFrame.style.setProperty("--rx", heroRx.toFixed(3) + "deg");
       heroFrame.style.setProperty("--ry", heroRy.toFixed(3) + "deg");
+    }
+
+    if (storyArt && !reduceMotion.matches) {
+      storyRx += (storyTargetRx - storyRx) * k;
+      storyRy += (storyTargetRy - storyRy) * k;
+      storySy += (storyTargetSy - storySy) * k;
+      storySs += (storyTargetSs - storySs) * k;
+      if (Math.abs(storyTargetRx - storyRx) < 0.01) storyRx = storyTargetRx;
+      else needMore = true;
+      if (Math.abs(storyTargetRy - storyRy) < 0.01) storyRy = storyTargetRy;
+      else needMore = true;
+      if (Math.abs(storyTargetSy - storySy) < 0.05) storySy = storyTargetSy;
+      else needMore = true;
+      if (Math.abs(storyTargetSs - storySs) < 0.0004) storySs = storyTargetSs;
+      else needMore = true;
+      storyArt.style.setProperty("--rx", storyRx.toFixed(3) + "deg");
+      storyArt.style.setProperty("--ry", storyRy.toFixed(3) + "deg");
+      storyArt.style.setProperty("--sy", storySy.toFixed(2) + "px");
+      storyArt.style.setProperty("--ss", storySs.toFixed(4));
     }
 
     if (needMore) requestAnimationFrame(frame);
@@ -144,6 +192,28 @@
     });
   }
 
+  if (storyVisual && storyArt && finePointer.matches) {
+    storyVisual.addEventListener("pointermove", function (e) {
+      if (reduceMotion.matches) return;
+      var rect = storyVisual.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      var nx = (e.clientX - rect.left) / rect.width - 0.5;
+      var ny = (e.clientY - rect.top) / rect.height - 0.5;
+      storyHover = true;
+      storyTargetRx = -ny * 8.5;
+      storyTargetRy = nx * 10.5;
+      storyArt.style.setProperty("--mx", ((nx + 0.5) * 100).toFixed(1) + "%");
+      storyArt.style.setProperty("--my", ((ny + 0.5) * 100).toFixed(1) + "%");
+      storyVisual.classList.add("is-hover");
+      request();
+    });
+    storyVisual.addEventListener("pointerleave", function () {
+      storyHover = false;
+      storyVisual.classList.remove("is-hover");
+      request();
+    });
+  }
+
   window.addEventListener("scroll", request, { passive: true });
   window.addEventListener("resize", request);
   if (staticExplode.addEventListener) {
@@ -151,17 +221,19 @@
     reduceMotion.addEventListener("change", setMode);
   }
 
-  // Progressive copy-to-clipboard for Quick Start terminal cards.
+  // Progressive copy-to-clipboard for Quick Start terminal cards (supports localized data-copied).
   var copyButtons = Array.prototype.slice.call(document.querySelectorAll(".qs-copy"));
   copyButtons.forEach(function (btn) {
+    var defaultLabel = btn.getAttribute("data-copy-label") || btn.textContent || "Copy";
+    var copiedLabel = btn.getAttribute("data-copied") || "Copied";
     btn.addEventListener("click", function () {
       var text = btn.getAttribute("data-copy") || "";
       if (!text) return;
       var finish = function () {
-        btn.textContent = "Copied";
+        btn.textContent = copiedLabel;
         btn.classList.add("is-copied");
         window.setTimeout(function () {
-          btn.textContent = "Copy";
+          btn.textContent = defaultLabel;
           btn.classList.remove("is-copied");
         }, 1600);
       };
