@@ -203,9 +203,17 @@ jobs:
 
       - name: Install nfpm
         if: matrix.build_packages
-        uses: goreleaser/nfpm-action@v2
-        with:
-          version: latest
+        shell: bash
+        run: |
+          NFPM_VER="2.41.3"
+          case "${{ matrix.nfpm_arch }}" in
+            amd64) ARCH="x86_64" ;;
+            arm64) ARCH="arm64" ;;
+            *) echo "unsupported arch: ${{ matrix.nfpm_arch }}" && exit 1 ;;
+          esac
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VER}/nfpm_${NFPM_VER}_Linux_${ARCH}.tar.gz" \
+            | tar -xz -C /usr/local/bin nfpm
+          nfpm --version
 
       - name: Build .deb and .rpm packages with nfpm
         if: matrix.build_packages
