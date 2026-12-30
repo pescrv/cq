@@ -58,13 +58,13 @@
     request();
   }
 
-  // Per-step 3D camera zoom & pan targets so every UI layer fills the screen clearly
+  // Per-step 3D camera zoom & pan targets (kept clear of the left text column)
   var STEP_CAMERAS = {
-    spectrum:  { x: "3%",   y: "4%",   s: 1.24, rx: "18deg", rz: "-8deg" },
-    bandplan:  { x: "2%",   y: "18%",  s: 1.38, rx: "16deg", rz: "-6deg" },
-    inspector: { x: "-26%", y: "4%",   s: 1.44, rx: "14deg", rz: "-5deg" },
-    statusbar: { x: "0%",   y: "-20%", s: 1.36, rx: "14deg", rz: "-4deg" },
-    decoders:  { x: "0%",   y: "2%",   s: 1.30, rx: "14deg", rz: "-5deg" }
+    spectrum:  { x: "2%",  y: "3%",   s: 1.16, rx: "20deg", rz: "-8deg" },
+    bandplan:  { x: "2%",  y: "14%",  s: 1.24, rx: "18deg", rz: "-6deg" },
+    inspector: { x: "-8%", y: "3%",   s: 1.22, rx: "16deg", rz: "-5deg" },
+    statusbar: { x: "0%",  y: "-16%", s: 1.22, rx: "16deg", rz: "-4deg" },
+    decoders:  { x: "0%",  y: "2%",   s: 1.18, rx: "16deg", rz: "-5deg" }
   };
 
   function applyCamera(name) {
