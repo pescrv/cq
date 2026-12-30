@@ -4,18 +4,18 @@ Thin **Tauri v2 + React 19 + TypeScript** desktop client for [`cq-sentinel serve
 
 - **License:** `AGPL-3.0-or-later`
 - **Architecture:** Daemon + thin client. SDR hardware access, `DeviceArbiter` leases, DSP, `rigctl` (`:4532`), and WebSocket streaming (`:5259`) live in `cq-sentinel`.
-- **Safety defaults:** Loopback-only (`127.0.0.1`), RX-only (no `--allow-loopback-tx` in capabilities). The UI draws only what the daemon sends; if the daemon runs without `--device`, that is **simulator data**.
+- **Safety defaults:** Loopback-only (`127.0.0.1`), RX-only (no `--allow-loopback-tx` in capabilities). The UI draws only what the daemon sends; `serve` requires `--device` (pass `--device sim` explicitly for simulated IQ).
 
-## Current status (`89fced2`)
+## Current status (2026-12-30)
 
-| Feature | State | Evidence ([audit](../../docs/qa/WAVE_1_31_AUDIT.md)) |
+| Feature | State | Notes |
 | :--- | :--- | :--- |
-| Waterfall, meters | **Partial** | RF with `--device`; falls behind real time on `rtl_tcp` (A7) |
-| Audio | **Not yet** | `serve` sends zeros (A1) |
-| Activity tabs (Planes, Ships, APRS) | **Partial** | Run against `serve` with synthesized signals on a fake `rtl_tcp`; not yet on the air |
-| Image panel | **Not yet** | `SIMG` is a fixed grey tile (A14) |
-| Recording, replay, source selection | **Not yet** | Flags only (A3) |
-| Desktop bundle | **Not yet** | Native Tauri bundling pending. The sidecar is spawned without `--device`, so it uses the simulator |
+| Waterfall, meters, audio | **Works** | Live `SFFT`, `SMTR`, and 48 kHz `SAUD` from `cq-sentinel serve` (4.5 h soak on RTL-SDR Blog V4 via `rtl_tcp`, 0 dropped blocks) |
+| Activity tabs & decoders | **ADS-B works on air** | Other decoders verified on generated/recorded signals (see root [`README.md`](../../README.md#current-status)) |
+| Image panel (`SIMG`) | **Works on replay** | Meteor-M LRPT strips streamed live from `serve`; tested by replaying a real pass through a fake `rtl_tcp` |
+| Recording, replay, source select | **Works on generated signals** | Real WAV/SigMF files finalized on SIGTERM / Ctrl-C |
+| UI levels & mobile Settings | **Works** | `Simple`, `Full` (Pro), and `Field` (mobile/tablet touch) with explicit `⚙` Settings trigger, Theme/Light mode, QTH, Language, and Diagnostics |
+| Desktop bundle | **Not yet** | Native Tauri bundling pending |
 
 ## Activities
 

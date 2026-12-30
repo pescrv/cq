@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-26
 - **Baseline commit:** `23f499e` (`main`)
-- **Target host:** Bazzite (`pablo@192.0.2.20`, Linux `x86_64`)
+- **Target host:** Bazzite (`<user>@<tailscale-host>`, Linux `x86_64`)
 - **Toolchain:** `rustc 1.100.1`
 - **Physical SDR hardware:** `RTLSDRBlog, Blog V4L, SN: 00000001` (`0bda:2838`)
 
