@@ -14,8 +14,8 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=20261230c">
-  <script src="/app.js?v=20261230c" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20261230d">
+  <script src="/app.js?v=20261230d" defer></script>
 
   <!-- Open Graph -->
   <meta property="og:type" content="website">
@@ -289,64 +289,35 @@
     </section>
 
     <!-- 3. Three Ways to Tune -->
-    <section class="modes" id="modes" aria-labelledby="modes-h">
-      <div class="modes-head">
-        <h2 id="modes-h">Three ways to tune.</h2>
-        <p>Switch layouts anytime &mdash; all connected to the same live radio.</p>
-      </div>
-      <div class="modes-strip">
-        <figure class="mode-card">
-          <div class="mode-media">
-            <img
-              src="/assets/shots/full-default-1x.webp"
-              width="1440"
-              height="900"
-              loading="lazy"
-              alt="CQ Studio Full desktop mode with live spectrum, waterfall, quick-jump overview bar, and full radio controls"
-            >
+    <section class="modes modes-morph" id="modes" aria-labelledby="modes-h">
+      <div class="modes-pin">
+        <div class="modes-morph-head">
+          <div class="modes-morph-title">
+            <h2 id="modes-h">Three ways to tune.</h2>
+            <p>Switch layouts anytime &mdash; all connected to the same live radio.</p>
           </div>
-          <figcaption>
-            <h3>Full</h3>
-            <p>Complete controls, meters, and decoders for desktop listening.</p>
-          </figcaption>
-        </figure>
+          <div class="mode-pills" role="tablist" aria-label="CQ Studio layout modes">
+            <span class="mode-pill-thumb" aria-hidden="true"></span>
+            <button type="button" class="mode-pill on" data-mode="0" role="tab" aria-selected="true">Full</button>
+            <button type="button" class="mode-pill" data-mode="1" role="tab" aria-selected="false">Simple</button>
+            <button type="button" class="mode-pill" data-mode="2" role="tab" aria-selected="false">Field</button>
+          </div>
+        </div>
 
-        <figure class="mode-card">
-          <div class="mode-media">
-            <img
-              src="/assets/shots/simple-radio.webp"
-              width="1440"
-              height="900"
-              loading="lazy"
-              alt="CQ Studio Simple mode with a clean spectrum display, large frequency readout, and one-click presets"
-            >
+        <div class="morph-stage">
+          <div class="morph-frame" data-active-mode="0">
+            <div class="morph-island" aria-hidden="true"></div>
+            <img class="morph-img on" data-mode-img="0" src="/assets/shots/full-default-1x.webp" width="1440" height="900" loading="lazy" alt="CQ Studio Full desktop mode with live spectrum, waterfall, quick-jump overview bar, and full radio controls">
+            <img class="morph-img" data-mode-img="1" src="/assets/shots/simple-radio.webp" width="1440" height="900" loading="lazy" alt="CQ Studio Simple mode with a clean spectrum display, large frequency readout, and one-click presets">
+            <img class="morph-img" data-mode-img="2" src="/assets/shots/field-phone.webp" width="780" height="1688" loading="lazy" alt="CQ Studio Field mode on a phone showing live spectrum, waterfall, large touch buttons, and bottom navigation tabs">
           </div>
-          <figcaption>
-            <h3>Simple</h3>
-            <p>Clean, distraction-free view for everyday listening and presets.</p>
-          </figcaption>
-        </figure>
+        </div>
 
-        <figure class="mode-card">
-          <div class="mode-media mode-media-field">
-            <div class="phone-frame" aria-hidden="false">
-              <div class="phone-screen">
-                <div class="phone-island" aria-hidden="true"></div>
-                <img
-                  src="/assets/shots/field-phone.webp"
-                  width="780"
-                  height="1688"
-                  loading="lazy"
-                  alt="CQ Studio Field mode on a phone showing live spectrum, waterfall, large touch buttons, and bottom navigation tabs"
-                >
-              </div>
-            </div>
-          </div>
-          <figcaption>
-            <h3>Field</h3>
-            <p>Big touch controls for phones and handhelds, with controller support.</p>
-          </figcaption>
-        </figure>
+        <div class="morph-captions" aria-live="polite">
+          <p class="morph-cap on" data-mode-cap="0"><strong>Full</strong> &mdash; Complete controls, meters, and decoders for desktop listening.</p>
+          <p class="morph-cap" data-mode-cap="1"><strong>Simple</strong> &mdash; Clean, distraction-free view for everyday listening and presets.</p>
+          <p class="morph-cap" data-mode-cap="2"><strong>Field</strong> &mdash; Big touch controls for phones and handhelds, with controller support.</p>
+        </div>
       </div>
     </section>
 

@@ -749,11 +749,12 @@ body.home {
   --z: 0;
   transform:
     perspective(2600px)
-    translate(calc(var(--e) * var(--w) * -0.01), calc(var(--e) * var(--w) * 0.055))
-    rotateX(calc(var(--e) * 52deg))
-    rotateZ(calc(var(--e) * -34deg))
-    scale(calc(1 - var(--e) * 0.1))
+    translate(calc(var(--e) * var(--w) * -0.01 + var(--cam-x, 0px)), calc(var(--e) * var(--w) * 0.055 + var(--cam-y, 0px)))
+    rotateX(calc(var(--e) * var(--cam-rx, 52deg)))
+    rotateZ(calc(var(--e) * var(--cam-rz, -34deg)))
+    scale(calc((1 - var(--e) * 0.1) * var(--cam-s, 1)))
     translateZ(calc(var(--e) * var(--z) * var(--w) / 1000));
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.4s ease;
 }
 
 .plate {
@@ -903,7 +904,226 @@ body.home {
   opacity: 1;
 }
 
-/* 3. Three Ways to Tune */
+/* --- Scroll-Driven Morphing #modes Showcase (Full -> Simple -> Field) --- */
+.modes-morph {
+  position: relative;
+  padding: 0;
+  background: #000;
+}
+
+.js .modes-morph {
+  height: 300vh;
+}
+
+.modes-pin {
+  padding: clamp(90px, 11vw, 150px) var(--gut) clamp(60px, 8vw, 110px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(22px, 3vw, 38px);
+}
+
+.js .modes-pin {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100svh;
+  padding: calc(var(--bar) + 22px) var(--gut) 28px;
+  justify-content: center;
+  overflow: clip;
+}
+
+.modes-morph-head {
+  width: 100%;
+  max-width: 1120px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px 28px;
+}
+
+.modes-morph-title h2 {
+  font-size: clamp(32px, 4.4vw, 60px);
+}
+
+.modes-morph-title p {
+  margin-top: 8px;
+  color: var(--dim);
+  font-size: clamp(16px, 1.35vw, 20px);
+}
+
+.mode-pills {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.mode-pill-thumb {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px) / 3);
+  border-radius: 999px;
+  background: var(--amber);
+  transform: translateX(calc(var(--mode-idx, 0) * 100%));
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.mode-pill {
+  position: relative;
+  z-index: 1;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font: 600 13px/1 var(--sans);
+  padding: 10px 20px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.3s ease;
+}
+
+.mode-pill.on {
+  color: #0b0d10;
+}
+
+.morph-stage {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  flex: 1 1 auto;
+  max-height: min(62vh, 590px);
+}
+
+.morph-frame {
+  position: relative;
+  width: min(88vw, 900px);
+  aspect-ratio: 16 / 10;
+  max-height: 100%;
+  border-radius: 16px;
+  background: #0a0d11;
+  overflow: hidden;
+  box-shadow: 0 36px 90px rgba(0, 0, 0, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  transition:
+    width 0.72s cubic-bezier(0.22, 1, 0.36, 1),
+    aspect-ratio 0.72s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.72s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.6s ease;
+}
+
+.morph-frame[data-active-mode="1"] {
+  width: min(84vw, 840px);
+  border-radius: 18px;
+  box-shadow: 0 36px 90px rgba(0, 0, 0, 0.85), inset 0 0 0 1px rgba(232, 156, 48, 0.34);
+}
+
+.morph-frame[data-active-mode="2"] {
+  width: min(62vw, 272px);
+  aspect-ratio: 9 / 19.3;
+  border-radius: 36px;
+  box-shadow:
+    0 40px 100px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 3px #1e242c,
+    0 0 0 2px rgba(255, 255, 255, 0.16);
+}
+
+.morph-island {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  width: 74px;
+  height: 19px;
+  border-radius: 999px;
+  background: #000;
+  transform: translateX(-50%) scale(0.4);
+  opacity: 0;
+  z-index: 4;
+  pointer-events: none;
+  transition: opacity 0.4s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.morph-frame[data-active-mode="2"] .morph-island {
+  opacity: 1;
+  transform: translateX(-50%) scale(1);
+}
+
+.morph-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  opacity: 0;
+  transform: scale(1.03);
+  transition: opacity 0.5s ease, transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.morph-img.on {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.morph-captions {
+  position: relative;
+  min-height: 2.6em;
+  width: 100%;
+  max-width: 680px;
+  text-align: center;
+}
+
+.morph-cap {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  color: var(--dim);
+  font-size: clamp(15px, 1.3vw, 18px);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.4s ease, transform 0.45s ease;
+  pointer-events: none;
+}
+
+.morph-cap strong {
+  color: var(--ink);
+}
+
+.morph-cap.on {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (max-width: 900px) {
+  .js .modes-morph {
+    height: 260vh;
+  }
+  .modes-morph-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+  }
+  .mode-pill {
+    padding: 9px 16px;
+    font-size: 12px;
+  }
+  .morph-frame[data-active-mode="2"] {
+    width: min(56vw, 224px);
+    border-radius: 30px;
+  }
+  .morph-captions {
+    text-align: left;
+  }
+}
 .modes {
   padding: clamp(110px, 13vw, 200px) var(--gut) 0;
   background: #000;
@@ -1677,8 +1897,8 @@ body.home {
   }
 
   /* Active pinned 3D scroll-exploded stage on mobile too */
-  .bar-nav a[href="#sentinel"],
-  .bar-nav a[href="#quickstart"] {
+  header nav a[href="#sentinel"],
+  header nav a[href="#quickstart"] {
     display: none;
   }
 

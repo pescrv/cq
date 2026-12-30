@@ -58,6 +58,33 @@
     request();
   }
 
+  // Per-step 3D camera zoom & pan targets so every UI layer fills the screen clearly
+  var STEP_CAMERAS = {
+    spectrum:  { x: "3%",   y: "4%",   s: 1.24, rx: "18deg", rz: "-8deg" },
+    bandplan:  { x: "2%",   y: "18%",  s: 1.38, rx: "16deg", rz: "-6deg" },
+    inspector: { x: "-26%", y: "4%",   s: 1.44, rx: "14deg", rz: "-5deg" },
+    statusbar: { x: "0%",   y: "-20%", s: 1.36, rx: "14deg", rz: "-4deg" },
+    decoders:  { x: "0%",   y: "2%",   s: 1.30, rx: "14deg", rz: "-5deg" }
+  };
+
+  function applyCamera(name) {
+    if (!stage) return;
+    var cam = name && STEP_CAMERAS[name];
+    if (!cam) {
+      stage.style.removeProperty("--cam-x");
+      stage.style.removeProperty("--cam-y");
+      stage.style.removeProperty("--cam-s");
+      stage.style.removeProperty("--cam-rx");
+      stage.style.removeProperty("--cam-rz");
+      return;
+    }
+    stage.style.setProperty("--cam-x", cam.x);
+    stage.style.setProperty("--cam-y", cam.y);
+    stage.style.setProperty("--cam-s", String(cam.s));
+    stage.style.setProperty("--cam-rx", cam.rx);
+    stage.style.setProperty("--cam-rz", cam.rz);
+  }
+
   function setActive(i) {
     if (i === active) return;
     active = i;
@@ -65,6 +92,7 @@
     steps.forEach(function (li, n) { li.classList.toggle("on", n === i); });
     layers.forEach(function (el) { el.classList.toggle("on", el.getAttribute("data-layer") === name); });
     if (win) win.classList.toggle("focus", i >= 0);
+    applyCamera(name);
   }
 
   function measure() {
@@ -396,6 +424,53 @@
 
   window.addEventListener("scroll", requestExtra, { passive: true });
   window.addEventListener("resize", requestExtra);
+
+  // --- Scroll-driven morphing #modes switcher (Full -> Simple -> Field) ---
+  var modesMorph = document.querySelector(".modes-morph");
+  var morphFrame = document.querySelector(".morph-frame");
+  var modePillsWrap = document.querySelector(".mode-pills");
+  var modePills = Array.prototype.slice.call(document.querySelectorAll(".mode-pill"));
+  var modeImgs = Array.prototype.slice.call(document.querySelectorAll(".morph-img"));
+  var modeCaps = Array.prototype.slice.call(document.querySelectorAll(".morph-cap"));
+  var activeModeIdx = 0;
+
+  function setModeIdx(idx) {
+    if (idx === activeModeIdx && morphFrame && morphFrame.getAttribute("data-active-mode") === String(idx)) return;
+    activeModeIdx = idx;
+    if (morphFrame) morphFrame.setAttribute("data-active-mode", String(idx));
+    if (modePillsWrap) modePillsWrap.style.setProperty("--mode-idx", String(idx));
+    modePills.forEach(function (b, n) {
+      var on = n === idx;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    modeImgs.forEach(function (im, n) { im.classList.toggle("on", n === idx); });
+    modeCaps.forEach(function (cp, n) { cp.classList.toggle("on", n === idx); });
+  }
+
+  function updateModesMorph() {
+    if (!modesMorph || staticExplode.matches) return;
+    var mr = modesMorph.getBoundingClientRect();
+    var scrollable = Math.max(1, mr.height - window.innerHeight);
+    var p = clamp(-mr.top / scrollable);
+    var idx = p < 0.34 ? 0 : (p < 0.68 ? 1 : 2);
+    setModeIdx(idx);
+  }
+
+  modePills.forEach(function (btn, idx) {
+    btn.addEventListener("click", function () {
+      setModeIdx(idx);
+      if (!modesMorph || staticExplode.matches) return;
+      var scrollable = Math.max(1, modesMorph.offsetHeight - window.innerHeight);
+      var share = idx === 0 ? 0.12 : (idx === 1 ? 0.50 : 0.88);
+      var top = modesMorph.getBoundingClientRect().top + window.scrollY + scrollable * share;
+      window.scrollTo({ top: top, behavior: "smooth" });
+    });
+  });
+
+  window.addEventListener("scroll", updateModesMorph, { passive: true });
+  window.addEventListener("resize", updateModesMorph);
+  updateModesMorph();
 
   setMode();
   requestExtra();
