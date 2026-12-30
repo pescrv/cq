@@ -2,43 +2,43 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
-    <loc>https://cqradio.dev/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://cqradio.dev/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://cqradio.dev/es/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://cqradio.dev/"/>
+    <loc>https://cqradio.app/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://cqradio.app/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://cqradio.app/es/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://cqradio.app/"/>
     <lastmod>2026-12-30</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://cqradio.dev/es/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://cqradio.dev/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://cqradio.dev/es/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://cqradio.dev/"/>
+    <loc>https://cqradio.app/es/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://cqradio.app/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://cqradio.app/es/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://cqradio.app/"/>
     <lastmod>2026-12-30</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://cqradio.dev/docs/</loc>
+    <loc>https://cqradio.app/docs/</loc>
     <lastmod>2026-12-30</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://cqradio.dev/docs/quickstart-blog-v4.html</loc>
+    <loc>https://cqradio.app/docs/quickstart-blog-v4.html</loc>
     <lastmod>2026-12-30</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://cqradio.dev/docs/hardware-matrix.html</loc>
+    <loc>https://cqradio.app/docs/hardware-matrix.html</loc>
     <lastmod>2026-12-30</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://cqradio.dev/docs/mcp-safety.html</loc>
+    <loc>https://cqradio.app/docs/mcp-safety.html</loc>
     <lastmod>2026-12-30</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>
