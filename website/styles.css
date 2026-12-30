@@ -520,39 +520,39 @@ body.home {
   mix-blend-mode: screen;
 }
 
-/* Propagating radio wavefront arcs from the satellite nose probe (963,200) toward the antenna tip (535,363) */
-.story-wave {
-  transform-box: fill-box;
-  transform-origin: center;
+/* Realistic concentric spherical RF wavefront arcs propagating from (0,0) in local satellite→antenna frame */
+.rf-wave {
+  transform-origin: 0px 0px;
   opacity: 0;
+  vector-effect: non-scaling-stroke;
   will-change: transform, opacity;
-  animation: story-wave-travel 3.4s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+  animation: rf-wave-expand 4.2s linear infinite;
 }
 
-.story-wave-1 { animation-delay: 0s; }
-.story-wave-2 { animation-delay: -0.68s; }
-.story-wave-3 { animation-delay: -1.36s; }
-.story-wave-4 { animation-delay: -2.04s; }
-.story-wave-5 { animation-delay: -2.72s; }
+.rf-wave-1 { animation-delay: 0s; }
+.rf-wave-2 { animation-delay: -0.7s; }
+.rf-wave-3 { animation-delay: -1.4s; }
+.rf-wave-4 { animation-delay: -2.1s; }
+.rf-wave-5 { animation-delay: -2.8s; }
+.rf-wave-6 { animation-delay: -3.5s; }
 
-@keyframes story-wave-travel {
+@keyframes rf-wave-expand {
   0% {
     opacity: 0;
-    transform: translate(0px, 0px) scale(0.45);
+    transform: scale(0.05);
   }
-  16% {
-    opacity: 0.96;
+  10% {
+    opacity: 0.92;
   }
-  55% {
-    opacity: 0.85;
-    transform: translate(-215px, 68px) scale(2.15);
+  42% {
+    opacity: 0.56;
   }
-  88% {
-    opacity: 0.42;
+  78% {
+    opacity: 0.24;
   }
   100% {
     opacity: 0;
-    transform: translate(-418px, 160px) scale(3.15);
+    transform: scale(1.04);
   }
 }
 
@@ -1455,9 +1455,9 @@ body.home {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .story-wave {
+  .rf-wave {
     animation: none !important;
-    opacity: 0.35 !important;
+    opacity: 0.30 !important;
   }
   .download-art img,
   .mode-card,
