@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CLI &amp; Serve Reference &mdash; CQ Docs</title>
+  <meta name="description" content="Complete CLI reference for cq-sentinel v0.1.0-alpha.1: commands, SI frequency suffixes, environment variables, SigMF recordings, rigctl compatibility, and SHA256SUMS verification.">
+  <link rel="canonical" href="https://cqradio.app/docs/cli-reference.html">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="CQ">
+  <meta property="og:title" content="CLI &amp; Serve Reference — CQ Docs">
+  <meta property="og:description" content="Reference for every cq-sentinel subcommand, environment variable, download artifact, and SHA256SUMS check in v0.1.0-alpha.1.">
+  <meta property="og:url" content="https://cqradio.app/docs/cli-reference.html">
+  <meta property="og:image" content="https://cqradio.app/assets/shots/full-default-1x.png">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/">
+        <img src="/assets/cq-mark.svg" alt="CQ logo mark" width="28" height="28">
+        <span>CQ</span>
+        <span class="brand-domain">cqradio.app</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="/#story">Story</a>
+        <a href="/#studio">Studio</a>
+        <a href="/#sentinel">Sentinel</a>
+        <a href="/#quickstart">Quick Start</a>
+        <a href="/docs/" aria-current="page">Docs</a>
+        <a href="https://github.com/pescrv/cq">GitHub</a>
+        <a href="/#download" class="nav-release">v0.1.0-alpha.1</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container docs-layout">
+    <aside class="docs-sidebar" aria-label="Docs navigation">
+      <h4>Guides</h4>
+      <ul>
+        <li><a href="/docs/">Overview</a></li>
+        <li><a href="/docs/quickstart-blog-v4.html">Quickstart: Blog V4</a></li>
+        <li><a href="/docs/studio-guide.html">CQ Studio Guide</a></li>
+        <li><a href="/docs/cli-reference.html" aria-current="page">CLI &amp; Serve Reference</a></li>
+        <li><a href="/docs/hardware-matrix.html">Hardware Matrix</a></li>
+        <li><a href="/docs/mcp-safety.html">MCP Safety</a></li>
+      </ul>
+      <h4>On this page</h4>
+      <ul>
+        <li><a href="#install">Download &amp; Verify</a></li>
+        <li><a href="#commands">Commands</a></li>
+        <li><a href="#si">SI Frequency Suffixes</a></li>
+        <li><a href="#env">Environment Variables</a></li>
+        <li><a href="#sigmf">SigMF Recordings</a></li>
+      </ul>
+    </aside>
+
+    <article class="doc-article">
+      <h1>CLI &amp; Serve Reference</h1>
+      <p>
+        <code>cq-sentinel</code> is a single native Rust binary containing the SDR engine, decoders, WebSocket server
+        for CQ Studio, <code>rigctl</code> TCP compatibility, and the receive-only MCP server.
+      </p>
+
+      <h2 id="install">Download &amp; Verify (<code>v0.1.0-alpha.1</code>)</h2>
+      <p>Download the release archive for your platform from <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1</a> and verify its checksum before installing:</p>
+      <pre><code>sha256sum -c --ignore-missing SHA256SUMS</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Platform</th><th>Published Asset</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td>Linux <code>x86_64</code></td><td><code>.tar.gz</code>, <code>.deb</code>, <code>.rpm</code></td><td><code>.deb</code>/<code>.rpm</code> include udev rules, DVB blacklist, and systemd unit.</td></tr>
+            <tr><td>Linux <code>arm64</code></td><td><code>.tar.gz</code>, <code>.deb</code>, <code>.rpm</code></td><td>Raspberry Pi 4 / 5 (64-bit OS) and ARM64 servers.</td></tr>
+            <tr><td>macOS Apple Silicon</td><td><code>aarch64-apple-darwin.tar.gz</code></td><td>Unsigned preview build (<code>macos-15</code>).</td></tr>
+            <tr><td>Windows <code>x64</code></td><td><code>x86_64-pc-windows-msvc.zip</code></td><td>Install WinUSB via Zadig for RTL-SDR dongles.</td></tr>
+            <tr><td>Any (from source)</td><td><code>cargo build --release -p cq-sentinel</code></td><td>Requires Rust stable (and <code>pkg-config</code> + <code>libusb-1.0-0-dev</code> on Linux for optional C backends).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="commands">Core Commands</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Command</th><th>Purpose</th><th>Example</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><code>doctor</code></td>
+              <td>Check OS, udev rules, DVB blacklist, and internal engine self-tests.</td>
+              <td><code>cq-sentinel doctor --json</code></td>
+            </tr>
+            <tr>
+              <td><code>spectrum</code></td>
+              <td>Capture a quick FFT snapshot with peak/floor measurements.</td>
+              <td><code>cq-sentinel spectrum --freq 100M --json</code></td>
+            </tr>
+            <tr>
+              <td><code>scan</code></td>
+              <td>Sweep a frequency range and report active carriers.</td>
+              <td><code>cq-sentinel scan --start 144M --end 146M --json</code></td>
+            </tr>
+            <tr>
+              <td><code>decode</code></td>
+              <td>List decoders (<code>--list</code>) or run one live or on a recorded file.</td>
+              <td><code>cq-sentinel decode --decoder adsb --freq 1090M</code></td>
+            </tr>
+            <tr>
+              <td><code>tune</code></td>
+              <td>Demodulate voice audio (NFM, WFM, AM, USB, LSB, CW) to WAV.</td>
+              <td><code>cq-sentinel tune --freq 145.775M --mode nfm --output out.wav</code></td>
+            </tr>
+            <tr>
+              <td><code>record</code></td>
+              <td>Write standard SigMF v1.0.0 I/Q recordings with metadata.</td>
+              <td><code>cq-sentinel record --freq 144.8M --duration 30 --output capture</code></td>
+            </tr>
+            <tr>
+              <td><code>sat</code></td>
+              <td>Predict upcoming satellite passes from a TLE file and observer QTH.</td>
+              <td><code>cq-sentinel sat --tle weather.txt --lat 40.42 --lon -3.70 --hours 48 --json</code></td>
+            </tr>
+            <tr>
+              <td><code>weak</code></td>
+              <td>Detect weak narrowband carriers inside a SigMF recording.</td>
+              <td><code>cq-sentinel weak --input carrier.sigmf-data --span 5k --json</code></td>
+            </tr>
+            <tr>
+              <td><code>watch</code></td>
+              <td>Monitor frequencies continuously and log activity events (requires explicit receiver or <code>--device sim</code>).</td>
+              <td><code>cq-sentinel watch --device sim --freq 145.5M</code></td>
+            </tr>
+            <tr>
+              <td><code>serve</code></td>
+              <td>Run the always-on daemon serving CQ Studio (WS <code>:5259</code>), <code>rigctl</code> (TCP <code>:4532</code>), and MCP clients.</td>
+              <td><code>cq-sentinel serve --port 5259 --freq 145.5M</code></td>
+            </tr>
+            <tr>
+              <td><code>mcp</code></td>
+              <td>Expose curated RX-only tools over stdio JSON-RPC 2.0 or authenticated Streamable HTTP (<code>--http</code>).</td>
+              <td><code>cq-sentinel mcp</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="si">SI Frequency Suffixes</h2>
+      <p>All frequency and bandwidth flags accept plain Hz or case-insensitive SI suffixes:</p>
+      <pre><code>1090M   = 1,090,000,000 Hz (ADS-B)
+144.8M  =   144,800,000 Hz (APRS EU)
+137.9M  =   137,900,000 Hz (Meteor-M2 LRPT)
+12.5k   =        12,500 Hz (NFM channel bandwidth)
+5k      =         5,000 Hz</code></pre>
+
+      <h2 id="env">Environment Variables</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Effect</th></tr></thead>
+          <tbody>
+            <tr><td><code>CQ_AUTODETECT</code></td><td><code>1</code></td><td>Set to <code>0</code> to disable automatic RTL-SDR USB probing on one-shot CLI commands.</td></tr>
+            <tr><td><code>CQ_SERVE_TOKEN</code></td><td>unset</td><td>Bearer token required when binding <code>cq-sentinel serve</code> to non-loopback addresses.</td></tr>
+            <tr><td><code>CQ_MCP_TOKEN</code></td><td>unset</td><td>Mandatory Bearer token (&ge;16 chars) for <code>cq-sentinel mcp --http</code>. Keep separate from <code>CQ_SERVE_TOKEN</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="sigmf">SigMF v1.0.0 Recordings</h2>
+      <p>
+        Every capture created by <code>cq-sentinel record</code> (or CQ Studio&rsquo;s System tab) writes a standard
+        <code>.sigmf-data</code> + <code>.sigmf-meta</code> pair including <code>core:datetime</code> and
+        <code>core:hw</code>. Replay any recording offline with:
+      </p>
+      <pre><code>cq-sentinel serve --device sigmf://capture.sigmf-meta --loop --port 5259
+cq-sentinel decode --decoder meteor-lrpt --input capture.sigmf-data</code></pre>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div><strong>CQ</strong> &middot; <code>cqradio.app</code> &middot; <code>v0.1.0-alpha.1</code> &middot; 73 de <strong>EA4JGC</strong></div>
+      <div class="footer-links">
+        <a href="/docs/studio-guide.html">&larr; CQ Studio Guide</a>
+        <a href="/docs/hardware-matrix.html">Next: Hardware Matrix &rarr;</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

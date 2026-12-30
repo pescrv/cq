@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CQ Studio Guide &mdash; CQ Docs</title>
+  <meta name="description" content="Complete user guide to CQ Studio: Full, Simple, and Field layouts, drag-and-pan spectrum, cursor-anchored zoom, 3x Fs minimap, decoders, maps, shortcuts, and themes.">
+  <link rel="canonical" href="https://cqradio.app/docs/studio-guide.html">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="CQ">
+  <meta property="og:title" content="CQ Studio Guide — CQ Docs">
+  <meta property="og:description" content="How to use CQ Studio Full, Simple, and Field layouts, spectrum zoom/pan, decoders, unified map, history, and remote Raspberry Pi streaming.">
+  <meta property="og:url" content="https://cqradio.app/docs/studio-guide.html">
+  <meta property="og:image" content="https://cqradio.app/assets/shots/full-default-1x.png">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/">
+        <img src="/assets/cq-mark.svg" alt="CQ logo mark" width="28" height="28">
+        <span>CQ</span>
+        <span class="brand-domain">cqradio.app</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="/#story">Story</a>
+        <a href="/#studio">Studio</a>
+        <a href="/#sentinel">Sentinel</a>
+        <a href="/#quickstart">Quick Start</a>
+        <a href="/docs/" aria-current="page">Docs</a>
+        <a href="https://github.com/pescrv/cq">GitHub</a>
+        <a href="/#download" class="nav-release">v0.1.0-alpha.1</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container docs-layout">
+    <aside class="docs-sidebar" aria-label="Docs navigation">
+      <h4>Guides</h4>
+      <ul>
+        <li><a href="/docs/">Overview</a></li>
+        <li><a href="/docs/quickstart-blog-v4.html">Quickstart: Blog V4</a></li>
+        <li><a href="/docs/studio-guide.html" aria-current="page">CQ Studio Guide</a></li>
+        <li><a href="/docs/cli-reference.html">CLI &amp; Serve Reference</a></li>
+        <li><a href="/docs/hardware-matrix.html">Hardware Matrix</a></li>
+        <li><a href="/docs/mcp-safety.html">MCP Safety</a></li>
+      </ul>
+      <h4>On this page</h4>
+      <ul>
+        <li><a href="#layouts">Three Layouts</a></li>
+        <li><a href="#spectrum">Spectrum &amp; Minimap</a></li>
+        <li><a href="#decoders">Decoders &amp; Map</a></li>
+        <li><a href="#shortcuts">Keyboard Shortcuts</a></li>
+        <li><a href="#remote">Remote Connection</a></li>
+        <li><a href="#themes">Themes &amp; Language</a></li>
+      </ul>
+    </aside>
+
+    <article class="doc-article">
+      <h1>CQ Studio Guide</h1>
+      <p>
+        <strong>CQ Studio</strong> is the web and desktop interface for <strong>CQ Sentinel</strong>. It connects over
+        WebSocket (<code>ws://host:5259</code>) to a single running <code>cq-sentinel serve</code> daemon so you can
+        listen, inspect the spectrum, decode digital modes, and track aircraft or satellites from any browser or screen.
+      </p>
+
+      <h2 id="layouts">Three Layouts, One Live Radio</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Layout</th><th>Best for</th><th>Highlights</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><strong>Full</strong></td>
+              <td>Desktop workstation</td>
+              <td>Digit-scrubbable VFO frequency display, ITU bandplan bar, grab-and-pan spectrum + waterfall, 3&times; Fs panoramic minimap, right Inspector Dock (<code>Radio</code> / <code>Memory</code> / <code>System</code>), Multi-VFO, Decoders rail, Unified Map, History, and 26 px StatusBar.</td>
+            </tr>
+            <tr>
+              <td><strong>Simple</strong></td>
+              <td>Everyday listening</td>
+              <td>Clean spectrum + waterfall, direct tabs for <code>ADS-B</code>, <code>AIS</code>, <code>APRS</code>, and <code>Meteor LRPT</code>, one-click bookmarks, explicit ownership lock banner when a decoder owns the radio, and Inferno/Turbo colormap presets.</td>
+            </tr>
+            <tr>
+              <td><strong>Field</strong></td>
+              <td>Phones &amp; handhelds</td>
+              <td>Large touch targets, simplified tuning buttons, bottom navigation tabs (<code>Tune</code> / <code>Decode</code> / <code>Map</code>), and gamepad/controller support for portable listening.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Switch layouts anytime from the top-right pill bar (<code>Full | Simple | Field</code>) or via URL query parameter (<code>?ui=full</code>, <code>?ui=simple</code>, or <code>?ui=field</code>). Your tuned frequency stays synchronized across all three views.</p>
+
+      <h2 id="spectrum">Spectrum, Waterfall &amp; 3&times; Fs Minimap</h2>
+      <ul>
+        <li><strong>Grab &amp; drag to pan:</strong> Click and drag left/right across the spectrum or waterfall to shift the view immediately. At <code>1.0&times;</code> zoom (or past either edge when zoomed in), dragging seamlessly retunes the receiver center frequency (LO).</li>
+        <li><strong>Cursor-anchored scroll wheel zoom:</strong> Scroll up or down directly over a signal to zoom between <code>1.0&times;</code> and <code>16&times;</code> anchored to the exact frequency under your cursor. Use horizontal scroll or <code>Shift + wheel</code> to pan smoothly.</li>
+        <li><strong>Click to tune:</strong> Short clicks tune the active VFO to the exact clicked frequency; drag the VFO passband marker to fine-tune directly.</li>
+        <li><strong>Interactive 3&times; Fs minimap:</strong> Sitting directly beneath the waterfall in Full mode, the minimap shows the live spectrum trace, visited panoramic trail, bandplan strips, and a draggable/edge-resizable amber viewport lens. Double-click to reset to <code>1.0&times;</code> centered.</li>
+        <li><strong>Display tools:</strong> Toggle <code>Peak</code> hold, <code>Phosphor</code> persistence, <code>Caliper</code> frequency measurement, <code>Auto dB</code> dynamic range, <code>Freeze</code>, and colormaps (<code>Turbo</code>, <code>Inferno</code>, and more).</li>
+      </ul>
+
+      <h2 id="decoders">Decoders, Unified Map &amp; History</h2>
+      <ul>
+        <li><strong>Decoders rail (Full):</strong> Inspect compatibility badges (<code>ON</code>, <code>IN SPAN</code>, <code>RETUNE</code>, <code>OOR</code>) before starting a decoder. Selecting a decoder never retunes unexpectedly; up to <strong>4 in-span decoders</strong> can share the receiver concurrently without stopping audio.</li>
+        <li><strong>Explicit Tune &amp; Decode:</strong> Out-of-span decoders and satellite passes require clicking an explicit button (e.g. <code>Tune 137.900 &amp; Decode LRPT</code>), showing the active radio frequency separately while browsing.</li>
+        <li><strong>Unified Map:</strong> Combines live <code>ADS-B</code> aircraft, <code>AIS</code> vessels, <code>APRS</code> stations, <code>Meteor</code> ground tracks, your QTH marker, and 50/100/200 km range rings with layer toggle pills and a 48-hour pass prediction sidebar.</li>
+        <li><strong>History &amp; Recordings:</strong> Query stored messages, signals, decoded Meteor pictures, honest monitored-vs-unmonitored coverage spans, and server-side <code>.sigmf-meta</code> recordings.</li>
+      </ul>
+
+      <h2 id="shortcuts">Keyboard Shortcuts (Full Mode)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Shortcut</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><code>Ctrl+K</code> / <code>Cmd+K</code></td><td>Open the Command Palette (jump to any frequency, bookmark, decoder, mode, or view).</td></tr>
+            <tr><td><code>Shift+&larr;</code> / <code>Shift+&rarr;</code></td><td>Seek to the previous or next signal peak.</td></tr>
+            <tr><td><code>0</code></td><td>Reset spectrum zoom to <code>1.0&times;</code> centered.</td></tr>
+            <tr><td>Mouse wheel / trackpad</td><td>Zoom smoothly around cursor frequency (no modifier key required).</td></tr>
+            <tr><td><code>Shift + wheel</code></td><td>Pan smoothly left or right across the span and LO.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="remote">Connecting to a Remote Receiver</h2>
+      <p>Run <code>cq-sentinel serve</code> on a Raspberry Pi or home server next to your antenna:</p>
+      <pre><code>export CQ_SERVE_TOKEN="$(openssl rand -hex 24)"
+cq-sentinel serve --host 0.0.0.0 --port 5259 --freq 145.5M --allow-origin https://your-host.example</code></pre>
+      <p>Then open CQ Studio in your browser, enter <code>ws://&lt;host&gt;:5259</code> (or <code>wss://</code> behind a reverse proxy), paste your token if requested, and click <strong>Connect</strong>. Thin-Stream keeps bandwidth around 80&ndash;300 KB/s so it runs smoothly over LAN or VPN links.</p>
+
+      <h2 id="themes">Themes &amp; Language</h2>
+      <p>
+        Open <strong>Settings</strong> to switch between <strong>Dark</strong>, <strong>Light</strong>, classic amber
+        <strong>Yaesu</strong> radio styling, or load a custom CSS theme URL. The interface supports both
+        <strong>English</strong> and <strong>Spanish</strong> (<code>EN</code> / <code>ES</code>).
+      </p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div><strong>CQ</strong> &middot; <code>cqradio.app</code> &middot; <code>v0.1.0-alpha.1</code> &middot; 73 de <strong>EA4JGC</strong></div>
+      <div class="footer-links">
+        <a href="/docs/quickstart-blog-v4.html">&larr; Quickstart</a>
+        <a href="/docs/cli-reference.html">Next: CLI &amp; Serve Reference &rarr;</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

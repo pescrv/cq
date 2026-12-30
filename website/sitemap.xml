@@ -32,6 +32,18 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://cqradio.app/docs/studio-guide.html</loc>
+    <lastmod>2026-12-30</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://cqradio.app/docs/cli-reference.html</loc>
+    <lastmod>2026-12-30</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://cqradio.app/docs/hardware-matrix.html</loc>
     <lastmod>2026-12-30</lastmod>
     <changefreq>monthly</changefreq>

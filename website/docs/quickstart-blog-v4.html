@@ -24,13 +24,13 @@
         <span class="brand-domain">cqradio.app</span>
       </a>
       <nav class="nav" aria-label="Primary">
+        <a href="/#story">Story</a>
         <a href="/#studio">Studio</a>
-        <a href="/#download" class="nav-release">v0.1.0-alpha.1</a>
-        <a href="/#status">Verification</a>
-        <a href="/#cli">CLI &amp; MCP</a>
-        <a href="/#architecture">Architecture</a>
+        <a href="/#sentinel">Sentinel</a>
+        <a href="/#quickstart">Quick Start</a>
         <a href="/docs/" aria-current="page">Docs</a>
         <a href="https://github.com/pescrv/cq">GitHub</a>
+        <a href="/#download" class="nav-release">v0.1.0-alpha.1</a>
       </nav>
     </div>
   </header>
@@ -41,6 +41,8 @@
       <ul>
         <li><a href="/docs/">Overview</a></li>
         <li><a href="/docs/quickstart-blog-v4.html" aria-current="page">Quickstart: Blog V4</a></li>
+        <li><a href="/docs/studio-guide.html">CQ Studio Guide</a></li>
+        <li><a href="/docs/cli-reference.html">CLI &amp; Serve Reference</a></li>
         <li><a href="/docs/hardware-matrix.html">Hardware Matrix</a></li>
         <li><a href="/docs/mcp-safety.html">MCP Safety</a></li>
       </ul>
@@ -91,9 +93,10 @@ sudo update-initramfs -u   # Debian/Ubuntu</code></pre>
 
       <h2>macOS (Apple Silicon &amp; Intel)</h2>
       <p>
-        No DVB kernel extension conflict exists on macOS. Note that <code>v0.1.0-alpha.1</code> macOS archives
-        (built on <code>macos-14</code> / <code>macos-15</code>) are currently <strong>unsigned previews</strong> until Apple
-        Developer ID signing is configured. You can also build locally with Cargo:
+        No DVB kernel extension conflict exists on macOS. <code>v0.1.0-alpha.1</code> ships an unsigned
+        <strong>Apple Silicon (<code>aarch64-apple-darwin</code>)</strong> archive built on <code>macos-15</code>.
+        On Intel Macs, compile locally with Cargo (unsigned previews require removing the quarantine attribute or
+        allowing the binary in System Settings &rarr; Privacy &amp; Security):
       </p>
       <pre><code>system_profiler SPUSBDataType | grep -i -A 6 "RTL"
 xcode-select --install
