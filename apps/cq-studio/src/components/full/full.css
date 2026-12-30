@@ -120,26 +120,82 @@
   color: var(--rf-cyan);
 }
 
+.full-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
 .full-zoom {
   min-width: 44px;
+  text-align: center;
+}
+
+.full-zoom-reset {
+  min-width: 22px;
+  padding-inline: 5px;
 }
 
 .full-stage {
   position: relative;
-  height: clamp(300px, calc(100vh - 230px), 520px);
+  height: clamp(260px, calc(100vh - 270px), 480px);
   overflow: hidden;
   background: var(--scope-bg);
   touch-action: none;
   user-select: none;
 }
 
-.full-stage-live {
+.full-stage-grab {
+  cursor: grab;
+}
+
+.full-stage-grabbing {
+  cursor: grabbing;
+}
+
+.full-stage-caliper {
   cursor: crosshair;
 }
 
 .full-stage canvas {
   position: absolute;
   inset: 0;
+}
+
+/* Interactive bottom panoramic overview minimap */
+.full-minimap {
+  position: relative;
+  flex: none;
+  height: 42px;
+  width: 100%;
+  background: var(--scope-bg);
+  border-top: 1px solid var(--border);
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.full-minimap-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.full-minimap-track {
+  cursor: pointer;
+}
+
+.full-minimap-grab {
+  cursor: grab;
+}
+
+.full-minimap-grabbing {
+  cursor: grabbing;
+}
+
+.full-minimap-resize {
+  cursor: ew-resize;
 }
 
 .full-segment,
@@ -220,11 +276,11 @@
 
 @media (max-width: 899.98px) {
   .shell[data-ui-level="full"] .grid:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
       "bands"
       "spectrum"
-      "vfo"
-      "side";
+      "dock";
   }
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent, PointerEvent } from "react";
 import type { ConnectionState, SFFT } from "../bridge/types";
 import {
@@ -7,13 +7,24 @@ import {
   SPECTRUM_TOP_PAD,
   canvasPointToFreqDb,
   computeSpectrumLayout,
-  dbToLutIndex,
   formatAxisFreqMhz,
   formatBinWidth,
   formatCursorFreqMhz,
   frequencyToX,
   normalizeDb,
 } from "../lib/signal";
+import {
+  FULL_VIEW,
+  clampView,
+  clippedWaterfallRect,
+  formatZoomLabel,
+  normalizeWheelDelta,
+  panWithOverflow,
+  viewRange,
+  wheelZoomFactor,
+  zoomAt,
+  type View,
+} from "../lib/spectrumView";
 import { computeAutoDbRange } from "../lib/autoRange";
 import {
   WATERFALL_COLORMAPS,
@@ -31,7 +42,9 @@ import {
 import { tr } from "../lib/i18n";
 import { clearRows, colorRow, pushRow, rowAt } from "../lib/waterfallHistory";
 
-const DRAG_MIN_PX = 12;
+const DRAG_MIN_PX = 4;
+const PAN_THROTTLE_MS = 35;
+const PENDING_LO_SETTLE_MS = 550;
 
 export interface SpectrumWaterfallProps {
   sfft: SFFT | null;
@@ -45,15 +58,36 @@ export interface SpectrumWaterfallProps {
   onAutoRange?: (range: DbRange) => void;
   onFrozenChange?: (frozen: boolean) => void;
   onTune: (freqHz: number) => void;
-  /** A horizontal drag moves the centre by this much. Without it, drags do nothing. */
+  /** A horizontal drag moves the centre by this much. Without it, drags stay inside the zoomed span. */
   onPan?: (deltaHz: number) => void;
+}
+
+interface WfBuffers {
+  wf: HTMLCanvasElement;
+  row: ImageData | null;
+  lut: Uint8Array | null;
+  minDb: number;
+  maxDb: number;
+  last: SFFT | null;
+}
+
+function repaintWf(b: WfBuffers, minDb: number, maxDb: number, lut: Uint8Array) {
+  const ctx = b.wf.getContext("2d");
+  if (!ctx || !b.row) return;
+  ctx.clearRect(0, 0, b.wf.width, b.wf.height);
+  for (let y = 0; y < b.wf.height; y += 1) {
+    const past = rowAt(y);
+    if (!past) break;
+    colorRow(past.bins, b.row.data, b.wf.width, minDb, maxDb, lut);
+    ctx.putImageData(b.row, 0, y);
+  }
 }
 
 /**
  * High-DPI HTML5 Canvas rendering live `SFFT` frames:
  * - Upper pane: dBFS spectrum trace with grid & axis labels
  * - Lower pane: rolling color-mapped waterfall ImageData buffer
- * - Click-to-tune callback invoking `onTune(freqHz)`
+ * - Smooth wheel zoom (cursor-anchored), grab-to-pan with optimistic shift, and click-to-tune
  */
 export default function SpectrumWaterfall({
   sfft,
@@ -71,20 +105,84 @@ export default function SpectrumWaterfall({
 }: SpectrumWaterfallProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const wfCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const lastSfftRef = useRef<SFFT | null>(null);
+  const wfBufRef = useRef<WfBuffers | null>(null);
 
   const [size, setSize] = useState({ width: 960, height: 340 });
   const [cursor, setCursor] = useState<{ freqHz: number; db: number | null } | null>(null);
   const [prefs, setPrefs] = useState<WaterfallPreferences>(() => loadWaterfallPrefs());
   const [isFrozen, setIsFrozen] = useState(false);
   const [frozenSfft, setFrozenSfft] = useState<SFFT | null>(null);
+  const [zoomView, setView] = useState<View>(FULL_VIEW);
+  const [pendingLoHz, setPendingLoHz] = useState<number | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
 
   const isConnected = connectionState === "connected";
   const displaySfft = isFrozen && frozenSfft ? frozenSfft : sfft;
   const [autoRange, setAutoRange] = useState<DbRange | null>(null);
   const activeRange: DbRange = autoRange ?? getWaterfallRangePreset(prefs.rangePreset);
   const activeLut = getWaterfallLut(prefs.colormap);
+
+  const view = displaySfft ? clampView(zoomView, displaySfft.sampleRateHz, displaySfft.bins.length) : FULL_VIEW;
+  const effectiveCenterHz = displaySfft ? (pendingLoHz ?? displaySfft.centerFreqHz) : 0;
+  const { loHz, hiHz } = displaySfft
+    ? viewRange(effectiveCenterHz, displaySfft.sampleRateHz, view)
+    : { loHz: 0, hiHz: 1 };
+
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const effectiveCenterRef = useRef(effectiveCenterHz);
+  effectiveCenterRef.current = effectiveCenterHz;
+  const pendingLoRef = useRef<{ hz: number; at: number } | null>(null);
+  const pendingTimerRef = useRef<number | null>(null);
+  const lastPanRpcRef = useRef<{ hz: number; at: number }>({ hz: -1, at: 0 });
+  const activeDragRef = useRef(false);
+
+  const clearPendingLo = useCallback(() => {
+    if (pendingTimerRef.current !== null) {
+      window.clearTimeout(pendingTimerRef.current);
+      pendingTimerRef.current = null;
+    }
+    pendingLoRef.current = null;
+    setPendingLoHz(null);
+  }, []);
+
+  const requestLoPan = useCallback(
+    (targetCenterHz: number, serverCenterHz: number, immediate: boolean) => {
+      if (!onPan) return;
+      const rounded = Math.max(0, Math.round(targetCenterHz));
+      const now = performance.now();
+      pendingLoRef.current = { hz: rounded, at: now };
+      setPendingLoHz(rounded);
+
+      if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
+      pendingTimerRef.current = window.setTimeout(() => {
+        if (!activeDragRef.current) {
+          pendingLoRef.current = null;
+          setPendingLoHz(null);
+        }
+        pendingTimerRef.current = null;
+      }, PENDING_LO_SETTLE_MS);
+
+      const last = lastPanRpcRef.current;
+      if (immediate || (rounded !== last.hz && now - last.at >= PAN_THROTTLE_MS)) {
+        lastPanRpcRef.current = { hz: rounded, at: now };
+        onPan(rounded - serverCenterHz);
+      }
+    },
+    [onPan],
+  );
+
+  useEffect(() => {
+    if (!displaySfft || !pendingLoRef.current || activeDragRef.current) return;
+    const tol = Math.max(250, displaySfft.sampleRateHz * 0.002);
+    if (Math.abs(displaySfft.centerFreqHz - pendingLoRef.current.hz) <= tol) {
+      clearPendingLo();
+    }
+  }, [displaySfft, clearPendingLo]);
+
+  useEffect(() => () => {
+    if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
+  }, []);
 
   const handleToggleFreeze = () => {
     setIsFrozen((prev) => {
@@ -142,22 +240,18 @@ export default function SpectrumWaterfall({
     onFrozenChange?.(isFrozen);
   }, [isFrozen, onFrozenChange]);
 
-  // Clear waterfall buffer and reset live FPS/freeze state when disconnected
+  // Clear waterfall buffer and reset live freeze/zoom state when disconnected
   useEffect(() => {
     if (!isConnected) {
-      if (wfCanvasRef.current) {
-        const wfCtx = wfCanvasRef.current.getContext("2d");
-        if (wfCtx) {
-          wfCtx.clearRect(0, 0, wfCanvasRef.current.width, wfCanvasRef.current.height);
-        }
-      }
-      lastSfftRef.current = null;
+      wfBufRef.current = null;
       clearRows();
+      clearPendingLo();
       setIsFrozen(false);
       setFrozenSfft(null);
       setAutoRange(null);
+      setView(FULL_VIEW);
     }
-  }, [isConnected]);
+  }, [isConnected, clearPendingLo]);
 
   // Render live SFFT frame into offscreen rolling waterfall buffer + main HiDPI canvas
   useEffect(() => {
@@ -199,7 +293,8 @@ export default function SpectrumWaterfall({
       !Number.isFinite(displaySfft.sampleRateHz) ||
       displaySfft.sampleRateHz <= 0 ||
       !Number.isFinite(displaySfft.minDb) ||
-      !Number.isFinite(displaySfft.maxDb)
+      !Number.isFinite(displaySfft.maxDb) ||
+      displaySfft.bins.length === 0
     ) {
       return;
     }
@@ -213,73 +308,43 @@ export default function SpectrumWaterfall({
     const dbMin = validatedRange.minDb;
     const dbMax = validatedRange.maxDb;
     const dbSpan = dbMax - dbMin;
-    const startFreq = displaySfft.centerFreqHz - displaySfft.sampleRateHz / 2;
-    const endFreq = displaySfft.centerFreqHz + displaySfft.sampleRateHz / 2;
+    const bins = displaySfft.bins;
+    const binHz = displaySfft.sampleRateHz / bins.length;
+    const capLo = displaySfft.centerFreqHz - displaySfft.sampleRateHz / 2;
+    const capHi = capLo + displaySfft.sampleRateHz;
+    const span = hiHz - loHz;
 
-    // Roll offscreen waterfall ImageData buffer when a new SFFT frame arrives (unless frozen)
-    let wfCanvas = wfCanvasRef.current;
-    const fresh = !wfCanvas;
-    if (!wfCanvas) {
-      wfCanvas = document.createElement("canvas");
-      wfCanvasRef.current = wfCanvas;
-    }
-    const wfIntW = Math.max(1, Math.floor(plotW));
-    const wfIntH = Math.max(1, Math.floor(wfH));
-    if (wfCanvas.width !== wfIntW || wfCanvas.height !== wfIntH) {
-      const prevW = wfCanvas.width;
-      const prevH = wfCanvas.height;
-      let snapshot: HTMLCanvasElement | null = null;
-      if (prevW > 0 && prevH > 0) {
-        snapshot = document.createElement("canvas");
-        snapshot.width = prevW;
-        snapshot.height = prevH;
-        const sCtx = snapshot.getContext("2d");
-        sCtx?.drawImage(wfCanvas, 0, 0);
-      }
-      wfCanvas.width = wfIntW;
-      wfCanvas.height = wfIntH;
-      const wfCtx = wfCanvas.getContext("2d");
-      if (wfCtx && snapshot) {
-        wfCtx.drawImage(snapshot, 0, 0, wfIntW, wfIntH);
-      }
+    const b = (wfBufRef.current ??= {
+      wf: document.createElement("canvas"),
+      row: null,
+      lut: null,
+      minDb: 0,
+      maxDb: 0,
+      last: null,
+    });
+
+    const fresh = !isFrozen && b.last !== displaySfft;
+    if (fresh) {
+      if (rowAt(0)?.bins !== bins) pushRow(bins, performance.now());
+      b.last = displaySfft;
     }
 
-    const wfCtx = wfCanvas.getContext("2d");
-    // Mounted anew by a level change: repaint what was on screen.
-    if (wfCtx && fresh && rowAt(0)) {
-      const image = wfCtx.createImageData(wfIntW, 1);
-      for (let y = 0; y < wfIntH; y += 1) {
-        const past = rowAt(y);
-        if (!past) break;
-        colorRow(past.bins, image.data, wfIntW, dbMin, dbMax, activeLut);
-        wfCtx.putImageData(image, 0, y);
+    const rows = Math.max(1, Math.floor(wfH));
+    const wfCtx = b.wf.getContext("2d");
+    if (wfCtx) {
+      if (b.wf.width !== bins.length || b.wf.height !== rows || b.lut !== activeLut || b.minDb !== dbMin || b.maxDb !== dbMax) {
+        b.wf.width = bins.length;
+        b.wf.height = rows;
+        b.row = wfCtx.createImageData(bins.length, 1);
+        b.lut = activeLut;
+        b.minDb = dbMin;
+        b.maxDb = dbMax;
+        repaintWf(b, dbMin, dbMax, activeLut);
+      } else if (fresh && b.row) {
+        wfCtx.drawImage(b.wf, 0, 0, bins.length, rows - 1, 0, 1, bins.length, rows - 1);
+        colorRow(bins, b.row.data, bins.length, dbMin, dbMax, activeLut);
+        wfCtx.putImageData(b.row, 0, 0);
       }
-      if (rowAt(0)?.bins === displaySfft.bins) lastSfftRef.current = displaySfft;
-    }
-    if (wfCtx && !isFrozen && lastSfftRef.current !== displaySfft) {
-      lastSfftRef.current = displaySfft;
-      pushRow(displaySfft.bins, performance.now());
-      // Scroll existing rows down by 1px
-      if (wfIntH > 1) {
-        wfCtx.drawImage(wfCanvas, 0, 0, wfIntW, wfIntH - 1, 0, 1, wfIntW, wfIntH - 1);
-      }
-
-      const row = wfCtx.createImageData(wfIntW, 1);
-      const data = row.data;
-      const binCount = displaySfft.bins.length;
-      if (binCount > 0) {
-        for (let x = 0; x < wfIntW; x += 1) {
-          const binIdx = Math.min(binCount - 1, Math.floor((x / wfIntW) * binCount));
-          const val = displaySfft.bins[binIdx];
-          const lutIdx = dbToLutIndex(val, dbMin, dbMax) * 3;
-          const px = x * 4;
-          data[px] = activeLut[lutIdx];
-          data[px + 1] = activeLut[lutIdx + 1];
-          data[px + 2] = activeLut[lutIdx + 2];
-          data[px + 3] = 255;
-        }
-      }
-      wfCtx.putImageData(row, 0, 0);
     }
 
     // dBFS axis labels
@@ -306,7 +371,7 @@ export default function SpectrumWaterfall({
       ctx.lineTo(x, SPECTRUM_TOP_PAD + specH);
       ctx.stroke();
 
-      const freqHz = startFreq + frac * (endFreq - startFreq);
+      const freqHz = loHz + frac * span;
       ctx.fillStyle = i === tickCount / 2 ? "#f0f2f5" : "#8d97a6";
       if (i === 0) ctx.textAlign = "left";
       else if (i === tickCount) ctx.textAlign = "right";
@@ -315,18 +380,18 @@ export default function SpectrumWaterfall({
     }
 
     // Active VFO passband overlay
-    const vfoFreq = displaySfft.centerFreqHz + vfoOffsetHz;
-    const vfoX = frequencyToX(vfoFreq, displaySfft.centerFreqHz, displaySfft.sampleRateHz, plotW);
+    const viewCenterHz = (loHz + hiHz) / 2;
+    const vfoFreq = effectiveCenterHz + vfoOffsetHz;
+    const vfoX = frequencyToX(vfoFreq, viewCenterHz, span, plotW);
     if (vfoX !== null) {
       if (vfoBandwidthHz > 0) {
-        const bwPx = Math.max(2, (vfoBandwidthHz / displaySfft.sampleRateHz) * plotW);
-        ctx.fillStyle = "rgba(56, 189, 248, 0.12)";
-        ctx.fillRect(
-          Math.max(SPECTRUM_LEFT_PAD, vfoX - bwPx / 2),
-          SPECTRUM_TOP_PAD,
-          Math.min(bwPx, plotW),
-          specH,
-        );
+        const bwPx = Math.max(2, (vfoBandwidthHz / span) * plotW);
+        const left = Math.max(SPECTRUM_LEFT_PAD, vfoX - bwPx / 2);
+        const right = Math.min(SPECTRUM_LEFT_PAD + plotW, vfoX + bwPx / 2);
+        if (right > left) {
+          ctx.fillStyle = "rgba(56, 189, 248, 0.12)";
+          ctx.fillRect(left, SPECTRUM_TOP_PAD, right - left, specH);
+        }
       }
       if (vfoX >= SPECTRUM_LEFT_PAD && vfoX <= SPECTRUM_LEFT_PAD + plotW) {
         ctx.strokeStyle = "rgba(56, 189, 248, 0.7)";
@@ -338,18 +403,26 @@ export default function SpectrumWaterfall({
       }
     }
 
-    // Spectrum fill + crisp stroke
-    const binCount = displaySfft.bins.length;
-    if (binCount > 0) {
+    // Spectrum fill + crisp stroke (clipped to plot area)
+    const firstBin = Math.max(0, Math.floor((loHz - capLo) / binHz));
+    const lastBin = Math.min(bins.length - 1, Math.ceil((hiHz - capLo) / binHz));
+    if (lastBin >= firstBin) {
+      ctx.save();
       ctx.beginPath();
-      ctx.moveTo(SPECTRUM_LEFT_PAD, SPECTRUM_TOP_PAD + specH);
-      for (let i = 0; i < binCount; i += 1) {
-        const x = SPECTRUM_LEFT_PAD + (i / Math.max(1, binCount - 1)) * plotW;
-        const norm = normalizeDb(displaySfft.bins[i], dbMin, dbMax);
+      ctx.rect(SPECTRUM_LEFT_PAD, SPECTRUM_TOP_PAD, plotW, specH);
+      ctx.clip();
+
+      const firstX = SPECTRUM_LEFT_PAD + ((capLo + firstBin * binHz - loHz) / span) * plotW;
+      const lastX = SPECTRUM_LEFT_PAD + ((capLo + lastBin * binHz - loHz) / span) * plotW;
+      ctx.beginPath();
+      ctx.moveTo(firstX, SPECTRUM_TOP_PAD + specH);
+      for (let i = firstBin; i <= lastBin; i += 1) {
+        const x = SPECTRUM_LEFT_PAD + ((capLo + i * binHz - loHz) / span) * plotW;
+        const norm = normalizeDb(bins[i], dbMin, dbMax);
         const y = SPECTRUM_TOP_PAD + specH - norm * specH;
         ctx.lineTo(x, y);
       }
-      ctx.lineTo(SPECTRUM_LEFT_PAD + plotW, SPECTRUM_TOP_PAD + specH);
+      ctx.lineTo(lastX, SPECTRUM_TOP_PAD + specH);
       ctx.closePath();
       ctx.fillStyle = "rgba(56, 189, 248, 0.11)";
       ctx.fill();
@@ -357,18 +430,28 @@ export default function SpectrumWaterfall({
       ctx.beginPath();
       ctx.strokeStyle = "#38bdf8";
       ctx.lineWidth = 1.4;
-      for (let i = 0; i < binCount; i += 1) {
-        const x = SPECTRUM_LEFT_PAD + (i / Math.max(1, binCount - 1)) * plotW;
-        const norm = normalizeDb(displaySfft.bins[i], dbMin, dbMax);
+      for (let i = firstBin; i <= lastBin; i += 1) {
+        const x = SPECTRUM_LEFT_PAD + ((capLo + i * binHz - loHz) / span) * plotW;
+        const norm = normalizeDb(bins[i], dbMin, dbMax);
         const y = SPECTRUM_TOP_PAD + specH - norm * specH;
-        if (i === 0) ctx.moveTo(x, y);
+        if (i === firstBin) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
       ctx.stroke();
+      ctx.restore();
     }
 
-    // Draw waterfall strip below frequency axis
-    ctx.drawImage(wfCanvas, SPECTRUM_LEFT_PAD, wfTop, plotW, wfH);
+    // Draw clipped waterfall slice below frequency axis
+    const wfRect = clippedWaterfallRect(loHz, hiHz, capLo, capHi, bins.length, SPECTRUM_LEFT_PAD, plotW);
+    if (wfRect) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(SPECTRUM_LEFT_PAD, wfTop, plotW, wfH);
+      ctx.clip();
+      ctx.imageSmoothingEnabled = span / binHz > plotW;
+      ctx.drawImage(b.wf, wfRect.sx, 0, wfRect.sw, rows, wfRect.dx, wfTop, wfRect.dw, wfH);
+      ctx.restore();
+    }
 
     // Frame border between panes
     ctx.strokeStyle = "#252c38";
@@ -376,12 +459,12 @@ export default function SpectrumWaterfall({
     ctx.strokeRect(SPECTRUM_LEFT_PAD, SPECTRUM_TOP_PAD, plotW, specH);
     ctx.strokeRect(SPECTRUM_LEFT_PAD, wfTop, plotW, wfH);
 
-    // Live hover crosshair so users can see the exact frequency before clicking.
-    if (cursor && isConnected) {
-      const cx = frequencyToX(cursor.freqHz, displaySfft.centerFreqHz, displaySfft.sampleRateHz, plotW);
+    // Live hover crosshair so users can see the exact frequency before clicking or zooming.
+    if (cursor && isConnected && !isPanning) {
+      const cx = frequencyToX(cursor.freqHz, viewCenterHz, span, plotW);
       if (cx !== null && cx >= SPECTRUM_LEFT_PAD && cx <= SPECTRUM_LEFT_PAD + plotW) {
         ctx.save();
-        ctx.strokeStyle = "rgba(248, 250, 252, 0.55)";
+        ctx.strokeStyle = "rgba(248, 250, 252, 0.45)";
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
@@ -424,15 +507,18 @@ export default function SpectrumWaterfall({
     ctx.textBaseline = "middle";
     ctx.fillText("dBFS", 0, 0);
     ctx.restore();
-  }, [displaySfft, size, vfoOffsetHz, vfoBandwidthHz, activeRange.minDb, activeRange.maxDb, activeLut, isFrozen, cursor, isConnected]);
+  }, [displaySfft, size, vfoOffsetHz, vfoBandwidthHz, activeRange.minDb, activeRange.maxDb, activeLut, isFrozen, cursor, isConnected, loHz, hiHz, effectiveCenterHz, isPanning]);
 
   const computeFreqFromEvent = (e: MouseEvent<HTMLCanvasElement>): { freqHz: number; db: number | null } | null => {
     if (!displaySfft) return null;
     const rect = e.currentTarget.getBoundingClientRect();
     const effectiveRange = validateDbRange(activeRange.minDb, activeRange.maxDb);
-    const effectiveSfft = effectiveRange
-      ? { ...displaySfft, minDb: effectiveRange.minDb, maxDb: effectiveRange.maxDb }
-      : displaySfft;
+    const effectiveSfft = {
+      centerFreqHz: (loHz + hiHz) / 2,
+      sampleRateHz: hiHz - loHz,
+      minDb: effectiveRange ? effectiveRange.minDb : displaySfft.minDb,
+      maxDb: effectiveRange ? effectiveRange.maxDb : displaySfft.maxDb,
+    };
     return canvasPointToFreqDb(
       e.clientX - rect.left,
       e.clientY - rect.top,
@@ -446,86 +532,121 @@ export default function SpectrumWaterfall({
     setCursor(computeFreqFromEvent(e));
   };
 
-  /** Where a drag began; a drag is not also a tap. */
-  const dragRef = useRef<{ x: number; moved: boolean } | null>(null);
+  /** Drag state for smooth grab-to-pan across span and LO. */
+  const dragRef = useRef<{
+    x: number;
+    y: number;
+    startView: View;
+    startCenterHz: number;
+    startHzPerPx: number;
+    moved: boolean;
+    lastCenterHz: number | null;
+  } | null>(null);
+
   const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
-    dragRef.current = { x: e.clientX, moved: false };
-    if (onPan) {
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if pointer capture is unsupported in the environment.
-      }
-    }
-  };
-  const handlePointerCancel = () => {
-    dragRef.current = null;
-  };
-  const handlePointerUp = (e: PointerEvent<HTMLCanvasElement>) => {
-    const drag = dragRef.current;
-    if (onPan) {
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore if not captured.
-      }
-    }
-    if (!drag || !onPan || !isConnected || !displaySfft) return;
-    const dx = e.clientX - drag.x;
-    if (Math.abs(dx) < DRAG_MIN_PX) return;
-    drag.moved = true;
+    if (e.button !== 0 || !isConnected || !displaySfft) return;
     const { plotW } = computeSpectrumLayout(e.currentTarget.clientWidth, e.currentTarget.clientHeight);
-    onPan((-dx / plotW) * displaySfft.sampleRateHz);
+    dragRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      startView: view,
+      startCenterHz: effectiveCenterHz,
+      startHzPerPx: (hiHz - loHz) / Math.max(1, plotW),
+      moved: false,
+      lastCenterHz: null,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unsupported in the environment.
+    }
   };
 
-  // Keep latest wheel-handler inputs in a ref so the passive:false listener is
-  // attached once instead of tearing down on every incoming SFFT frame.
-  const wheelStateRef = useRef({ isConnected, displaySfft, onPan, onTune, vfoOffsetHz });
-  wheelStateRef.current = { isConnected, displaySfft, onPan, onTune, vfoOffsetHz };
-  const wheelAccumRef = useRef({ x: 0, y: 0, lastAt: 0 });
-  const pendingTuneRef = useRef<{ hz: number; at: number } | null>(null);
+  const handlePointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragRef.current;
+    if (!drag || !isConnected || !displaySfft) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < DRAG_MIN_PX) return;
+    drag.moved = true;
+    activeDragRef.current = true;
+    setIsPanning(true);
+    const totalDeltaHz = -(e.clientX - drag.x) * drag.startHzPerPx;
+    const res = panWithOverflow(
+      drag.startView,
+      totalDeltaHz,
+      drag.startCenterHz,
+      displaySfft.sampleRateHz,
+      displaySfft.bins.length,
+    );
+    setView(res.view);
+    if (onPan && (res.retuned || res.centerHz !== displaySfft.centerFreqHz)) {
+      drag.lastCenterHz = res.centerHz;
+      requestLoPan(res.centerHz, displaySfft.centerFreqHz, false);
+    }
+  };
+
+  const finishPointer = (e: PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragRef.current;
+    activeDragRef.current = false;
+    setIsPanning(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore if not captured.
+    }
+    if (!drag) return;
+    if (e.type === "pointercancel" || e.type === "lostpointercapture") {
+      dragRef.current = null;
+      return;
+    }
+    if (drag.moved && onPan && displaySfft && drag.lastCenterHz !== null) {
+      requestLoPan(drag.lastCenterHz, displaySfft.centerFreqHz, true);
+    }
+  };
+
+  // Smooth wheel handler: vertical wheel zooms anchored at cursor; horizontal / Shift+wheel pans smoothly.
+  const wheelStateRef = useRef({ isConnected, displaySfft, onPan, requestLoPan });
+  wheelStateRef.current = { isConnected, displaySfft, onPan, requestLoPan };
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const THRESHOLD = 20;
     const onWheel = (e: WheelEvent) => {
       const s = wheelStateRef.current;
       if (!s.isConnected || !s.displaySfft) return;
       e.preventDefault();
-      const now = performance.now();
-      const acc = wheelAccumRef.current;
-      if (now - acc.lastAt > 250) {
-        acc.x = 0;
-        acc.y = 0;
-      }
-      acc.lastAt = now;
+      const rect = canvas.getBoundingClientRect();
+      const { plotW } = computeSpectrumLayout(rect.width, rect.height);
       const absX = Math.abs(e.deltaX);
       const absY = Math.abs(e.deltaY);
-      const fast = e.shiftKey ? 5 : 1;
-      if (s.onPan && (absX > absY || e.altKey)) {
-        const d = absX > absY ? e.deltaX : e.deltaY;
-        if (d === 0) return;
-        acc.x += d;
-        if (Math.abs(acc.x) < THRESHOLD) return;
-        const dir = Math.sign(acc.x);
-        acc.x = 0;
-        const step = s.displaySfft.sampleRateHz * 0.05 * fast;
-        s.onPan(dir * step);
-      } else if (e.deltaY !== 0) {
-        acc.y += e.deltaY;
-        if (Math.abs(acc.y) < THRESHOLD) return;
-        const dir = acc.y < 0 ? 1 : -1;
-        acc.y = 0;
-        const serverHz = s.displaySfft.centerFreqHz + s.vfoOffsetHz;
-        const baseHz =
-          pendingTuneRef.current && now - pendingTuneRef.current.at < 300
-            ? pendingTuneRef.current.hz
-            : serverHz;
-        const baseStep = Math.max(1_000, Math.round(s.displaySfft.sampleRateHz / 200));
-        const nextHz = Math.round(baseHz + dir * baseStep * fast);
-        pendingTuneRef.current = { hz: nextHz, at: now };
-        s.onTune(nextHz);
+      const isHorizontalPan = !e.ctrlKey && !e.metaKey && (e.shiftKey || absX > absY);
+
+      if (isHorizontalPan) {
+        const rawDelta = absX > absY ? e.deltaX : e.deltaY;
+        const normPx = normalizeWheelDelta(rawDelta, e.deltaMode, plotW);
+        if (normPx === 0) return;
+        const curView = viewRef.current;
+        const curSpan = s.displaySfft.sampleRateHz / curView.zoom;
+        const deltaHz = (normPx / Math.max(1, plotW)) * curSpan * (e.shiftKey ? 1.25 : 1.0);
+        const res = panWithOverflow(
+          curView,
+          deltaHz,
+          effectiveCenterRef.current,
+          s.displaySfft.sampleRateHz,
+          s.displaySfft.bins.length,
+        );
+        setView(res.view);
+        if (res.retuned && s.onPan) {
+          s.requestLoPan(res.centerHz, s.displaySfft.centerFreqHz, false);
+        }
+        return;
       }
+
+      if (e.deltaY === 0) return;
+      const frac = Math.min(1, Math.max(0, (e.clientX - rect.left - SPECTRUM_LEFT_PAD) / Math.max(1, plotW)));
+      const sensitivity = e.ctrlKey || e.metaKey ? 0.006 : 0.0026;
+      const factor = wheelZoomFactor(e.deltaY, e.deltaMode, sensitivity);
+      setView((prev) => zoomAt(prev, frac, factor, s.displaySfft!.sampleRateHz, s.displaySfft!.bins.length));
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
@@ -541,11 +662,12 @@ export default function SpectrumWaterfall({
 
   const binWidth =
     isConnected && displaySfft ? formatBinWidth(displaySfft.sampleRateHz, displaySfft.binCount) : null;
+  const isZoomed = view.zoom > 1.001;
 
   const spectrumAriaLabel = displaySfft
     ? `${simulated ? `${tr("app.simulated")} ` : replay ? `${tr("app.recording")} ` : ""}${isFrozen ? `${tr("spectrum.frozen")}. ` : ""}${tr("spectrum.aria", {
-        center: formatAxisFreqMhz(displaySfft.centerFreqHz),
-        span: (displaySfft.sampleRateHz / 1_000_000).toFixed(3),
+        center: formatAxisFreqMhz(effectiveCenterHz),
+        span: ((hiHz - loHz) / 1_000_000).toFixed(3),
         frames: frameCount,
       })}`
     : tr(isConnected ? "spectrum.none" : "spectrum.disconnected");
@@ -565,6 +687,16 @@ export default function SpectrumWaterfall({
         <button type="button" className="btn btn-xs" disabled={!isConnected || !sfft} onClick={handleAutoRange}>
           {tr("spectrum.autoDb")}
         </button>
+        {isZoomed && (
+          <button
+            type="button"
+            className="btn btn-xs spectrum-btn-active"
+            onClick={() => setView(FULL_VIEW)}
+            title={tr("full.zoomReset")}
+          >
+            {formatZoomLabel(view.zoom)}
+          </button>
+        )}
         <select
           className="select-mono spectrum-select"
           aria-label={tr("spectrum.colormap")}
@@ -603,15 +735,17 @@ export default function SpectrumWaterfall({
       <div ref={containerRef} className="spectrum-stage">
         <canvas
           ref={canvasRef}
-          className={`spectrum-canvas${displaySfft && isConnected ? " spectrum-canvas-interactive" : ""}`}
+          className={`spectrum-canvas${displaySfft && isConnected ? " spectrum-canvas-interactive" : ""}${isPanning ? " spectrum-canvas-grabbing" : ""}`}
           role="img"
           aria-label={spectrumAriaLabel}
           onMouseMove={handleMouseMove}
           onMouseLeave={() => setCursor(null)}
           onClick={handleClick}
           onPointerDown={handlePointerDown}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerCancel}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finishPointer}
+          onPointerCancel={finishPointer}
+          onLostPointerCapture={finishPointer}
         />
 
         {binWidth && <span className="mono spectrum-bin-width">{binWidth}</span>}
