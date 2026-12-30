@@ -22,7 +22,7 @@ Before adding more decoders, new hardware drivers, or Studio UX features, CQ is 
 
 **In scope (launch blockers):**
 1. ✅ Fix the 3 remaining real-world code defects: `aprs` inheriting `Radio` VFO offset in `serve`, NFM WAV clipping on noise, and CTCSS false-triggering/latching. *(Verified on Bazzite `rtlsdr://0`: `clipped=0`, `ctcssHz: null`, SigMF `core:hw` & `core:datetime` populated.)*
-2. Core RX & 24/7 stability on Tier 1 hardware (RTL-SDR via `rtl_tcp` and native `rtlsdr://`), including one real unplug/reconnect recovery test on Blog V4 *(unplug/reconnect still pending)*.
+2. ✅ Core RX & 24/7 stability on Tier 1 hardware (RTL-SDR via `rtl_tcp` and native `rtlsdr://`), including one real unplug/reconnect recovery test on Blog V4 *(verified 2026-12-30 on Bazzite `rtlsdr://0`: USB `Dev 022` → `Dev 023`, same PID stayed `active`, `0` dropped blocks, 45 real ADS-B frames in 3 s after replug)*.
 3. Independently verified / real-RF hero decoders only: **ADS-B**, **FT8**, **APRS**, **LoRa** (SF7/125 & SF11/250), and **Meteor-M LRPT** (72k).
 4. ✅ `serve` + `mcp` (stdio and authenticated `--http`) + `sentinel` verified end-to-end on a real dongle *(verified 2026-12-30 on Bazzite `rtlsdr://0`: `rf_status_and_hardware` + `rf_decode adsb` returned 12 real frames in 3 s, 0 dropped blocks; real Claude app client pending HTTPS publication)*.
 5. Reproducible `benchmarks/` commands/fixtures (`validate_harness.py` 4/4 PASS), honest 3-tier `README.md` status matrix, and 1-command Linux install (`.deb`/`.rpm` or release binary with `SHA256SUMS`).
