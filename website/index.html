@@ -1,8 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="home-doc">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
   <title>CQ — Open-Source Rust SDR Workstation, CLI &amp; RX-Only MCP Server (RTL-SDR, ADS-B, Meteor-M2)</title>
   <meta name="description" content="CQ v0.1.0-alpha.1: open-source, receive-only SDR workstation (CQ Studio), single-binary Rust CLI (CQ Sentinel), and native MCP server for RTL-SDR, ADS-B, and Meteor-M2 LRPT. Zero accounts, zero telemetry, AGPL-3.0-or-later.">
   <link rel="canonical" href="https://cqradio.dev/">
@@ -15,20 +17,20 @@
   <!-- Open Graph -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CQ">
-  <meta property="og:title" content="CQ — Open-Source Rust SDR Workstation, CLI &amp; RX-Only MCP Server">
-  <meta property="og:description" content="Public preview v0.1.0-alpha.1: receive-only SDR workstation (Full, Simple, Field), Rust CLI, and native MCP server with real-RF verified ADS-B, Meteor-M2 LRPT, and RTL-SDR USB hot-replug recovery.">
+  <meta property="og:title" content="CQ — See the signal. Rust SDR Workstation, CLI &amp; RX-Only MCP">
+  <meta property="og:description" content="One Rust binary. Real radio hardware. Zero cloud. Public preview v0.1.0-alpha.1 for RTL-SDR, ADS-B, and Meteor-M2 LRPT.">
   <meta property="og:url" content="https://cqradio.dev/">
-  <meta property="og:image" content="https://cqradio.dev/assets/shots/full-default-1x.png">
-  <meta property="og:image:width" content="1440">
-  <meta property="og:image:height" content="900">
-  <meta property="og:image:alt" content="CQ Studio Full Radio workstation showing a 2.048 MHz spectrum, waterfall, 3x Fs panoramic minimap, Inspector Dock, and honest SIMULATED badge">
+  <meta property="og:image" content="https://cqradio.dev/assets/img/hero.webp">
+  <meta property="og:image:width" content="1600">
+  <meta property="og:image:height" content="1000">
+  <meta property="og:image:alt" content="CQ Studio on a dark glass slab in front of the brushed-aluminum 3D CQ logo with glowing amber tuning needle">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="CQ — Open-Source Rust SDR Workstation, CLI &amp; RX-Only MCP Server">
-  <meta name="twitter:description" content="v0.1.0-alpha.1 public preview: Full/Simple/Field SDR workstation, Rust CLI with SI frequencies, and RX-only MCP server for RTL-SDR, ADS-B, and Meteor-M2 LRPT.">
-  <meta name="twitter:image" content="https://cqradio.dev/assets/shots/full-default-1x.png">
-  <meta name="twitter:image:alt" content="CQ Studio Full Radio workstation showing spectrum, waterfall, 3x Fs panoramic minimap, Inspector Dock, and SIMULATED badge">
+  <meta name="twitter:title" content="CQ — See the signal. Rust SDR Workstation, CLI &amp; RX-Only MCP">
+  <meta name="twitter:description" content="One Rust binary. Real radio hardware. Zero cloud. Download v0.1.0-alpha.1 for Linux, macOS, and Windows.">
+  <meta name="twitter:image" content="https://cqradio.dev/assets/img/hero.webp">
+  <meta name="twitter:image:alt" content="CQ Studio on a dark glass slab in front of the brushed-aluminum 3D CQ logo with glowing amber tuning needle">
 
   <!-- JSON-LD Structured Data -->
   <script type="application/ld+json">
@@ -45,11 +47,11 @@
     "downloadUrl": "https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1",
     "codeRepository": "https://github.com/pescrv/cq",
     "license": "https://www.gnu.org/licenses/agpl-3.0.html",
-    "description": "Open-source, receive-only software-defined radio (SDR) workstation, Rust CLI engine, and native RX-only MCP server for RTL-SDR, ADS-B, and Meteor-M2 LRPT.",
+    "description": "Open-source, receive-only software-defined radio (SDR) workstation, single-binary Rust CLI engine, and native RX-only MCP server for RTL-SDR, ADS-B, and Meteor-M2 LRPT.",
+    "image": "https://cqradio.dev/assets/img/hero.webp",
     "screenshot": [
       "https://cqradio.dev/assets/shots/full-default-1x.webp",
-      "https://cqradio.dev/assets/shots/full-zoomed-in.webp",
-      "https://cqradio.dev/assets/shots/unified-map.webp",
+      "https://cqradio.dev/assets/shots/simple-radio.webp",
       "https://cqradio.dev/assets/shots/field-tune-pad.webp"
     ],
     "offers": {
@@ -65,738 +67,275 @@
   }
   </script>
 </head>
-<body>
-  <header class="site-header">
-    <div class="container">
-      <a class="brand" href="/">
-        <img src="/assets/cq-mark.svg" alt="CQ logo mark" width="28" height="28">
+<body class="home">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="bar">
+    <div class="bar-inner">
+      <a class="bar-brand" href="/" aria-label="CQ home">
+        <svg viewBox="20 20 90 90" width="26" height="26" aria-hidden="true">
+          <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+          <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+        </svg>
         <span>CQ</span>
-        <span class="brand-domain">cqradio.dev</span>
       </a>
-      <nav class="nav" aria-label="Primary">
+      <nav aria-label="Primary">
         <a href="#studio">Studio</a>
-        <a href="#download" class="nav-release">v0.1.0-alpha.1</a>
-        <a href="#status">Verification</a>
-        <a href="#cli">CLI &amp; MCP</a>
-        <a href="#architecture">Architecture</a>
+        <a href="#modes">Modes</a>
         <a href="/docs/">Docs</a>
         <a href="https://github.com/pescrv/cq">GitHub</a>
       </nav>
+      <a class="bar-release" href="#download">v0.1.0-alpha.1</a>
     </div>
-    <!-- Tuning dial: amber needle tracks scroll progress across the page. -->
-    <div class="dial-wrap" aria-hidden="true">
-      <div class="dial"><i></i></div>
-    </div>
+    <!-- Tuning dial: the logo's amber needle tracks scroll progress across the page. -->
+    <div class="dial" aria-hidden="true"><i></i></div>
   </header>
 
-  <main>
-    <section class="hero">
-      <div class="container">
-        <div class="status-line">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span>Public preview &middot; <strong>v0.1.0-alpha.1</strong> &middot; AGPL-3.0-or-later &middot; cq-protocol MIT OR Apache-2.0</span>
-        </div>
-        <h1>Receive-only SDR workstation, CLI, and native MCP server in Rust.</h1>
-        <p class="pitch">
-          <strong>CQ Sentinel</strong> replaces fragile chains of <code>rtl_sdr</code>, <code>ffmpeg</code>, <code>satdump</code>,
-          and Python glue with one native Rust binary, paired with the <strong>CQ Studio</strong> workstation UI.
-          Built for real RTL-SDR hardware, deterministic CLI pipelines, and RX-only automation &mdash; with zero accounts,
-          zero telemetry, zero cloud lock-in, and zero fabricated hardware claims.
-        </p>
-
-        <div class="actions">
-          <a class="btn btn-primary" href="#download">Download v0.1.0-alpha.1</a>
-          <a class="btn" href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Release Notes</a>
-          <a class="btn" href="/docs/quickstart-blog-v4.html">Quickstart: Blog V4</a>
-          <a class="btn" href="https://github.com/pescrv/cq">github.com/pescrv/cq</a>
-        </div>
-
-        <div class="hero-stage">
-          <figure class="shot-frame shot-frame-hero">
-            <div class="shot-bar">
-              <span class="shot-bar-title">
-                <span class="shot-bar-dot" aria-hidden="true"></span>
-                CQ Studio &mdash; Full Radio (1&times; &middot; 2.048 MHz Span &middot; 3&times; Fs Panoramic Minimap)
-              </span>
-              <span class="shot-sim-pill">SIMULATED (--device sim)</span>
-            </div>
-            <div class="shot-media">
-              <img
-                src="/assets/shots/full-default-1x.webp"
-                alt="CQ Studio Full Radio desktop interface at 1x zoom showing a 2.048 MHz spectrum plot, waterfall, ITU-R1 band bar, 3x Fs panoramic minimap at bottom, Inspector Dock with Radio, Memory, and System tabs on the right, and a yellow SIMULATED badge"
-                width="1440"
-                height="900"
-                fetchpriority="high"
-              >
-            </div>
-            <figcaption class="shot-caption">
-              <strong>Full Radio workstation (1&times; default):</strong> 2.048 MHz live spectrum with dBFS scale, 2000 Hz/bin readout,
-              ITU-R1 band markers, 3&times; Fs panoramic minimap, and the Inspector Dock (Radio, Memory, System, multi-VFO).
-              <em>Simulator capture against <code>--device sim</code> &mdash; the yellow <code>SIMULATED</code> badge is preserved untouched.</em>
-            </figcaption>
-          </figure>
-        </div>
-
-        <div class="spec-strip">
-          <div class="spec-cell">
-            <div class="spec-label">Public Preview</div>
-            <div class="spec-val spec-val-accent">v0.1.0-alpha.1</div>
-            <div class="spec-note">Linux, macOS (unsigned), Windows + SHA256SUMS</div>
-          </div>
-          <div class="spec-cell">
-            <div class="spec-label">Real-RF Stability</div>
-            <div class="spec-val">4.5 h &middot; 0 drops</div>
-            <div class="spec-note">Blog V4 @ 2.048 MSPS + verified USB replug</div>
-          </div>
-          <div class="spec-cell">
-            <div class="spec-label">Automation Safety</div>
-            <div class="spec-val">RX-only MCP</div>
-            <div class="spec-note">stdio / auth HTTP &middot; ITU interlock</div>
-          </div>
-          <div class="spec-cell">
-            <div class="spec-label">Open Source</div>
-            <div class="spec-val">AGPL-3.0 / Dual</div>
-            <div class="spec-note">Zero accounts, telemetry, or cloud lock-in</div>
-          </div>
+  <main id="main">
+    <!-- 1. Hero (full-bleed 3D metallic CQ logo) -->
+    <section class="hero" aria-label="CQ overview">
+      <div class="hero-art">
+        <picture>
+          <source media="(max-width: 900px)" type="image/avif" srcset="/assets/img/hero-m.avif">
+          <source media="(max-width: 900px)" type="image/webp" srcset="/assets/img/hero-m.webp">
+          <source type="image/avif" srcset="/assets/img/hero-1440.avif 1440w, /assets/img/hero.avif 2560w" sizes="100vw">
+          <img
+            src="/assets/img/hero.webp"
+            width="1600"
+            height="1000"
+            fetchpriority="high"
+            alt="CQ Studio on a thin dark glass slab showing a live spectrum and waterfall. Behind it stands the brushed-aluminum 3D CQ logo with its glowing amber tuning needle."
+          >
+        </picture>
+      </div>
+      <div class="hero-copy">
+        <h1>See the signal.</h1>
+        <p>One Rust binary. Real radio hardware. Zero cloud.</p>
+        <div class="hero-actions">
+          <a class="go" href="#download">Download v0.1.0-alpha.1</a>
+          <a class="go-sub" href="https://github.com/pescrv/cq">GitHub</a>
         </div>
       </div>
+      <p class="note hero-note">Real CQ Studio window. Signals simulated (<code>SIMULATED</code> badge visible).</p>
     </section>
 
+    <!-- 2. 3D Exploded UI v2 Stage -->
     <section class="explode" id="studio" aria-labelledby="studio-h">
       <div class="explode-pin">
         <div class="explode-text">
-          <div class="section-kicker">CQ Studio UI v2 &middot; Exploded Architecture</div>
           <h2 id="studio-h">CQ Studio, piece by piece.</h2>
           <ol class="steps">
             <li data-step="spectrum" tabindex="0">
-              <h3>Spectrum, waterfall &amp; 3&times; Fs minimap</h3>
-              <p>Live 2.048 MHz FFT and waterfall at 2000 Hz/bin with cursor-anchored zoom, grab-and-drag panning, and the persistent 3&times; Fs panoramic minimap lens underneath.</p>
+              <h3>Spectrum &amp; 3&times; Fs minimap</h3>
+              <p>Grab to pan. Scroll to zoom.</p>
             </li>
             <li data-step="bandplan" tabindex="0">
-              <h3>Command bar &amp; ITU-R1 bandplan</h3>
-              <p>Digit-scrubbable VFO (<code>00.145.500.000 MHz</code>), untouched <code>SIMULATED</code> badge, ITU-R1 band presets, <code>&#8984;K</code> palette, and live <code>Full | Simple | Field</code> switching.</p>
+              <h3>Command bar &amp; bandplans</h3>
+              <p>Digit-scrubbable VFO. ITU regions.</p>
             </li>
             <li data-step="inspector" tabindex="0">
               <h3>Inspector Dock &amp; Multi-VFO</h3>
-              <p><code>Radio</code>, <code>Memory</code>, and <code>System</code> tabs with live dBFS/SNR meter, seven demod modes (<code>NFM</code>&ndash;<code>CW</code>), squelch/AGC sliders, and <code>+ VFO</code> slices.</p>
+              <p>Real dBFS. Seven modes.</p>
             </li>
             <li data-step="statusbar" tabindex="0">
-              <h3>Telemetry StatusBar &amp; Thin-Stream</h3>
-              <p>Real-time <code>PK</code>, <code>FLR</code>, <code>SNR</code>, and ADC <code>CLIP</code> indicators alongside live Thin-Stream link telemetry (<code>36.4 KB/s &middot; RTT 22 ms &middot; DROP 0</code>) and <code>rigctl</code> state.</p>
+              <h3>StatusBar &amp; Thin-Stream</h3>
+              <p>80&ndash;300 KB/s anywhere.</p>
             </li>
             <li data-step="decoders" tabindex="0">
-              <h3>Decoders rail &amp; Unified Map</h3>
-              <p>Switch straight into categorized Aviation, Maritime/Space, Amateur/ISM, and Voice/Pager decoders with explicit <code>RETUNE</code> badges, live ADS-B map, and a persistent spectrum strip.</p>
+              <h3>Decoders &amp; Unified Map</h3>
+              <p>ADS-B, AIS, APRS, Meteor LRPT.</p>
             </li>
           </ol>
         </div>
 
         <div class="stage">
-          <div class="win" role="img" aria-label="The CQ Studio UI v2 Full Radio window separated in 3D into its panels: command bar, ITU-R1 bandplan strip, live spectrum and waterfall, 3x Fs panoramic minimap, right Inspector Dock with dBFS meter and multi-VFO, bottom telemetry StatusBar, and floating Decoders rail view.">
+          <div class="win" role="img" aria-label="The CQ Studio UI v2 window separated in 3D into its panels: command bar, ITU-R1 bandplan, spectrum and waterfall, 3x Fs panoramic minimap, Inspector Dock, StatusBar, and floating Decoders rail.">
             <div class="plate"></div>
-            <picture class="ly ly-topbar" data-layer="bandplan"><img src="/assets/layers/ui-topbar.webp" alt="" width="1424" height="46"></picture>
-            <picture class="ly ly-bandplan" data-layer="bandplan"><img src="/assets/layers/ui-bandplan.webp" alt="" width="1116" height="28"></picture>
-            <picture class="ly ly-spectrum" data-layer="spectrum"><img src="/assets/layers/ui-spectrum.webp" alt="" width="1116" height="709"></picture>
-            <picture class="ly ly-minimap" data-layer="spectrum"><img src="/assets/layers/ui-minimap.webp" alt="" width="1116" height="43"></picture>
-            <picture class="ly ly-inspector" data-layer="inspector"><img src="/assets/layers/ui-inspector.webp" alt="" width="300" height="788"></picture>
-            <picture class="ly ly-statusbar" data-layer="statusbar"><img src="/assets/layers/ui-statusbar.webp" alt="" width="1424" height="26"></picture>
-            <picture class="ly ly-decoders ly-overlay" data-layer="decoders"><img src="/assets/layers/ui-decoders.webp" alt="" width="1080" height="623"></picture>
+            <picture class="ly ly-topbar" data-layer="bandplan"><img src="/assets/layers/ui-topbar.webp" alt="" width="1424" height="46" loading="lazy"></picture>
+            <picture class="ly ly-bandplan" data-layer="bandplan"><img src="/assets/layers/ui-bandplan.webp" alt="" width="1116" height="28" loading="lazy"></picture>
+            <picture class="ly ly-spectrum" data-layer="spectrum"><img src="/assets/layers/ui-spectrum.webp" alt="" width="1116" height="709" loading="lazy"></picture>
+            <picture class="ly ly-minimap" data-layer="spectrum"><img src="/assets/layers/ui-minimap.webp" alt="" width="1116" height="43" loading="lazy"></picture>
+            <picture class="ly ly-inspector" data-layer="inspector"><img src="/assets/layers/ui-inspector.webp" alt="" width="300" height="788" loading="lazy"></picture>
+            <picture class="ly ly-statusbar" data-layer="statusbar"><img src="/assets/layers/ui-statusbar.webp" alt="" width="1424" height="26" loading="lazy"></picture>
+            <picture class="ly ly-decoders ly-overlay" data-layer="decoders"><img src="/assets/layers/ui-decoders.webp" alt="" width="1080" height="623" loading="lazy"></picture>
           </div>
         </div>
 
-        <p class="explode-note">Real CQ Studio UI v2 panels captured against <code>--device sim</code> (<code>SIMULATED</code> badge untouched).</p>
+        <p class="note explode-note">Real UI v2 panels &middot; <code>--device sim</code> (<code>SIMULATED</code> badge visible).</p>
       </div>
     </section>
 
-    <section class="section" id="studio-modes">
-      <div class="container">
-        <div class="section-kicker">CQ Studio UI v2 &middot; Modes &amp; Views</div>
-        <h2>Three complexity levels. One Thin-Stream backend.</h2>
-        <p class="section-lead">
-          Switch live between <strong>Full</strong> (workstation), <strong>Simple</strong> (clean desktop), and <strong>Field</strong>
-          (touch + handheld Gamepad HUD) over an 80&ndash;300 KB/s WebSocket Thin-Stream from <code>cq-sentinel serve</code>.
-          Every UI capture below was taken honestly against <code>--device sim</code> (indicated by the untouched <code>SIMULATED</code> badge).
+    <!-- 3. Three Ways to Tune -->
+    <section class="modes" id="modes" aria-labelledby="modes-h">
+      <div class="modes-head">
+        <h2 id="modes-h">Three ways to tune.</h2>
+        <p>Switch live over one Thin-Stream backend.</p>
+      </div>
+      <div class="modes-strip">
+        <figure class="mode-card">
+          <div class="mode-media">
+            <img
+              src="/assets/shots/full-default-1x.webp"
+              width="1440"
+              height="900"
+              loading="lazy"
+              alt="CQ Studio Full desktop workstation mode with 2.048 MHz spectrum, waterfall, 3x Fs minimap, and Inspector Dock"
+            >
+          </div>
+          <figcaption>
+            <h3>Full</h3>
+            <p>Desktop workstation.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="mode-card">
+          <div class="mode-media">
+            <img
+              src="/assets/shots/simple-radio.webp"
+              width="1440"
+              height="900"
+              loading="lazy"
+              alt="CQ Studio Simple radio mode with clean spectrum display, large frequency readout, and one-click presets"
+            >
+          </div>
+          <figcaption>
+            <h3>Simple</h3>
+            <p>One-click monitoring.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="mode-card">
+          <div class="mode-media mode-media-field">
+            <img
+              src="/assets/shots/field-tune-pad.webp"
+              width="1280"
+              height="720"
+              loading="lazy"
+              alt="CQ Studio Field handheld mode on 1280x720 with touch controls and ROG Ally gamepad HUD bindings"
+            >
+          </div>
+          <figcaption>
+            <h3>Field</h3>
+            <p>Touch + ROG Ally gamepad.</p>
+          </figcaption>
+        </figure>
+      </div>
+      <p class="note modes-note">Captured against <code>--device sim</code> (<code>SIMULATED</code> badge intact).</p>
+    </section>
+
+    <!-- 4. Macro Close-Up + Real-RF Tabular Stats -->
+    <section class="macro" id="rf" aria-labelledby="rf-h">
+      <div class="macro-art">
+        <picture>
+          <source media="(max-width: 900px)" type="image/avif" srcset="/assets/img/macro-m.avif">
+          <source media="(max-width: 900px)" type="image/webp" srcset="/assets/img/macro-m.webp">
+          <source type="image/avif" srcset="/assets/img/macro-1440.avif 1440w, /assets/img/macro.avif 2400w" sizes="100vw">
+          <img
+            src="/assets/img/macro.webp"
+            width="1600"
+            height="900"
+            loading="lazy"
+            alt="Angled macro close-up of the CQ Studio waterfall bursts, bandplan presets, and live decoded APRS rows."
+          >
+        </picture>
+      </div>
+      <div class="macro-copy">
+        <h2 id="rf-h">Built for real RF.</h2>
+        <dl class="rf-stats">
+          <div>
+            <dt>0 drops</dt>
+            <dd>4.5 h Blog V4 soak &amp; USB replug</dd>
+          </div>
+          <div>
+            <dt>45 frames / 3 s</dt>
+            <dd>live off-air ADS-B</dd>
+          </div>
+          <div>
+            <dt>1 binary</dt>
+            <dd>CLI, daemon, Studio &amp; MCP</dd>
+          </div>
+        </dl>
+        <p class="note macro-note">
+          Macro shows live-decoded APRS test packets.
+          <a href="/docs/hardware-matrix.html">Hardware &amp; verification matrix &rarr;</a>
         </p>
-
-        <div class="mode-pillars">
-          <div class="pillar-card">
-            <div class="pillar-head">
-              <span class="pillar-title">Full</span>
-              <span class="pillar-tag">Workstation</span>
-            </div>
-            <p>Multi-VFO slices, 3&times; Fs panoramic minimap, Inspector Dock, Decoders rail, Unified Map, History coverage, and <code>&#8984;K</code> command palette.</p>
-          </div>
-          <div class="pillar-card">
-            <div class="pillar-head">
-              <span class="pillar-title">Simple</span>
-              <span class="pillar-tag">Clean Desktop</span>
-            </div>
-            <p>Focused frequency entry, mode buttons, squelch/gain sliders, saved band presets, and one-click local decode buttons without panel clutter.</p>
-          </div>
-          <div class="pillar-card">
-            <div class="pillar-head">
-              <span class="pillar-title">Field</span>
-              <span class="pillar-tag">Touch + Gamepad HUD</span>
-            </div>
-            <p>Built for phones and handhelds like ROG Ally (1280&times;720): oversized touch controls, live Thin-Stream link rate, and full gamepad button hints.</p>
-          </div>
-        </div>
-
-        <h3>Grab-and-drag panning, cursor-anchored zoom &amp; 3&times; Fs panoramic minimap</h3>
-        <div class="shot-grid-2">
-          <figure class="shot-frame">
-            <div class="shot-bar">
-              <span class="shot-bar-title">
-                <span class="shot-bar-dot" aria-hidden="true"></span>
-                Full Radio &mdash; 4.8&times; Cursor-Anchored Zoom
-              </span>
-              <span class="shot-sim-pill">SIMULATED</span>
-            </div>
-            <div class="shot-media">
-              <img
-                src="/assets/shots/full-zoomed-in.webp"
-                alt="CQ Studio Full Radio zoomed to 4.8x around 145.745 MHz with a 0.430 MHz span, showing cursor-anchored frequency readout and the resized amber viewport lens inside the 3x Fs panoramic minimap"
-                width="1440"
-                height="900"
-                loading="lazy"
-              >
-            </div>
-            <figcaption class="shot-caption">
-              <strong>Cursor-anchored scroll zoom (4.8&times;):</strong> Scroll to zoom directly under the frequency cursor (0.430 MHz span) while the resizable minimap lens frames the active window inside the 3&times; Fs overview. <em>Simulator capture.</em>
-            </figcaption>
-          </figure>
-
-          <figure class="shot-frame">
-            <div class="shot-bar">
-              <span class="shot-bar-title">
-                <span class="shot-bar-dot" aria-hidden="true"></span>
-                Full Radio &mdash; Grab-Drag Panoramic Trail
-              </span>
-              <span class="shot-sim-pill">SIMULATED</span>
-            </div>
-            <div class="shot-media">
-              <img
-                src="/assets/shots/full-drag-panned.webp"
-                alt="CQ Studio Full Radio after grab-and-drag horizontal panning to 145.952 MHz, displaying the live spectrum panoramic trail across the bottom 3x Fs minimap"
-                width="1440"
-                height="900"
-                loading="lazy"
-              >
-            </div>
-            <figcaption class="shot-caption">
-              <strong>Grab-and-drag spectrum panning:</strong> Drag directly across the spectrum canvas to sweep smoothly across adjacent channels while the bottom minimap retains a live panoramic trail. <em>Simulator capture.</em>
-            </figcaption>
-          </figure>
-        </div>
-
-        <h3>Decoders rail, Unified Map &amp; honest History coverage</h3>
-        <div class="shot-stack">
-          <figure class="shot-frame">
-            <div class="shot-bar">
-              <span class="shot-bar-title">
-                <span class="shot-bar-dot" aria-hidden="true"></span>
-                Full Unified Map &amp; 48h Meteor-M2 Pass Schedule
-              </span>
-              <span class="shot-sim-pill">SIMULATED</span>
-            </div>
-            <div class="shot-media">
-              <img
-                src="/assets/shots/unified-map.webp"
-                alt="CQ Studio Unified Map centered on QTH IN80dk with toggleable ADS-B, AIS, APRS, Meteor, and range ring layers alongside a 48-hour Meteor-M2 N2-3 and N2-4 satellite pass schedule and one-click Tune 137.900 and Decode LRPT button"
-                width="1440"
-                height="900"
-                loading="lazy"
-              >
-            </div>
-            <figcaption class="shot-caption">
-              <strong>Unified Map + 48h Meteor passes:</strong> Overlay ADS-B, AIS, APRS, and satellite layers around your QTH with range rings, live SGP4 Meteor-M2 N2-3 / N2-4 pass times, and one-click <code>137.900 MHz</code> LRPT tuning. <em>Simulator capture.</em>
-            </figcaption>
-          </figure>
-
-          <div class="shot-grid-2">
-            <figure class="shot-frame">
-              <div class="shot-bar">
-                <span class="shot-bar-title">
-                  <span class="shot-bar-dot" aria-hidden="true"></span>
-                  Full Decoders Rail &amp; Spectrum Strip
-                </span>
-                <span class="shot-sim-pill">SIMULATED</span>
-              </div>
-              <div class="shot-media">
-                <img
-                  src="/assets/shots/decoders-rail.webp"
-                  alt="CQ Studio Full Decoders view showing categorized Aviation, Maritime and Space, Amateur and ISM, and Voice and Pager decoder rail on the left, ADS-B map and active tracks table in the center, and a persistent live spectrum strip along the bottom"
-                  width="1440"
-                  height="900"
-                  loading="lazy"
-                >
-              </div>
-              <figcaption class="shot-caption">
-                <strong>Decoders rail &amp; persistent spectrum strip:</strong> Switch cleanly across Aviation, Maritime/Space, Amateur/ISM, and Voice/Pager decoders with explicit <code>RETUNE</code> indicators and CSV/JSONL export. <em>Simulator capture.</em>
-              </figcaption>
-            </figure>
-
-            <figure class="shot-frame">
-              <div class="shot-bar">
-                <span class="shot-bar-title">
-                  <span class="shot-bar-dot" aria-hidden="true"></span>
-                  Full History &amp; Honest Coverage
-                </span>
-                <span class="shot-sim-pill">SIMULATED</span>
-              </div>
-              <div class="shot-media">
-                <img
-                  src="/assets/shots/history-coverage.webp"
-                  alt="CQ Studio Full History view displaying Messages, Signals, Pictures, Coverage, and Recordings tabs, a telemetry strip showing monitored duration, message count, signal count, threshold, blind band, lost blocks, SIM badge, and timestamped ADS-B records"
-                  width="1440"
-                  height="900"
-                  loading="lazy"
-                >
-              </div>
-              <figcaption class="shot-caption">
-                <strong>History &amp; honest coverage:</strong> Tracks Messages, Signals, Pictures, Coverage, and Recordings alongside exact monitored duration, detection threshold, and lost-block counts so unmonitored bands are never reported as quiet. <em>Simulator capture.</em>
-              </figcaption>
-            </figure>
-          </div>
-        </div>
-
-        <h3>Simple desktop, Field handheld &amp; responsive mobile</h3>
-        <div class="modes-grid">
-          <div class="modes-left">
-            <figure class="shot-frame">
-              <div class="shot-bar">
-                <span class="shot-bar-title">
-                  <span class="shot-bar-dot" aria-hidden="true"></span>
-                  Simple Desktop Mode (1440&times;900)
-                </span>
-                <span class="shot-sim-pill">SIMULATED</span>
-              </div>
-              <div class="shot-media">
-                <img
-                  src="/assets/shots/simple-radio.webp"
-                  alt="CQ Studio Simple Desktop mode showing a clean spectrum and waterfall display, large 99.900000 MHz frequency box, demodulation mode selector, audio/squelch/RF gain sliders, band presets, and quick-decode buttons"
-                  width="1440"
-                  height="900"
-                  loading="lazy"
-                >
-              </div>
-              <figcaption class="shot-caption">
-                <strong>Simple desktop mode:</strong> Clean everyday radio layout with large frequency readout, saved station presets, and direct quick-decode buttons. <em>Simulator capture.</em>
-              </figcaption>
-            </figure>
-
-            <figure class="shot-frame">
-              <div class="shot-bar">
-                <span class="shot-bar-title">
-                  <span class="shot-bar-dot" aria-hidden="true"></span>
-                  Field Mode &mdash; ROG Ally 1280&times;720 + Gamepad HUD
-                </span>
-                <span class="shot-sim-pill">SIMULATED</span>
-              </div>
-              <div class="shot-media">
-                <img
-                  src="/assets/shots/field-tune-pad.webp"
-                  alt="CQ Studio Field mode at 1280x720 for handheld devices like ROG Ally, showing large touch-friendly Tune, Decode, and Map controls, Thin-Stream bandwidth telemetry, IQ record button, and bottom Gamepad HUD bindings for LB/RB, LS/D-Pad, LT/RT, A, B, X, Y, L3, and R3"
-                  width="1280"
-                  height="720"
-                  loading="lazy"
-                >
-              </div>
-              <figcaption class="shot-caption">
-                <strong>Field mode (ROG Ally 1280&times;720 + Gamepad HUD):</strong> Touch-first layout with live Thin-Stream link metrics (<code>36 KB/s &middot; 8 ms</code>), direct <code>REC IQ</code> button, and full controller HUD bindings. <em>Simulator capture.</em>
-              </figcaption>
-            </figure>
-          </div>
-
-          <figure class="shot-frame shot-frame-mobile">
-            <div class="shot-bar">
-              <span class="shot-bar-title">
-                <span class="shot-bar-dot" aria-hidden="true"></span>
-                Mobile (390&times;844)
-              </span>
-              <span class="shot-sim-pill">SIMULATED</span>
-            </div>
-            <div class="shot-media">
-              <img
-                src="/assets/shots/full-mobile.webp"
-                alt="CQ Studio responsive mobile layout at 390x844 showing stacked frequency header, ITU-R1 band strip, spectrum, waterfall, 3x Fs minimap, and bottom Radio, Memory, and System tabs"
-                width="390"
-                height="844"
-                loading="lazy"
-              >
-            </div>
-            <figcaption class="shot-caption">
-              <strong>Responsive mobile (390&times;844):</strong> Full spectrum, waterfall, panoramic minimap, and Settings access right from a phone browser over Tailscale or LAN. <em>Simulator capture.</em>
-            </figcaption>
-          </figure>
-        </div>
       </div>
     </section>
 
-    <section class="section" id="download">
-      <div class="container">
-        <div class="section-kicker">Install</div>
-        <h2>Download &amp; Install <code>v0.1.0-alpha.1</code></h2>
-        <p class="section-lead">
-          <code>v0.1.0-alpha.1</code> is the first public preview of <strong>CQ Sentinel</strong>. Prebuilt archives, Debian/RPM packages,
-          and cryptographic <code>SHA256SUMS</code> are published on GitHub Releases &mdash; or compile directly from source with Cargo.
-        </p>
-
-        <div class="download-links">
-          <a class="btn btn-primary" href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Download v0.1.0-alpha.1</a>
-          <a class="btn" href="https://github.com/pescrv/cq/releases/latest">Latest Release</a>
-          <a class="btn" href="https://github.com/pescrv/cq">GitHub Repository</a>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <h3>Prebuilt Binaries, Packages &amp; Checksums</h3>
-            <p>
-              Download the release archive for your architecture from
-              <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1"><code>v0.1.0-alpha.1</code></a>
-              and verify against the release <code>SHA256SUMS</code>:
-            </p>
-            <ul>
-              <li><strong>Linux (<code>x86_64</code> &amp; <code>aarch64</code>):</strong> standalone <code>.tar.gz</code> binary, <code>.deb</code>, and <code>.rpm</code> packages.</li>
-              <li><strong>macOS (<code>arm64</code> / <code>x86_64</code>):</strong> <code>.tar.gz</code> archives (unsigned preview builds; built on <code>macos-14</code> / <code>macos-15</code>).</li>
-              <li><strong>Windows (<code>x86_64</code>):</strong> <code>.zip</code> archive (unsigned preview; use Zadig WinUSB for RTL-SDR).</li>
-            </ul>
-            <pre><code><span class="t-dim"># Verify downloaded archive or .deb/.rpm against SHA256SUMS</span>
-sha256sum -c SHA256SUMS --ignore-missing
-
-<span class="t-dim"># Check host readiness (udev rules, DVB blacklist, self-test)</span>
-cq-sentinel doctor --json</code></pre>
-          </div>
-
-          <div class="card">
-            <h3>Build from Source (Rust)</h3>
-            <p>
-              Requires a stable Rust toolchain. The default build includes native USB RTL-SDR support via pure-Rust
-              <code>rtlsdr-nusb</code> (zero <code>librtlsdr</code> or <code>libusb</code> required at runtime):
-            </p>
-            <pre><code>git clone https://github.com/pescrv/cq.git
-cd cq
-cargo build --release -p cq-sentinel
-./target/release/cq-sentinel doctor --json
-
-<span class="t-dim"># Start the daemon on a plugged-in RTL-SDR (or pass --device)</span>
-./target/release/cq-sentinel serve --port 5259 --freq 145.5M</code></pre>
-            <p>
-              Need <code>librtlsdr</code> instead of native Rust USB? Compile with <code>--features hw-rtlsdr-c</code>.
-              See the <a href="/docs/quickstart-blog-v4.html">Blog V4 Quickstart</a> for Linux udev rules and DVB blacklisting.
-            </p>
-          </div>
-        </div>
-
-        <div class="callout">
-          <strong><code>v0.1.0-alpha.1</code> Preview Notes:</strong>
-          <ul>
-            <li><strong>RTL-SDR Blog V4 UHF tip:</strong> Native USB (<code>rtlsdr-nusb</code>, auto-detected when <code>--device</code> is omitted) works for FM and strong UHF signals, but currently measures ~4&ndash;30 dB lower on UHF than <code>rtl_tcp</code> backed by <code>rtl-sdr-blog</code> at the same gain. For maximum UHF sensitivity (ADS-B, weak 70 cm) on a Blog V4, pass <code>--device rtl_tcp://127.0.0.1:1234</code>.</li>
-            <li><strong>Unsigned macOS builds:</strong> Release binaries from <code>macos-14</code> / <code>macos-15</code> are unsigned previews until Apple Developer ID signing is configured (clear Gatekeeper quarantine or build locally with Cargo).</li>
-            <li><strong>CQ Studio bundling:</strong> CQ Studio runs today as the web client served alongside <code>cq-sentinel serve</code>; standalone Tauri desktop installers are post-launch.</li>
-          </ul>
-        </div>
+    <!-- 5. Themes Showcase -->
+    <section class="themes" id="themes" aria-labelledby="themes-h">
+      <div class="themes-copy">
+        <h2 id="themes-h">Make it yours.</h2>
+        <p>Dark, Light, Yaesu, or any CSS URL.</p>
       </div>
+      <picture>
+        <source media="(max-width: 900px)" type="image/avif" srcset="/assets/img/themes-m.avif">
+        <source media="(max-width: 900px)" type="image/webp" srcset="/assets/img/themes-m.webp">
+        <source type="image/avif" srcset="/assets/img/themes-1440.avif 1440w, /assets/img/themes.avif 2400w" sizes="100vw">
+        <img
+          src="/assets/img/themes.webp"
+          width="1600"
+          height="900"
+          loading="lazy"
+          alt="Two floating CQ Studio glass panels showcasing the default dark theme behind the amber Yaesu-inspired theme."
+        >
+      </picture>
+      <p class="note themes-note">Simulated signals. CQ is not affiliated with Yaesu.</p>
     </section>
 
-    <section class="section" id="status">
-      <div class="container">
-        <div class="section-kicker">Transparency</div>
-        <h2>Real-RF Verified Core &amp; 3-Tier Status Matrix</h2>
-        <p class="section-lead">
-          CQ separates physical hardware results from off-air captures and synthetic tests. Only capabilities proven on real radio hardware
-          or independent reference oracles are promoted as verified.
-        </p>
+    <!-- 6. 3D Aluminum Hardware Block & Download -->
+    <section class="download-block" id="download" aria-labelledby="download-h">
+      <div class="download-grid">
+        <picture class="download-art">
+          <source type="image/avif" srcset="/assets/img/block-700.avif 700w, /assets/img/block.avif 1400w" sizes="(max-width: 900px) 100vw, 48vw">
+          <img
+            src="/assets/img/block.webp"
+            width="1400"
+            height="1400"
+            loading="lazy"
+            alt="Milled dark-aluminum 3D CQ hardware block with a glowing amber tuning needle."
+          >
+        </picture>
 
-        <div class="grid-4" style="margin-bottom: 1.5rem;">
-          <div class="rf-card">
-            <div class="rf-card-label">Real RF &middot; 1090 MHz</div>
-            <div class="rf-card-metric">ADS-B Live</div>
-            <p>120 real aircraft frames in a 5 s capture; 406 live frames via <code>serve</code>; 12 frames in 3 s through <code>mcp</code>.</p>
+        <div class="download-copy">
+          <h2 id="download-h">One binary.<br>Ready to receive.</h2>
+          <div class="download-cta">
+            <a class="go go-lg" href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Download v0.1.0-alpha.1</a>
           </div>
-          <div class="rf-card">
-            <div class="rf-card-label">Real Recording &middot; 137.9 MHz</div>
-            <div class="rf-card-metric">&gt;99.9% vs SatDump</div>
-            <p>Meteor-M2 LRPT 72k matches SatDump within 2 grey levels (120 s N2-4 pass); 3,860 RS-valid CADUs on full 15 min pass with 221 composite &amp; <code>--tle</code> coastlines.</p>
-          </div>
-          <div class="rf-card">
-            <div class="rf-card-label">Physical USB Recovery</div>
-            <div class="rf-card-metric">0 Dropped Blocks</div>
-            <p>Verified unplug/replug on Blog V4 (<code>rtlsdr-nusb</code>, <code>Dev 022 &rarr; 023</code>): same PID stayed active, 45 real ADS-B frames in 3 s post-replug.</p>
-          </div>
-          <div class="rf-card">
-            <div class="rf-card-label">Long-Run &amp; MCP E2E</div>
-            <div class="rf-card-metric">4.5 h Soak</div>
-            <p>Continuous 2.048 MSPS Blog V4 soak with 0 dropped blocks and no audio gap &gt;200 ms; <code>serve</code> + <code>mcp</code> verified end-to-end on real RTL-SDR.</p>
-          </div>
+          <pre class="cmd-line" tabindex="0"><code><span class="cmd-prompt">$</span> cargo build --release -p cq-sentinel</code></pre>
+          <p class="dl-links">
+            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Linux .deb/.rpm</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">macOS</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Windows</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">SHA256SUMS</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="/docs/">Docs</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="/docs/hardware-matrix.html">Verification</a>
+          </p>
         </div>
-
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Tier</th>
-                <th>Capabilities &amp; Decoders</th>
-                <th>Verification Evidence &amp; Known Caveats</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><span class="badge badge-ok">Tier 1 &middot; Real RF</span></td>
-                <td>
-                  <strong>ADS-B</strong>, <strong>Meteor-M2 LRPT (72k)</strong>, <code>spectrum</code>, <code>scan</code>, <code>record</code> (SigMF v1.0.0), <code>tune</code> (NFM/CTCSS), <code>doctor</code>, <code>serve</code> soak &amp; USB hot-replug, <code>serve</code> + <code>mcp</code> e2e
-                </td>
-                <td>
-                  Tested on physical RTL-SDR Blog V4 hardware (<code>rtl_tcp</code> and native <code>rtlsdr-nusb</code>): live ADS-B frames, 4.5 h soak (0 drops), physical USB hot-unplug/replug recovery, <code>clipped=0</code> / <code>ctcssHz: null</code> on NFM noise, SigMF <code>core:datetime</code> + <code>core:hw</code> populated, and live <code>mcp</code> <code>rf_decode adsb</code>. <em>Meteor LRPT verified on our own off-air N2-4 recording (live pass pending).</em>
-                </td>
-              </tr>
-              <tr>
-                <td><span class="badge badge-warn">Tier 2 &middot; Real Captures &amp; Oracles</span></td>
-                <td>
-                  <strong>FT8</strong>, <strong>LoRa</strong>, <strong>APRS</strong>, <strong>AIS</strong>, <strong>POCSAG</strong>, <strong>DMR</strong>, <code>sat</code> (SGP4)
-                </td>
-                <td>
-                  <strong>FT8</strong> (WSJT-X <code>ft8sim</code>): 50/50 at &minus;15 &amp; &minus;18 dB, 46/50 at &minus;20 dB, 0 false decodes.
-                  <strong>LoRa</strong>: matches EPFL <code>gr-lora_sdr</code> (SF7&ndash;12, 96/96), decodes real CC0 RN2483 (5/5 valid CRC) + 3 off-air SF11/250 kHz Meshtastic packets.
-                  <strong>APRS</strong> (Dire Wolf <code>gen_packets</code>): 4/4 clean, 65/100 rising noise (Dire Wolf: 72); <code>serve</code> nominal freq bug fixed.
-                  <strong>AIS / POCSAG / DMR</strong>: partial off-air recordings (DMR reads talkgroup/ID, no voice).
-                  <strong><code>sat</code></strong>: matches reference <code>sgp4</code> with stale-TLE check &amp; QTH warning.
-                </td>
-              </tr>
-              <tr>
-                <td><span class="badge badge-muted">Tier 3 &middot; Synthetic Only</span></td>
-                <td>
-                  <strong>FT4</strong>, <strong>ACARS</strong>, <strong>CW</strong>, <strong>VOR</strong>, <strong>NOAA APT</strong> (retired), <code>weak</code>, <code>watch</code>, <code>rigctl</code>, History/Sentinel sweeps, <code>mcp --http</code> remote client, CQ Studio web UI
-                </td>
-                <td>
-                  Verified against CQ&rsquo;s own generated I/Q, <code>--device sim</code>, or mock <code>rtl_tcp</code> servers. Not yet scored against independent reference generators or physical RF passes. Native Tauri desktop packaging and HTTPS-fronted remote Claude clients are post-launch.
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="cli">
-      <div class="container">
-        <div class="section-kicker">Deterministic CLI &amp; MCP</div>
-        <h2>Modern CLI ergonomics &amp; RX-only automation</h2>
-        <p class="section-lead">
-          Every frequency flag accepts SI suffixes (<code>144.8M</code>, <code>1090M</code>, <code>12.5k</code>, <code>7.074MHz</code>).
-          Without <code>--device</code>, one-shot commands use a plugged-in RTL-SDR automatically (or clearly label simulated output);
-          <code>serve</code> and <code>watch</code> refuse to fake RF silently unless <code>--device sim</code> is explicitly passed.
-        </p>
-
-        <div class="terminal" aria-label="cq-sentinel modern CLI examples">
-          <div class="terminal-bar">
-            <span>cq-sentinel v0.1.0-alpha.1 &mdash; SI frequencies, decode --list, SigMF v1.0.0, weak, sat, RX-only mcp</span>
-            <span>AGPL-3.0-or-later</span>
-          </div>
-          <pre><code><span class="t-dim"># Honest verification labels for every built-in decoder</span>
-<span class="t-prompt">$</span> <span class="t-cmd">cq-sentinel decode --list</span>
-  adsb         <span class="t-pass">real-rf</span>      Ready        1090000000 Hz  ADS-B 1090 MHz
-  meteor-lrpt  <span class="t-pass">real-rf</span>      Ready        137900000 Hz   Meteor-M2 LRPT 72k
-  lora         <span class="t-warn">capture</span>      Ready        868100000 Hz   LoRa ISM
-  ais          <span class="t-warn">capture</span>      Ready        161975000 Hz   AIS Marine VHF
-  noaa-apt     <span class="t-dim">retired-sat</span>  Experimental 137100000 Hz   NOAA APT
-  ft8          <span class="t-dim">synthetic</span>    Ready        7074000 Hz     FT8 (oracle-verified)
-
-<span class="t-dim"># SI suffixes everywhere + SigMF v1.0.0 with core:datetime and core:hw</span>
-<span class="t-prompt">$</span> <span class="t-cmd">cq-sentinel spectrum --freq 144.8M --json</span>
-<span class="t-prompt">$</span> <span class="t-cmd">cq-sentinel scan --start 144M --end 146M --json</span>
-<span class="t-prompt">$</span> <span class="t-cmd">cq-sentinel record --freq 144.8M --duration 30 --output aprs-pass</span>
-
-<span class="t-dim"># Satellite passes (warns if --lat/--lon omitted instead of silent QTH)</span>
-<span class="t-prompt">$</span> <span class="t-cmd">cq-sentinel sat --tle weather.txt --lat 40.42 --lon -3.70 --hours 48 --json</span>
-
-<span class="t-dim"># Linear drift-compensated weak-signal spectrum averaging</span>
-<span class="t-prompt">$</span> <span class="t-cmd">cq-sentinel weak --input carrier.sigmf-data --span 5k --json</span>
-
-<span class="t-dim"># Single-owner daemon + RX-only MCP client (stdio or authenticated --http)</span>
-<span class="t-prompt">$</span> <span class="t-cmd">cq-sentinel serve --port 5259 --freq 1090M</span>
-<span class="t-prompt">$</span> <span class="t-cmd">cq-sentinel mcp</span>                                <span class="t-dim"># stdio JSON-RPC 2.0</span>
-<span class="t-prompt">$</span> <span class="t-cmd">CQ_MCP_TOKEN=... cq-sentinel mcp --http</span>        <span class="t-dim"># Bearer auth, RX-only, ~4 KB cap</span></code></pre>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="architecture">
-      <div class="container">
-        <div class="section-kicker">Architecture &amp; Hardware</div>
-        <h2>Compute next to the antenna. Thin clients everywhere.</h2>
-        <p class="section-lead">
-          Six Rust crates split cleanly between the dual-licensed wire protocol, the lock-free SDR engine, and thin workstation/MCP clients.
-          Raw 2.048&ndash;2.4 MSPS IQ stays at the receiver while CQ Studio and MCP consume 80&ndash;300 KB/s Thin-Stream frames.
-        </p>
-
-        <pre><code>  CLI / TUI       MCP (RX-only)      watch (SGP4)        CQ Studio (Web / Tauri)
-      \                |                  |                       /
-       +---------------+------------------+----------------------+
-                       |  in-process or WebSocket (Thin-Stream 80-300 KB/s)
-                 [cq-protocol]  (MIT OR Apache-2.0)
-                       |
-                 [cq-engine]    DeviceArbiter (P0..P4 leases + VfoSlice + multi-dongle)
-                /      |      \
-         [cq-dsp]   [cq-hw]   [cq-decoders]</code></pre>
-
-        <div class="callout">
-          <strong>Honest single-LO arbitration:</strong> One RTL-SDR has one local oscillator (~2 MHz usable instantaneous bandwidth).
-          CQ never pretends a single dongle can watch 1090 MHz and 137.9 MHz simultaneously. Consumers inside the same passband share a
-          <code>VfoSlice</code> with zero retuning; conflicting tasks preempt deterministically via <code>HardwareLease</code> priorities
-          (<code>Tx &gt; SatPass &gt; Ui &gt; Mcp &gt; IdleScan</code>).
-        </div>
-
-        <div class="grid-3" style="margin: 1.5rem 0;">
-          <div class="card">
-            <div class="lockup-head">
-              <img src="/assets/cq-mark.svg" alt="CQ Sentinel mark" width="38" height="38" loading="lazy">
-              <div>
-                <div class="lockup-name">CQ <span>Sentinel</span></div>
-                <div class="lockup-sub">CLI &middot; Daemon &middot; MCP</div>
-              </div>
-            </div>
-            <p>
-              Native Rust binary for <code>doctor</code>, <code>spectrum</code>, <code>tune</code>, <code>scan</code>, <code>weak</code>,
-              <code>decode</code>, <code>sat</code>, <code>record</code>, <code>watch</code>, <code>mcp</code>, and <code>serve</code>.
-              Licensed <code>AGPL-3.0-or-later</code>.
-            </p>
-          </div>
-
-          <div class="card">
-            <div class="lockup-head">
-              <img src="/assets/cq-mark.svg" alt="CQ Studio mark" width="38" height="38" loading="lazy">
-              <div>
-                <div class="lockup-name">CQ <span>Studio</span></div>
-                <div class="lockup-sub">Full &middot; Simple &middot; Field UI</div>
-              </div>
-            </div>
-            <p>
-              React 19 + Tauri v2 workstation backed directly by <code>cq-sentinel serve</code> over Thin-Stream WebSocket.
-              Web UI ships today; native Tauri desktop bundling follows post-launch. Licensed <code>AGPL-3.0-or-later</code>.
-            </p>
-          </div>
-
-          <div class="card">
-            <div class="lockup-head">
-              <img src="/assets/cq-mark.svg" alt="cq-protocol mark" width="38" height="38" loading="lazy">
-              <div>
-                <div class="lockup-name"><code>cq-protocol</code></div>
-                <div class="lockup-sub">Wire Spec &amp; Schemas</div>
-              </div>
-            </div>
-            <p>
-              Binary Thin-Stream frames (<code>SFFT</code>/<code>SAUD</code>/<code>SMTR</code>/<code>SCON</code>/<code>SIMG</code>),
-              Bridge RPC, and MCP JSON schemas so third-party tools can integrate cleanly under <code>MIT OR Apache-2.0</code>.
-            </p>
-          </div>
-        </div>
-
-        <h3 id="hardware">Hardware Support Matrix</h3>
-        <p class="section-lead">
-          A device is only marked verified after repeatable physical hardware testing. See the full
-          <a href="/docs/hardware-matrix.html">hardware matrix guide</a>.
-        </p>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Device / Source</th>
-                <th>Status in v0.1.0-alpha.1</th>
-                <th>URI / Driver</th>
-                <th>Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>RTL-SDR Blog V4 via <code>rtl_tcp</code></strong></td>
-                <td><span class="badge badge-ok">Verified</span></td>
-                <td><code>rtl_tcp://host:port</code></td>
-                <td>Best UHF sensitivity on Blog V4; 4.5 h soak (0 drops), live ADS-B, spectrum, scan, record.</td>
-              </tr>
-              <tr>
-                <td><strong>RTL-SDR native USB</strong></td>
-                <td><span class="badge badge-ok">Verified (VHF/UHF)</span></td>
-                <td><code>rtlsdr://[index]</code></td>
-                <td>Default pure-Rust <code>rtlsdr-nusb</code> (auto-detected) with verified USB hot-unplug/replug recovery. Lower UHF gain than <code>rtl_tcp</code> on Blog V4; HF unchecked.</td>
-              </tr>
-              <tr>
-                <td><strong>Simulator</strong></td>
-                <td><span class="badge badge-ok">Works</span></td>
-                <td><code>sim</code></td>
-                <td>Always labeled <code>SIMULATED</code>; default fallback for one-shot commands only.</td>
-              </tr>
-              <tr>
-                <td><strong>SigMF v1.0.0 replay</strong></td>
-                <td><span class="badge badge-ok">Works</span></td>
-                <td><code>sigmf://path</code></td>
-                <td>Local and off-air replay (<code>--loop</code> supported); writes <code>core:datetime</code> and <code>core:hw</code>.</td>
-              </tr>
-              <tr>
-                <td><strong>ADALM-Pluto, SpyServer</strong></td>
-                <td><span class="badge badge-warn">Partial</span></td>
-                <td><code>pluto://</code>, <code>spyserver://</code></td>
-                <td>Mock-server tested only; no physical hardware run yet.</td>
-              </tr>
-              <tr>
-                <td><strong>HackRF, Airspy, SoapySDR</strong></td>
-                <td><span class="badge badge-muted">Post-launch</span></td>
-                <td>Roadmap</td>
-                <td>Scaffolding in <code>cq-hw</code>; frozen until after public launch.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="docs">
-      <div class="container">
-        <div class="section-kicker">Guides &amp; Credits</div>
-        <h2>Operator Documentation</h2>
-        <div class="grid-3">
-          <a class="card" href="/docs/quickstart-blog-v4.html">
-            <h3>Quickstart: RTL-SDR Blog V4</h3>
-            <p>Linux udev rules, DVB kernel module blacklisting, Blog V4 UHF <code>rtl_tcp</code> guidance, macOS/Windows notes, and <code>doctor --json</code>.</p>
-          </a>
-          <a class="card" href="/docs/hardware-matrix.html">
-            <h3>Hardware Support Matrix</h3>
-            <p>Physical-hardware tested vs mock-only vs post-launch SDRs, single-LO arbitration, and how to contribute hardware reports.</p>
-          </a>
-          <a class="card" href="/docs/mcp-safety.html">
-            <h3>MCP Safety &amp; Threat Model</h3>
-            <p>RX-only defaults, authenticated <code>--http</code> with <code>CQ_MCP_TOKEN</code>, RF prompt-injection defense, and <code>TxSafetyInterlock</code>.</p>
-          </a>
-        </div>
-
-        <h3>Upstream Acknowledgements</h3>
-        <p class="section-lead" style="margin-bottom:0">
-          CQ stands on the shoulders of open-source radio pioneers:
-          <strong>Alexandre Rouma</strong> (<code>SDR++</code>),
-          <strong>Aang23 &amp; contributors</strong> (<code>SatDump</code>),
-          <strong>Joe Taylor K1JT &amp; team</strong> (<code>WSJT-X</code>),
-          <strong>John Langner WB2OSZ</strong> (<code>Dire Wolf</code>),
-          <strong>Osmocom</strong> (<code>rtl-sdr</code>), and
-          <strong>RTL-SDR Blog</strong> (<code>rtl-sdr-blog</code>).
-        </p>
       </div>
     </section>
   </main>
 
-  <footer class="site-footer">
-    <div class="container footer-grid">
-      <div>
-        <strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; <code>v0.1.0-alpha.1</code> &middot; 73 de <strong>EA4JGC</strong>
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Releases</a>
-        <a href="/docs/">Docs</a>
-        <a href="https://github.com/pescrv/cq/blob/main/LICENSE">AGPL-3.0-or-later</a>
-        <a href="https://github.com/pescrv/cq/blob/main/TRADEMARK.md">Trademark</a>
-        <a href="https://github.com/pescrv/cq/blob/main/ROADMAP.md">Roadmap</a>
-        <a href="https://github.com/pescrv/cq">Source</a>
-      </div>
+  <footer class="foot">
+    <div class="foot-left">
+      <svg viewBox="20 20 90 90" width="20" height="20" aria-hidden="true">
+        <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+        <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+      </svg>
+      <span>AGPL-3.0-or-later &middot; <code>cq-protocol</code> MIT OR Apache-2.0</span>
     </div>
+    <nav class="foot-links" aria-label="Footer">
+      <a href="/docs/">Docs</a>
+      <a href="/docs/hardware-matrix.html">Verification</a>
+      <a href="https://github.com/pescrv/cq/blob/main/ROADMAP.md">Roadmap</a>
+      <a href="https://github.com/pescrv/cq">GitHub</a>
+      <span class="foot-sig">73 de EA4JGC</span>
+    </nav>
   </footer>
 </body>
 </html>
