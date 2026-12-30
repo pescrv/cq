@@ -45,7 +45,7 @@ jobs:
             nfpm_arch: arm64
             build_packages: true
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             archive_ext: tar.gz
             bin_ext: ""
             nfpm_arch: ""
