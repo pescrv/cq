@@ -4,22 +4,31 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Quickstart: RTL-SDR Blog V4 &mdash; CQ Docs</title>
-  <meta name="description" content="Prepare Linux, Raspberry Pi, macOS, and Windows hosts for RTL-SDR Blog V4 and run cq-sentinel doctor --json.">
+  <meta name="description" content="Prepare Linux, Raspberry Pi, macOS, and Windows hosts for RTL-SDR Blog V4, native USB rtlsdr-nusb, UHF rtl_tcp tips, and cq-sentinel doctor --json.">
+  <link rel="canonical" href="https://cqradio.dev/docs/quickstart-blog-v4.html">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="CQ">
+  <meta property="og:title" content="Quickstart: RTL-SDR Blog V4 — CQ Docs">
+  <meta property="og:description" content="Linux udev rules, DVB blacklist, native rtlsdr-nusb USB + UHF rtl_tcp tip, macOS unsigned preview notes, and cq-sentinel doctor --json.">
+  <meta property="og:url" content="https://cqradio.dev/docs/quickstart-blog-v4.html">
+  <meta property="og:image" content="https://cqradio.dev/assets/shots/full-default-1x.png">
 </head>
 <body>
   <header class="site-header">
     <div class="container">
       <a class="brand" href="/">
-        <img src="/assets/cq-mark.svg" alt="CQ">
+        <img src="/assets/cq-mark.svg" alt="CQ logo mark" width="28" height="28">
         <span>CQ</span>
         <span class="brand-domain">cqradio.dev</span>
       </a>
       <nav class="nav" aria-label="Primary">
+        <a href="/#studio">Studio</a>
+        <a href="/#download" class="nav-release">v0.1.0-alpha.1</a>
+        <a href="/#status">Verification</a>
+        <a href="/#cli">CLI &amp; MCP</a>
         <a href="/#architecture">Architecture</a>
-        <a href="/#hardware">Hardware</a>
-        <a href="/#benchmarks">Benchmarks</a>
         <a href="/docs/" aria-current="page">Docs</a>
         <a href="https://github.com/pescrv/cq">GitHub</a>
       </nav>
@@ -51,8 +60,11 @@
       </p>
 
       <div class="callout">
-        <strong>State at <code>89fced2</code>:</strong> the dongle is reachable only through <code>rtl_tcp</code>; native USB
-        is not implemented. Without <code>--device</code>, every command (including <code>serve</code>) uses the built-in simulator.
+        <strong>Native USB &amp; UHF Tip (<code>v0.1.0-alpha.1</code>):</strong> The default build includes native pure-Rust USB
+        (<code>rtlsdr-nusb</code>, auto-detected when <code>--device</code> is omitted) with verified physical hot-unplug/replug recovery.
+        On an RTL-SDR Blog V4, native USB receives FM and strong UHF signals at levels ~4&ndash;30 dB below <code>rtl_tcp</code>
+        backed by <code>rtl-sdr-blog</code> at the same gain (HF unchecked). For maximum UHF sensitivity (ADS-B, weak 70 cm),
+        connect via <code>--device rtl_tcp://127.0.0.1:1234</code> or build with <code>--features hw-rtlsdr-c</code>.
       </div>
 
       <h2>Linux (Debian / Ubuntu / Fedora / Arch)</h2>
@@ -74,13 +86,18 @@ sudo update-initramfs -u   # Debian/Ubuntu</code></pre>
       <ul>
         <li><strong>Power &amp; thermals:</strong> Use an official PSU or powered USB hub for steady 2.048&ndash;2.4 MSPS sampling.</li>
         <li><strong>USB 3.0 noise:</strong> Keep the dongle on a short shielded extension away from USB 3.0 SSD cables and Wi-Fi antennas.</li>
-        <li><strong>Systemd (optional):</strong> Install <code>packaging/linux/cq-sentinel.service</code> (<code>NoNewPrivileges=true</code>, <code>ProtectSystem=strict</code>, <code>SupplementaryGroups=plugdev</code>). It runs <code>watch --config</code>, which is not implemented, so the unit does not work yet.</li>
+        <li><strong>Headless daemon:</strong> Run <code>cq-sentinel serve</code> next to the antenna and connect CQ Studio or MCP over Tailscale/LAN Thin-Stream (80&ndash;300 KB/s) with <code>CQ_SERVE_TOKEN</code> set for non-loopback binds.</li>
       </ul>
 
       <h2>macOS (Apple Silicon &amp; Intel)</h2>
-      <p>No DVB kernel extension conflict exists on macOS. Confirm USB enumeration and install Xcode Command Line Tools if building from source:</p>
+      <p>
+        No DVB kernel extension conflict exists on macOS. Note that <code>v0.1.0-alpha.1</code> macOS archives
+        (built on <code>macos-14</code> / <code>macos-15</code>) are currently <strong>unsigned previews</strong> until Apple
+        Developer ID signing is configured. You can also build locally with Cargo:
+      </p>
       <pre><code>system_profiler SPUSBDataType | grep -i -A 6 "RTL"
-xcode-select --install</code></pre>
+xcode-select --install
+cargo build --release -p cq-sentinel</code></pre>
 
       <h2>Windows (WinUSB via Zadig)</h2>
       <ol>
@@ -90,14 +107,18 @@ xcode-select --install</code></pre>
         <li>Set the target driver to <code>WinUSB</code> and click <strong>Replace Driver</strong>.</li>
       </ol>
 
-      <h2>Use the dongle</h2>
-      <p>Start a V4-capable <code>rtl_tcp</code>, then pass it with <code>--device</code>:</p>
-      <pre><code>rtl_tcp -a 127.0.0.1 -p 1234
-cq-sentinel spectrum --freq 100000000 --device rtl_tcp://127.0.0.1:1234 --json
-cq-sentinel serve --device rtl_tcp://127.0.0.1:1234 --freq 100000000</code></pre>
+      <h2>Use the Dongle</h2>
+      <p>Auto-detect native USB, or connect through a V4-capable <code>rtl_tcp</code> for best UHF gain:</p>
+      <pre><code># Native USB (auto-detected when --device is omitted; supports physical unplug/replug recovery)
+cq-sentinel spectrum --freq 100M --json
+cq-sentinel serve --port 5259 --freq 145.5M
+
+# Via rtl_tcp (recommended for maximum UHF sensitivity on Blog V4)
+rtl_tcp -a 127.0.0.1 -p 1234
+cq-sentinel serve --port 5259 --device rtl_tcp://127.0.0.1:1234 --freq 1090M</code></pre>
 
       <h2>Run <code>cq-sentinel doctor --json</code></h2>
-      <pre><code>cargo run -p cq-sentinel -- doctor --json</code></pre>
+      <pre><code>cq-sentinel doctor --json</code></pre>
       <div class="table-wrap">
         <table>
           <thead>
@@ -117,7 +138,7 @@ cq-sentinel serve --device rtl_tcp://127.0.0.1:1234 --freq 100000000</code></pre
 
   <footer class="site-footer">
     <div class="container footer-grid">
-      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; 73 de <strong>EA4JGC</strong></div>
+      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; <code>v0.1.0-alpha.1</code> &middot; 73 de <strong>EA4JGC</strong></div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/docs/hardware-matrix.html">Next: Hardware Matrix &rarr;</a>

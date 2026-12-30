@@ -3,23 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Documentation &mdash; CQ</title>
-  <meta name="description" content="Practical operator guides and technical references for CQ Sentinel and CQ Studio.">
+  <title>Documentation &mdash; CQ v0.1.0-alpha.1</title>
+  <meta name="description" content="Operator guides, hardware support matrix, and MCP safety documentation for CQ Sentinel and CQ Studio v0.1.0-alpha.1.">
+  <link rel="canonical" href="https://cqradio.dev/docs/">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="CQ">
+  <meta property="og:title" content="CQ Documentation — v0.1.0-alpha.1">
+  <meta property="og:description" content="Setup, RTL-SDR Blog V4 quickstart, hardware support matrix, and RX-only MCP safety guides for CQ.">
+  <meta property="og:url" content="https://cqradio.dev/docs/">
+  <meta property="og:image" content="https://cqradio.dev/assets/shots/full-default-1x.png">
 </head>
 <body>
   <header class="site-header">
     <div class="container">
       <a class="brand" href="/">
-        <img src="/assets/cq-mark.svg" alt="CQ">
+        <img src="/assets/cq-mark.svg" alt="CQ logo mark" width="28" height="28">
         <span>CQ</span>
         <span class="brand-domain">cqradio.dev</span>
       </a>
       <nav class="nav" aria-label="Primary">
+        <a href="/#studio">Studio</a>
+        <a href="/#download" class="nav-release">v0.1.0-alpha.1</a>
+        <a href="/#status">Verification</a>
+        <a href="/#cli">CLI &amp; MCP</a>
         <a href="/#architecture">Architecture</a>
-        <a href="/#hardware">Hardware</a>
-        <a href="/#benchmarks">Benchmarks</a>
         <a href="/docs/" aria-current="page">Docs</a>
         <a href="https://github.com/pescrv/cq">GitHub</a>
       </nav>
@@ -37,12 +46,11 @@
       </ul>
       <h4>Repository</h4>
       <ul>
+        <li><a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Release v0.1.0-alpha.1</a></li>
         <li><a href="https://github.com/pescrv/cq/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
         <li><a href="https://github.com/pescrv/cq/blob/main/docs/architecture/lockfree-ring-buffer.md">Lock-Free IQ Ring Buffer</a></li>
         <li><a href="https://github.com/pescrv/cq/blob/main/docs/architecture/device-arbiter-leases.md">DeviceArbiter &amp; Leases</a></li>
         <li><a href="https://github.com/pescrv/cq/blob/main/docs/studio/SIDECAR_INTEGRATION.md">Studio Sidecar Guide</a></li>
-        <li><a href="https://github.com/pescrv/cq/blob/main/benchmarks/COMPARE_REFERENCES.md">Benchmark References</a></li>
-        <li><a href="https://github.com/pescrv/cq/blob/main/docs/rfcs/0001-meteor-m2-lrpt.md">RFC 0001: Meteor-M2 LRPT</a></li>
         <li><a href="https://github.com/pescrv/cq/blob/main/docs/RF_VERIFICATION.md">RF Verification</a></li>
         <li><a href="https://github.com/pescrv/cq/blob/main/ROADMAP.md">Roadmap</a></li>
         <li><a href="https://github.com/pescrv/cq/blob/main/TRADEMARK.md">Trademark Policy</a></li>
@@ -52,65 +60,80 @@
     <article class="doc-article">
       <h1>CQ Documentation</h1>
       <p>
-        Practical setup, hardware transparency, and automation safety guides for <strong>CQ Sentinel</strong> (<code>cq-sentinel</code>) and <strong>CQ Studio</strong>.
+        Practical setup, honest hardware transparency, and automation safety guides for <strong>CQ Sentinel</strong>
+        (<code>cq-sentinel</code>) and <strong>CQ Studio</strong> at public preview <code>v0.1.0-alpha.1</code>.
         Canonical Markdown sources live under <code>docs/guides/</code> in the repository.
       </p>
 
       <div class="callout">
-        <strong>State at <code>89fced2</code> (private pre-release):</strong> Without <code>--device</code>, every command (including <code>serve</code>) uses the built-in simulator. MCP never touches hardware,
-        <code>serve</code> sends no audio and runs no decoders, and <code>watch</code> reads no samples.
+        <strong>Public preview <code>v0.1.0-alpha.1</code>:</strong> Without <code>--device</code>, one-shot CLI commands
+        auto-detect a plugged-in RTL-SDR (<code>rtlsdr-nusb</code>) or fall back to <code>sim</code> with an explicit
+        <code>SIMULATED</code> notice; <code>serve</code> and <code>watch</code> stop with an error unless a receiver or
+        <code>--device sim</code> is explicitly requested.
       </div>
+
+      <h2>3-Tier Verification Summary</h2>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Area</th><th>State</th><th>Evidence</th></tr></thead>
+          <thead><tr><th>Tier</th><th>Capabilities</th><th>Evidence</th></tr></thead>
           <tbody>
-          <tr><td>Spectrum, scan, IQ record</td><td><span class="badge badge-ok">Works</span></td><td>Real samples from the selected device</td></tr>
-          <tr><td>ADS-B decoding</td><td><span class="badge badge-ok">Works</span></td><td>Real 1090 MHz capture</td></tr>
-          <tr><td>APRS, FT8 decoding</td><td><span class="badge badge-warn">Partial</span></td><td>Audio input. APRS 55/100 (gen_packets rising noise); FT8 10/10 at &minus;15 dB, 2/10 at &minus;18 dB</td></tr>
-          <tr><td>Waterfall in <code>serve</code> / CQ Studio</td><td><span class="badge badge-warn">Partial</span></td><td>Falls behind real time on <code>rtl_tcp</code></td></tr>
-          <tr><td>Audio, decoders, images in <code>serve</code></td><td><span class="badge badge-muted">Not yet</span></td><td>Audio is zeros; no decoder runs; image is a placeholder</td></tr>
-          <tr><td>MCP and <code>watch</code></td><td><span class="badge badge-muted">Not yet</span></td><td>MCP is simulator-only; <code>watch</code> reads no samples</td></tr>
-          <tr><td>Native USB, HackRF, Airspy, soak test</td><td><span class="badge badge-muted">Not yet</span></td><td>RTL-SDR works only via <code>rtl_tcp</code></td></tr>
+            <tr>
+              <td><span class="badge badge-ok">Real RF</span></td>
+              <td>ADS-B, Meteor-M2 LRPT (72k), <code>spectrum</code>, <code>scan</code>, <code>record</code> (SigMF v1.0.0), <code>tune</code> (NFM/CTCSS), <code>doctor</code>, <code>serve</code> soak &amp; USB hot-replug, <code>serve</code> + <code>mcp</code> e2e</td>
+              <td>Physical RTL-SDR Blog V4 hardware (4.5 h soak @ 2.048 MSPS, 0 drops; physical USB unplug/replug recovery; live ADS-B via <code>serve</code> and <code>mcp</code>; Meteor-M2 N2-4 recording &gt;99.9% pixel agreement vs SatDump).</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-warn">Real Captures / Oracles</span></td>
+              <td>FT8, LoRa, APRS, AIS, POCSAG, DMR, <code>sat</code> (SGP4)</td>
+              <td>Independent oracles (WSJT-X <code>ft8sim</code>, EPFL <code>gr-lora_sdr</code>, Dire Wolf <code>gen_packets</code>, reference <code>sgp4</code>) and off-air CC0 / Meshtastic / DMR recordings.</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-muted">Synthetic Only</span></td>
+              <td>FT4, ACARS, CW, VOR, NOAA APT (retired), <code>weak</code>, <code>watch</code>, <code>rigctl</code>, CQ Studio web UI</td>
+              <td>Verified against CQ&rsquo;s generated I/Q, <code>--device sim</code>, or mock <code>rtl_tcp</code>.</td>
+            </tr>
           </tbody>
         </table>
       </div>
-      <p>Our decoder test vectors come from our own encoders: they are self-consistency tests. The APRS and FT8 numbers come from independent generators (Dire Wolf <code>gen_packets</code>, WSJT-X <code>ft8sim</code>).</p>
 
       <h2>Operator Guides</h2>
       <div class="family-grid">
-        <a class="card" href="/docs/quickstart-blog-v4.html" style="text-decoration:none">
+        <a class="card" href="/docs/quickstart-blog-v4.html">
           <h3>Quickstart: RTL-SDR Blog V4</h3>
-          <p>Linux udev rules, DVB kernel module blacklisting, Raspberry Pi tips, macOS, Windows WinUSB/Zadig, and <code>cq-sentinel doctor --json</code>.</p>
+          <p>Linux udev rules, DVB kernel module blacklisting, Blog V4 UHF <code>rtl_tcp</code> tip, macOS/Windows notes, and <code>cq-sentinel doctor --json</code>.</p>
         </a>
-        <a class="card" href="/docs/hardware-matrix.html" style="text-decoration:none">
+        <a class="card" href="/docs/hardware-matrix.html">
           <h3>Hardware Support Matrix</h3>
-          <p>Tested vs scaffolding vs planned vs untested SDRs, Tier 1/2 driver boundaries, and how to submit a hardware report.</p>
+          <p>Verified physical hardware vs mock-only vs post-launch SDRs, single-LO arbitration, and how to submit a hardware report.</p>
         </a>
-        <a class="card" href="/docs/mcp-safety.html" style="text-decoration:none">
+        <a class="card" href="/docs/mcp-safety.html">
           <h3>MCP Safety &amp; Threat Model</h3>
-          <p>RX-only + loopback-TX defaults, prompt-injection risks from untrusted RF payloads, ITU band interlock, and <code>rigctld</code> lineage.</p>
+          <p>RX-only defaults, authenticated <code>--http</code> with <code>CQ_MCP_TOKEN</code>, RF prompt-injection defense, and <code>TxSafetyInterlock</code>.</p>
         </a>
       </div>
 
-      <h2>CLI</h2>
+      <h2>CLI Quick Reference</h2>
       <pre><code>cq-sentinel doctor --json
-cq-sentinel spectrum --freq 100000000 --device rtl_tcp://127.0.0.1:1234 --json
-cq-sentinel scan --start 144000000 --end 146000000 --device rtl_tcp://127.0.0.1:1234
-cq-sentinel record --freq 144800000 --output capture --device rtl_tcp://127.0.0.1:1234
-cq-sentinel tune --freq 145775000 --mode nfm --output out.wav --device rtl_tcp://127.0.0.1:1234
-cq-sentinel decode --decoder aprs --input packets.wav --json
-cq-sentinel sat --hours 24 --json                        # from the TLE epoch, not now
-cq-sentinel watch --ticks 3 --json                       # simulated ticks
-cq-sentinel mcp                                          # simulator only
-cq-sentinel serve --port 5259 --device rtl_tcp://127.0.0.1:1234</code></pre>
+cq-sentinel decode --list
+cq-sentinel spectrum --freq 100M --json
+cq-sentinel scan --start 144M --end 146M --json
+cq-sentinel record --freq 144.8M --duration 30 --output capture
+cq-sentinel tune --freq 145.775M --mode nfm --output out.wav
+cq-sentinel decode --decoder adsb --device rtl_tcp://127.0.0.1:1234 --duration-ms 5000 --json
+cq-sentinel sat --tle weather.txt --lat 40.42 --lon -3.70 --hours 48 --json
+cq-sentinel weak --input carrier.sigmf-data --span 5k --json
+cq-sentinel serve --port 5259 --freq 145.5M
+cq-sentinel mcp                                  # stdio JSON-RPC 2.0
+CQ_MCP_TOKEN=... cq-sentinel mcp --http          # authenticated Streamable HTTP</code></pre>
     </article>
   </main>
 
   <footer class="site-footer">
     <div class="container footer-grid">
-      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; 73 de <strong>EA4JGC</strong></div>
+      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; <code>v0.1.0-alpha.1</code> &middot; 73 de <strong>EA4JGC</strong></div>
       <div class="footer-links">
         <a href="/">Home</a>
+        <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Releases</a>
         <a href="https://github.com/pescrv/cq">GitHub</a>
       </div>
     </div>
