@@ -165,6 +165,16 @@ body.home {
   border-color: var(--amber);
 }
 
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin-bottom: 14px;
+}
+
 .skip-link {
   position: fixed;
   left: 16px;
@@ -389,6 +399,75 @@ body.home {
   left: var(--gut);
   bottom: 24px;
   max-width: max(18vw, 210px);
+}
+
+/* 2. The Story & Hardware Setup */
+.story {
+  position: relative;
+  padding: clamp(68px, 6.5vw, 96px) var(--gut) clamp(40px, 5vw, 72px);
+  background: #000;
+  text-align: center;
+}
+
+.story-copy {
+  max-width: 880px;
+  margin: 0 auto;
+}
+
+.story-copy h2 {
+  font-size: clamp(34px, 4.4vw, 66px);
+  line-height: 1.02;
+}
+
+.story-lead {
+  margin: 16px auto 0;
+  max-width: 60ch;
+  color: var(--dim);
+  font-size: clamp(16px, 1.25vw, 19.5px);
+  line-height: 1.48;
+  text-wrap: pretty;
+}
+
+.story-stage {
+  margin: clamp(8px, 1.2vw, 18px) auto 0;
+  max-width: min(940px, 100%);
+}
+
+.story-art {
+  position: relative;
+  overflow: hidden;
+  -webkit-mask-image:
+    linear-gradient(to bottom, transparent 0%, #000 7%, #000 88%, transparent 100%);
+  mask-image:
+    linear-gradient(to bottom, transparent 0%, #000 7%, #000 88%, transparent 100%);
+}
+
+.story-art img {
+  width: 100%;
+  max-height: 55vh;
+  object-fit: contain;
+  margin: 0 auto;
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0%, #000 6%, #000 94%, transparent 100%);
+  mask-image:
+    linear-gradient(to right, transparent 0%, #000 6%, #000 94%, transparent 100%);
+}
+
+.story-caption {
+  margin-top: 10px;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
+  font-family: var(--mono);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  color: var(--dim);
+}
+
+.story-dot {
+  color: var(--amber);
 }
 
 /* 2. 3D Exploded UI v2 Stage */
@@ -658,9 +737,88 @@ body.home {
   object-fit: cover;
 }
 
-.mode-media-field img {
+.mode-media-field {
+  background:
+    radial-gradient(ellipse 62% 76% at 50% 52%, rgba(232, 156, 48, 0.09), rgba(20, 26, 36, 0.42) 52%, #0a0c10 100%),
+    #0a0c10;
+  padding: 5.2% 0;
+}
+
+.phone-frame {
+  position: relative;
+  height: 100%;
+  aspect-ratio: 416 / 888;
+  border-radius: 20px;
+  padding: 4px;
+  background: linear-gradient(155deg, #2d3440 0%, #161a21 48%, #262c36 100%);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.16),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.85),
+    0 18px 40px rgba(0, 0, 0, 0.86),
+    0 0 28px rgba(232, 156, 48, 0.08);
+  display: flex;
+  flex-direction: column;
+}
+
+/* Subtle machined titanium side buttons */
+.phone-frame::before {
+  content: "";
+  position: absolute;
+  right: -2px;
+  top: 26%;
+  width: 2px;
+  height: 14%;
+  border-radius: 0 2px 2px 0;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.phone-frame::after {
+  content: "";
+  position: absolute;
+  left: -2px;
+  top: 21%;
+  width: 2px;
+  height: 18%;
+  border-radius: 2px 0 0 2px;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.2) 0 42%,
+    transparent 42% 58%,
+    rgba(255, 255, 255, 0.2) 58% 100%
+  );
+}
+
+.phone-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #0b0f14;
+  display: flex;
+  flex-direction: column;
+  padding-top: 8px;
+}
+
+.phone-island {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 28%;
+  height: 4px;
+  border-radius: 999px;
+  background: #000;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  z-index: 2;
+}
+
+.mode-media-field .phone-screen img {
+  width: 100%;
+  height: 100%;
   object-fit: contain;
-  background: #0b0e12;
+  object-position: top center;
+  background: #0b0f14;
 }
 
 .mode-card figcaption {
@@ -795,6 +953,214 @@ body.home {
   padding: 0 var(--gut);
 }
 
+/* 6. CQ Sentinel Spotlight */
+.sentinel {
+  padding: clamp(110px, 13vw, 200px) var(--gut) 0;
+  background: #000;
+}
+
+.sentinel-head {
+  display: grid;
+  grid-template-columns: 7fr 5fr;
+  gap: 18px 5vw;
+  align-items: end;
+}
+
+.sentinel-sub {
+  color: var(--dim);
+  font-size: clamp(18px, 1.5vw, 23px);
+}
+
+.sentinel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(14px, 1.6vw, 22px);
+  margin-top: clamp(40px, 4.6vw, 68px);
+}
+
+.sentinel-pill {
+  position: relative;
+  padding: clamp(22px, 2.3vw, 30px) clamp(22px, 2.4vw, 32px);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.032) 0%, rgba(255, 255, 255, 0.014) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: border-color 0.25s ease, background 0.25s ease, transform 0.25s ease;
+}
+
+.sentinel-pill:hover {
+  border-color: rgba(232, 156, 48, 0.45);
+  background: linear-gradient(180deg, rgba(232, 156, 48, 0.05) 0%, rgba(255, 255, 255, 0.018) 100%);
+  transform: translateY(-2px);
+}
+
+.sentinel-pill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.sentinel-tag {
+  font-size: clamp(18px, 1.45vw, 21px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.sentinel-meta {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--amber);
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(232, 156, 48, 0.1);
+  border: 1px solid rgba(232, 156, 48, 0.26);
+  white-space: nowrap;
+}
+
+.sentinel-pill p {
+  color: var(--dim);
+  font-size: clamp(15.5px, 1.2vw, 17.5px);
+  line-height: 1.5;
+}
+
+.sentinel-pill code {
+  color: var(--ink);
+  font-size: 0.86em;
+  padding: 0.08em 0.36em;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  white-space: nowrap;
+}
+
+.sentinel-note {
+  margin-top: 24px;
+}
+
+/* 7. Crisp 3-Step Quick Start */
+.quickstart {
+  padding: clamp(110px, 13vw, 200px) var(--gut) 0;
+  background: #000;
+}
+
+.quickstart-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 4.4fr) minmax(0, 7.6fr);
+  gap: 32px 5vw;
+  align-items: start;
+}
+
+.quickstart-head h2 {
+  font-size: clamp(36px, 4.5vw, 68px);
+}
+
+.quickstart-sub {
+  margin-top: 18px;
+  max-width: 30ch;
+  color: var(--dim);
+  font-size: clamp(17px, 1.35vw, 20px);
+  line-height: 1.45;
+}
+
+.quickstart-doc-link {
+  margin-top: 24px;
+  font-size: 14px;
+}
+
+.qs-steps {
+  display: grid;
+  gap: 16px;
+}
+
+.qs-card {
+  padding: 20px 22px;
+  border-radius: 16px;
+  background: #080a0e;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: border-color 0.25s ease;
+  min-width: 0;
+}
+
+.qs-card:hover {
+  border-color: rgba(232, 156, 48, 0.42);
+}
+
+.qs-card-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.qs-num {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--amber);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(232, 156, 48, 0.12);
+  border: 1px solid rgba(232, 156, 48, 0.28);
+  font-variant-numeric: tabular-nums;
+}
+
+.qs-card-top h3 {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.qs-copy {
+  margin-left: auto;
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+}
+
+.qs-copy:hover {
+  color: var(--ink);
+  border-color: rgba(232, 156, 48, 0.55);
+  background: rgba(232, 156, 48, 0.1);
+}
+
+.qs-copy.is-copied {
+  color: #000;
+  background: var(--amber);
+  border-color: var(--amber);
+}
+
+.qs-cmd {
+  overflow-x: auto;
+  padding: 13px 16px;
+  border-radius: 10px;
+  background: #030406;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  font: 400 clamp(12.5px, 1.02vw, 14.5px)/1.5 var(--mono);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.qs-alt {
+  margin-top: 10px;
+  font-size: 13.5px;
+  color: var(--faint);
+  line-height: 1.45;
+}
+
+.qs-alt code {
+  color: var(--dim);
+  font-size: 0.9em;
+}
+
 /* 6. 3D Aluminum Hardware Block & Download */
 .download-block {
   padding: clamp(120px, 14vw, 220px) var(--gut) clamp(110px, 13vw, 190px);
@@ -917,11 +1283,23 @@ body.home {
   }
 
   .bar-inner {
-    gap: 16px;
+    gap: 14px;
   }
 
   .bar nav {
-    gap: 16px;
+    gap: 14px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .bar nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .bar nav a {
+    font-size: 13.5px;
   }
 
   .bar-release {
@@ -1041,6 +1419,46 @@ body.home {
     grid-template-columns: 1fr;
   }
 
+  .story {
+    padding: 80px var(--gut) 28px;
+    text-align: left;
+  }
+
+  .story-copy,
+  .story-lead {
+    margin-left: 0;
+    margin-right: 0;
+  }
+
+  .story-caption {
+    justify-content: flex-start;
+    font-size: 12px;
+  }
+
+  .sentinel {
+    padding-top: 96px;
+  }
+
+  .sentinel-head {
+    grid-template-columns: 1fr;
+  }
+
+  .sentinel-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .quickstart {
+    padding-top: 96px;
+  }
+
+  .quickstart-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .qs-card {
+    padding: 18px 16px;
+  }
+
   .download-grid {
     grid-template-columns: 1fr;
     gap: 36px;
@@ -1059,6 +1477,27 @@ body.home {
 }
 
 @media (max-width: 440px) {
+  .bar-inner {
+    padding: 0 16px;
+    gap: 10px;
+  }
+
+  .bar-brand span {
+    display: none;
+  }
+
+  .bar nav {
+    gap: 11px;
+  }
+
+  .bar nav a {
+    font-size: 12.5px;
+  }
+
+  .dial {
+    margin: 0 16px;
+  }
+
   .hero-actions {
     flex-direction: column;
     align-items: stretch;
@@ -1104,6 +1543,7 @@ body.home {
 
   @supports (animation-timeline: view()) {
     @media (min-width: 901px) {
+      .story-art img,
       .themes img,
       .download-art img,
       .macro-art img {
