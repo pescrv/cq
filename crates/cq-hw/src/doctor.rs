@@ -363,8 +363,16 @@ pub fn check_usb_sdr_devices(devices: &[UsbSdrDevice]) -> Vec<DoctorCheck> {
         if !devices.iter().any(|d| d.kind == kind) {
             continue;
         }
-        let (status, remediation) = if cfg!(any(feature = "hw-rtlsdr", feature = "hw-rtlsdr-c")) {
+        let (status, remediation) = if cfg!(feature = "hw-rtlsdr-c") {
             (CheckStatus::Pass, None)
+        } else if cfg!(feature = "hw-rtlsdr") {
+            (
+                CheckStatus::Pass,
+                Some(
+                    "Native rtlsdr-nusb active; UHF gain may read 12-15 dB below rtl-sdr-blog/rtl_tcp on some bands."
+                        .to_string(),
+                ),
+            )
         } else {
             (
                 CheckStatus::Warn,

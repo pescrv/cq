@@ -1523,6 +1523,15 @@ fn build_decode_json(spec: &DecoderSpec, run: &DecodeRun, input_path: Option<&st
     Value::Object(obj)
 }
 
+fn decoder_verification_label(id: &str) -> &'static str {
+    match id {
+        "adsb" | "meteor-lrpt" => "real-rf",
+        "ais" | "acars" | "dmr" | "lora" | "pocsag" => "capture",
+        "noaa-apt" => "retired-sat",
+        _ => "synthetic",
+    }
+}
+
 fn print_decoder_list(reg: &DecoderRegistry, json_out: bool) -> StdoutStatus {
     if json_out {
         let items: Vec<Value> = reg
@@ -1534,6 +1543,7 @@ fn print_decoder_list(reg: &DecoderRegistry, json_out: bool) -> StdoutStatus {
                     "displayName": s.display_name,
                     "kind": s.kind,
                     "status": s.status,
+                    "verification": decoder_verification_label(s.id),
                     "defaultFreqR1Hz": s.default_freq_r1_hz,
                     "defaultFreqR2Hz": s.default_freq_r2_hz,
                     "bandwidthHz": s.bandwidth_hz,
@@ -1545,8 +1555,12 @@ fn print_decoder_list(reg: &DecoderRegistry, json_out: bool) -> StdoutStatus {
     } else {
         for s in reg.all() {
             match stdout_writeln(&format!(
-                "  {:<12} {:<12?} {} Hz  {}",
-                s.id, s.status, s.default_freq_r1_hz, s.display_name
+                "  {:<12} {:<12} {:<12?} {} Hz  {}",
+                s.id,
+                decoder_verification_label(s.id),
+                s.status,
+                s.default_freq_r1_hz,
+                s.display_name
             )) {
                 StdoutStatus::Ok => {}
                 other => return other,

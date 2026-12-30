@@ -3352,11 +3352,17 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         state.decoders.hub.persist_history_in(dir);
     }
     let is_simulated = state.is_simulated();
+    let selected_source = state.selected_source.clone();
     if is_simulated {
         eprintln!(
             "cq-sentinel serve: SIMULATED source. Its NFM test carrier is at centre +{SIM_NFM_OFFSET_HZ} Hz; \
              the default VFO is at the centre and hears only noise, which the NFM demodulator mutes, \
              so audio and recordings are silent until the VFO moves there (vfo.setOffset)."
+        );
+    } else if selected_source.starts_with("rtlsdr") {
+        eprintln!(
+            "cq-sentinel serve: native rtlsdr-nusb source ({selected_source}). \
+             If UHF gain on a Blog V4 / V4 Lite reads lower than expected, try rtl_tcp:// (rtl-sdr-blog)."
         );
     }
     let state = Arc::new(Mutex::new(state));
@@ -3389,7 +3395,9 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
     } else {
         let sim_suffix = if is_simulated { " simulated=true" } else { "" };
         let _ = crate::stdout_writeln(&format!(
-            "cq-sentinel serve: ws={} rigctl={} thin_stream={} session={}{}",
+            "cq-sentinel serve v{}: source={} ws={} rigctl={} thin_stream={} session={}{}",
+            session_info.version,
+            selected_source,
             session_info.ws_url,
             bound_rigctl_port.map_or_else(
                 || "disabled".to_string(),

@@ -60,6 +60,49 @@ pub(crate) fn stdout_exit_code(status: StdoutStatus) -> ExitCode {
     }
 }
 
+/// Parse a frequency in Hz accepting plain integers, `_` separators, and SI suffixes
+/// (`Hz`, `k`/`kHz`, `M`/`MHz`, `G`/`GHz`), e.g. `144.8M`, `12.5k`, `1090MHz`, `145_775_000`.
+pub(crate) fn parse_freq_hz(raw: &str) -> Result<u64, String> {
+    let val = parse_freq_f64(raw)?;
+    if val < 1.0 || val > u64::MAX as f64 {
+        return Err(format!("frequency '{raw}' is out of range"));
+    }
+    Ok(val.round() as u64)
+}
+
+/// Parse a floating-point frequency in Hz with optional SI suffixes.
+pub(crate) fn parse_freq_f64(raw: &str) -> Result<f64, String> {
+    let cleaned = raw.trim().replace(['_', ' '], "");
+    if cleaned.is_empty() {
+        return Err("frequency cannot be empty".to_string());
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let (num_str, mult) = if let Some(s) = lower.strip_suffix("ghz") {
+        (s, 1_000_000_000.0)
+    } else if let Some(s) = lower.strip_suffix("mhz") {
+        (s, 1_000_000.0)
+    } else if let Some(s) = lower.strip_suffix("khz") {
+        (s, 1_000.0)
+    } else if let Some(s) = lower.strip_suffix("hz") {
+        (s, 1.0)
+    } else if let Some(s) = lower.strip_suffix('g') {
+        (s, 1_000_000_000.0)
+    } else if let Some(s) = lower.strip_suffix('m') {
+        (s, 1_000_000.0)
+    } else if let Some(s) = lower.strip_suffix('k') {
+        (s, 1_000.0)
+    } else {
+        (lower.as_str(), 1.0)
+    };
+    let value: f64 = num_str
+        .parse()
+        .map_err(|_| format!("invalid frequency '{raw}' (examples: 144.8M, 12.5k, 145775000)"))?;
+    if !value.is_finite() || value <= 0.0 {
+        return Err(format!("frequency '{raw}' must be positive and finite"));
+    }
+    Ok(value * mult)
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "cq-sentinel",
@@ -84,8 +127,8 @@ enum Commands {
     },
     /// Sweep spectrum range and report noise floor + peaks.
     Spectrum {
-        /// Center frequency in Hz.
-        #[arg(long, default_value_t = 145_775_000)]
+        /// Center frequency in Hz (or with suffix, e.g. `144.8M`, `1090M`).
+        #[arg(long, default_value_t = 145_775_000, value_parser = parse_freq_hz)]
         freq: u64,
         /// Sample rate in Hz.
         #[arg(long, alias = "rate", default_value_t = 2_048_000)]
@@ -108,8 +151,8 @@ enum Commands {
     },
     /// Demodulate a frequency to audio / WAV.
     Tune {
-        /// Target frequency in Hz.
-        #[arg(long, default_value_t = 145_775_000)]
+        /// Target frequency in Hz (or with suffix, e.g. `145.5M`, `7.074M`).
+        #[arg(long, default_value_t = 145_775_000, value_parser = parse_freq_hz)]
         freq: u64,
         /// Demodulation mode (wfm, `wfm_us`, nfm, am, sam, usb, lsb, cw).
         #[arg(long, default_value = "nfm")]
@@ -135,11 +178,11 @@ enum Commands {
     },
     /// Scan a band and emit peaks exceeding threshold.
     Scan {
-        /// Range start frequency in Hz.
-        #[arg(long, default_value_t = 144_000_000)]
+        /// Range start frequency in Hz (or with suffix, e.g. `144M`).
+        #[arg(long, default_value_t = 144_000_000, value_parser = parse_freq_hz)]
         start: u64,
-        /// Range end frequency in Hz.
-        #[arg(long, default_value_t = 146_000_000)]
+        /// Range end frequency in Hz (or with suffix, e.g. `146M`).
+        #[arg(long, default_value_t = 146_000_000, value_parser = parse_freq_hz)]
         end: u64,
         /// Sample rate in Hz.
         #[arg(long, alias = "rate", default_value_t = 2_048_000)]
@@ -159,9 +202,8 @@ enum Commands {
     },
     /// Average the spectrum along drift paths to find a very weak carrier, or bound it.
     Weak {
-        /// Centre of the searched span in Hz (defaults to the recording's centre; required for a
-        /// receiver).
-        #[arg(long)]
+        /// Centre of the searched span in Hz (or with suffix; defaults to recording's centre).
+        #[arg(long, value_parser = parse_freq_hz)]
         freq: Option<u64>,
         /// Width of the searched span in Hz. A carrier has to stay inside it.
         #[arg(long, default_value_t = 5_000.0)]
@@ -208,9 +250,8 @@ enum Commands {
         /// Sample rate in Hz (overrides input metadata or decoder default).
         #[arg(long, alias = "rate")]
         sample_rate: Option<u32>,
-        /// Signal frequency in Hz (USB dial for FT8/FT4). Devices default to the protocol's
-        /// standard frequency, recordings to their centre.
-        #[arg(long)]
+        /// Signal frequency in Hz (or with suffix, e.g. `144.8M`; USB dial for FT8/FT4).
+        #[arg(long, value_parser = parse_freq_hz)]
         freq: Option<u64>,
         /// `LoRa` sync word to accept: 0x12 (private networks, the default), 0x34 (`LoRaWAN`),
         /// another 0xNN, or `any`.
@@ -222,8 +263,8 @@ enum Commands {
         /// `LoRa` bandwidth in Hz: 31250, 62500, 125000 (the default), 250000 or 500000.
         #[arg(long = "bw", alias = "bandwidth")]
         bandwidth_hz: Option<u32>,
-        /// Centre frequency of the IQ recording in Hz, when its metadata does not say.
-        #[arg(long)]
+        /// Centre frequency of the IQ recording in Hz (or with suffix), when its metadata does not say.
+        #[arg(long, value_parser = parse_freq_hz)]
         center_freq: Option<u64>,
         /// UTC time of the recording's first sample, e.g. `2026-01-31T12:00:00Z`.
         #[arg(long)]
@@ -270,12 +311,12 @@ enum Commands {
         /// Prediction start in UTC, e.g. `2026-01-31T12:00:00Z` (defaults to now).
         #[arg(long)]
         start: Option<String>,
-        /// Observer latitude in degrees.
-        #[arg(long, default_value_t = 40.4168, allow_negative_numbers = true)]
-        lat: f64,
-        /// Observer longitude in degrees.
-        #[arg(long, default_value_t = -3.7038, allow_negative_numbers = true)]
-        lon: f64,
+        /// Observer latitude in degrees (defaults to Madrid 40.4168 with a warning).
+        #[arg(long, allow_negative_numbers = true)]
+        lat: Option<f64>,
+        /// Observer longitude in degrees (defaults to Madrid -3.7038 with a warning).
+        #[arg(long, allow_negative_numbers = true)]
+        lon: Option<f64>,
         /// Observer altitude in meters.
         #[arg(long, default_value_t = 667.0, allow_negative_numbers = true)]
         alt: f64,
@@ -285,8 +326,8 @@ enum Commands {
         /// Minimum elevation angle in degrees.
         #[arg(long, default_value_t = 10.0)]
         min_el: f64,
-        /// Nominal downlink frequency in Hz.
-        #[arg(long, default_value_t = 137_900_000.0)]
+        /// Nominal downlink frequency in Hz (or with suffix, e.g. `137.9M`).
+        #[arg(long, default_value_t = 137_900_000.0, value_parser = parse_freq_f64)]
         downlink_hz: f64,
         /// Emit JSON output.
         #[arg(long)]
@@ -294,9 +335,9 @@ enum Commands {
     },
     /// Record IQ to `SigMF` v1.0.0 with optional pre-trigger Instant Replay dump.
     Record {
-        /// Center frequency in Hz (default 145775000). A `SigMF` source keeps the frequency it
-        /// was recorded at.
-        #[arg(long)]
+        /// Center frequency in Hz (or with suffix; default 145.775M). A `SigMF` source keeps the
+        /// frequency it was recorded at.
+        #[arg(long, value_parser = parse_freq_hz)]
         freq: Option<u64>,
         /// Sample rate in Hz.
         #[arg(long, alias = "rate", default_value_t = 2_048_000)]
@@ -425,8 +466,8 @@ enum Commands {
         /// SDR backend URI; defaults to a plugged-in RTL-SDR (`rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`, or `sim` for synthetic test data).
         #[arg(long)]
         device: Option<String>,
-        /// Initial center frequency in Hz.
-        #[arg(long)]
+        /// Initial center frequency in Hz (or with suffix, e.g. `144.8M`).
+        #[arg(long, value_parser = parse_freq_hz)]
         freq: Option<u64>,
         /// Initial sample rate in Hz.
         #[arg(long, alias = "rate")]
@@ -602,20 +643,27 @@ fn main() -> ExitCode {
             min_el,
             downlink_hz,
             json,
-        } => cli_ops::cmd_sat(&cli_ops::SatArgs {
-            tle_file: tle.as_deref(),
-            satellite: satellite.as_deref(),
-            demo,
-            allow_stale,
-            start_utc: start.as_deref(),
-            lat_deg: lat,
-            lon_deg: lon,
-            alt_m: alt,
-            hours,
-            min_el_deg: min_el,
-            downlink_hz,
-            json_out: json,
-        }),
+        } => {
+            if lat.is_none() || lon.is_none() {
+                eprintln!(
+                    "cq-sentinel sat: warning: using default observer location (Madrid 40.4168, -3.7038); pass --lat and --lon for your QTH"
+                );
+            }
+            cli_ops::cmd_sat(&cli_ops::SatArgs {
+                tle_file: tle.as_deref(),
+                satellite: satellite.as_deref(),
+                demo,
+                allow_stale,
+                start_utc: start.as_deref(),
+                lat_deg: lat.unwrap_or(40.4168),
+                lon_deg: lon.unwrap_or(-3.7038),
+                alt_m: alt,
+                hours,
+                min_el_deg: min_el,
+                downlink_hz,
+                json_out: json,
+            })
+        }
         Commands::Record {
             freq,
             sample_rate,
@@ -716,5 +764,26 @@ fn main() -> ExitCode {
             center_freq_hz: freq,
             sample_rate_hz: sample_rate,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_human_readable_frequencies() {
+        assert_eq!(parse_freq_hz("144.8M").unwrap(), 144_800_000);
+        assert_eq!(parse_freq_hz("144.8MHz").unwrap(), 144_800_000);
+        assert_eq!(parse_freq_hz("1090m").unwrap(), 1_090_000_000);
+        assert_eq!(parse_freq_hz("12.5k").unwrap(), 12_500);
+        assert_eq!(parse_freq_hz("7074kHz").unwrap(), 7_074_000);
+        assert_eq!(parse_freq_hz("1.2G").unwrap(), 1_200_000_000);
+        assert_eq!(parse_freq_hz("145_775_000").unwrap(), 145_775_000);
+        assert_eq!(parse_freq_hz("145775000Hz").unwrap(), 145_775_000);
+        assert!(parse_freq_hz("").is_err());
+        assert!(parse_freq_hz("0").is_err());
+        assert!(parse_freq_hz("-10M").is_err());
+        assert!(parse_freq_hz("abcM").is_err());
     }
 }

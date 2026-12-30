@@ -410,26 +410,23 @@ impl CtcssDetector {
         }
 
         // Require 2 consecutive matching windows to lock; clear after 2 misses.
-        match candidate {
-            Some(idx) => {
-                self.miss_streak = 0;
-                if self.pending_idx == Some(idx) {
-                    self.pending_hits = self.pending_hits.saturating_add(1);
-                } else {
-                    self.pending_idx = Some(idx);
-                    self.pending_hits = 1;
-                }
-                if self.pending_hits >= 2 {
-                    self.last_tone_hz = Some(CTCSS_TONES_HZ[idx]);
-                }
+        if let Some(idx) = candidate {
+            self.miss_streak = 0;
+            if self.pending_idx == Some(idx) {
+                self.pending_hits = self.pending_hits.saturating_add(1);
+            } else {
+                self.pending_idx = Some(idx);
+                self.pending_hits = 1;
             }
-            None => {
-                self.pending_idx = None;
-                self.pending_hits = 0;
-                self.miss_streak = self.miss_streak.saturating_add(1);
-                if self.miss_streak >= 2 {
-                    self.last_tone_hz = None;
-                }
+            if self.pending_hits >= 2 {
+                self.last_tone_hz = Some(CTCSS_TONES_HZ[idx]);
+            }
+        } else {
+            self.pending_idx = None;
+            self.pending_hits = 0;
+            self.miss_streak = self.miss_streak.saturating_add(1);
+            if self.miss_streak >= 2 {
+                self.last_tone_hz = None;
             }
         }
 
@@ -566,13 +563,13 @@ impl NfmDemod {
                 let y = self.dc_block.process_sample(y);
                 // Keep normal modulation at unity gain; soft-limit peaks >0.80 so
                 // off-carrier noise never hard-clips WAV output at +/-1.0.
-                const KNEE: f32 = 0.80;
-                const HEADROOM: f32 = 0.18;
+                let knee = 0.80_f32;
+                let headroom = 0.18_f32;
                 let ay = y.abs();
-                output[i] = if ay <= KNEE {
+                output[i] = if ay <= knee {
                     y
                 } else {
-                    y.signum() * (KNEE + HEADROOM * ((ay - KNEE) / HEADROOM).tanh())
+                    y.signum() * (knee + headroom * ((ay - knee) / headroom).tanh())
                 };
             } else {
                 output[i] = 0.0;
