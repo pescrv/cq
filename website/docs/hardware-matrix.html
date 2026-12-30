@@ -3,23 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hardware Matrix &mdash; CQ Docs</title>
-  <meta name="description" content="Honest SDR hardware support matrix for CQ Sentinel: tested, scaffolding, planned, and untested devices.">
+  <title>Hardware Support Matrix &mdash; CQ Docs</title>
+  <meta name="description" content="Honest SDR hardware support matrix for CQ Sentinel v0.1.0-alpha.1: verified RTL-SDR Blog V4, native USB rtlsdr-nusb, mock-only backends, and post-launch drivers.">
+  <link rel="canonical" href="https://cqradio.dev/docs/hardware-matrix.html">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="CQ">
+  <meta property="og:title" content="Hardware Support Matrix — CQ Docs">
+  <meta property="og:description" content="Verified physical hardware vs mock-only vs post-launch SDR backends in CQ v0.1.0-alpha.1.">
+  <meta property="og:url" content="https://cqradio.dev/docs/hardware-matrix.html">
+  <meta property="og:image" content="https://cqradio.dev/assets/shots/full-default-1x.png">
 </head>
 <body>
   <header class="site-header">
     <div class="container">
       <a class="brand" href="/">
-        <img src="/assets/cq-mark.svg" alt="CQ">
+        <img src="/assets/cq-mark.svg" alt="CQ logo mark" width="28" height="28">
         <span>CQ</span>
         <span class="brand-domain">cqradio.dev</span>
       </a>
       <nav class="nav" aria-label="Primary">
+        <a href="/#studio">Studio</a>
+        <a href="/#download" class="nav-release">v0.1.0-alpha.1</a>
+        <a href="/#status">Verification</a>
+        <a href="/#cli">CLI &amp; MCP</a>
         <a href="/#architecture">Architecture</a>
-        <a href="/#hardware">Hardware</a>
-        <a href="/#benchmarks">Benchmarks</a>
         <a href="/docs/" aria-current="page">Docs</a>
         <a href="https://github.com/pescrv/cq">GitHub</a>
       </nav>
@@ -44,7 +53,10 @@
     <article class="doc-article">
       <h1>Hardware Support Matrix</h1>
       <p>
-        State at <code>89fced2</code>. Without <code>--device</code>, every command (including <code>serve</code>) uses the built-in simulator. Use <code>cq-sentinel serve --device rtl_tcp://127.0.0.1:1234</code> for an RTL-SDR.
+        Status at public preview <code>v0.1.0-alpha.1</code>. A device is never listed as verified until it passes repeatable
+        tests on physical hardware. Without <code>--device</code>, one-shot commands auto-detect a plugged-in RTL-SDR
+        (<code>CQ_AUTODETECT=0</code> disables autodetect) or fall back to <code>sim</code> with an explicit notice;
+        <code>serve</code> and <code>watch</code> require a receiver or explicit <code>--device sim</code>.
       </p>
 
       <div class="table-wrap">
@@ -52,37 +64,84 @@
           <thead>
             <tr>
               <th>Device / Source</th>
-              <th>Status in V2</th>
-              <th>Driver Strategy</th>
+              <th>Status in v0.1.0-alpha.1</th>
+              <th>URI / Driver</th>
               <th>Tier</th>
-              <th>Notes</th>
+              <th>Evidence &amp; Caveats</th>
             </tr>
           </thead>
           <tbody>
-            <tr><td>Synthetic <code>SimDevice</code></td><td><span class="badge badge-ok">Works</span></td><td>Pure Rust</td><td>Built-in</td><td>Default without <code>--device</code>.</td></tr>
-            <tr><td>RTL-SDR Blog V4 via <code>rtl_tcp</code></td><td><span class="badge badge-ok">Works</span></td><td>Pure Rust TCP</td><td>Built-in</td><td>Spectrum, scan, record, ADS-B on real hardware.</td></tr>
-            <tr><td>RTL-SDR native USB</td><td><span class="badge badge-muted">Not yet</span></td><td><code>hw-rtlsdr-c</code></td><td>Tier 1</td><td>Not reachable from <code>cq-sentinel</code>.</td></tr>
-            <tr><td>SigMF v1.0.0 files</td><td><span class="badge badge-warn">Partial</span></td><td><code>sigmf://</code></td><td>Built-in</td><td>Local round-trip tests.</td></tr>
-            <tr><td>ADALM-Pluto, SpyServer</td><td><span class="badge badge-warn">Partial</span></td><td>Pure Rust TCP</td><td>Tier 1 / Built-in</td><td>Mock servers only; no physical hardware.</td></tr>
-            <tr><td>HackRF, Airspy R2/Mini/HF+</td><td><span class="badge badge-muted">Not yet</span></td><td>Static C drivers</td><td>Tier 1</td><td>Compile-only scaffolding; no <code>cq-sentinel</code> URI.</td></tr>
-            <tr><td>LimeSDR, BladeRF, USRP, SDRplay</td><td><span class="badge badge-muted">Untested</span></td><td><code>dlopen</code> <code>libSoapySDR</code></td><td>Tier 2</td><td>Planned.</td></tr>
+            <tr>
+              <td><strong>RTL-SDR Blog V4 via <code>rtl_tcp</code></strong></td>
+              <td><span class="badge badge-ok">Verified</span></td>
+              <td><code>rtl_tcp://host:port</code></td>
+              <td>Built-in</td>
+              <td>4.5 h <code>serve</code> soak @ 2.048 MSPS (0 drops), live ADS-B (120 frames / 5 s; 406 via <code>serve</code>), spectrum, scan, record. Best UHF sensitivity on Blog V4.</td>
+            </tr>
+            <tr>
+              <td><strong>RTL-SDR native USB</strong></td>
+              <td><span class="badge badge-ok">Verified (VHF/UHF)</span></td>
+              <td><code>rtlsdr://[index]</code> (<code>rtlsdr-nusb</code>)</td>
+              <td>Tier 1</td>
+              <td>Default build, auto-detected, zero <code>librtlsdr</code>. Verified physical USB hot-unplug/replug recovery (<code>Dev 022 &rarr; 023</code>, 0 drops, 45 ADS-B frames in 3 s) &amp; <code>serve</code> + <code>mcp</code> e2e. Lower UHF gain than <code>rtl_tcp</code> on Blog V4 (~4&ndash;30 dB); HF unchecked.</td>
+            </tr>
+            <tr>
+              <td><strong>Simulator</strong></td>
+              <td><span class="badge badge-ok">Works</span></td>
+              <td><code>sim</code></td>
+              <td>Built-in</td>
+              <td>Always explicitly labeled <code>SIMULATED</code>; fallback for one-shot commands only.</td>
+            </tr>
+            <tr>
+              <td><strong>SigMF v1.0.0 files</strong></td>
+              <td><span class="badge badge-ok">Works</span></td>
+              <td><code>sigmf://path</code></td>
+              <td>Built-in</td>
+              <td>Off-air replay (<code>--loop</code> supported); writes <code>core:datetime</code> and <code>core:hw</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>ADALM-Pluto, SpyServer</strong></td>
+              <td><span class="badge badge-warn">Partial</span></td>
+              <td><code>pluto://</code>, <code>spyserver://</code></td>
+              <td>Tier 1 / Built-in</td>
+              <td>Mock-server tests only; no physical hardware run yet.</td>
+            </tr>
+            <tr>
+              <td><strong>HackRF, Airspy R2/Mini/HF+</strong></td>
+              <td><span class="badge badge-muted">Post-launch</span></td>
+              <td>Scaffolding in <code>cq-hw</code></td>
+              <td>Tier 1</td>
+              <td>Not reachable from <code>cq-sentinel</code>; deferred past feature freeze.</td>
+            </tr>
+            <tr>
+              <td><strong>LimeSDR, BladeRF, USRP, SDRplay</strong></td>
+              <td><span class="badge badge-muted">Post-launch</span></td>
+              <td>Planned via <code>dlopen</code> <code>libSoapySDR</code></td>
+              <td>Tier 2</td>
+              <td>Untested; CQ never bundles or directly links proprietary vendor SDKs.</td>
+            </tr>
           </tbody>
         </table>
       </div>
 
-      <h2>What Does NOT Work Yet</h2>
+      <h2>Single-LO Constraint (<code>DeviceArbiter</code>)</h2>
+      <p>
+        A single RTL-SDR has one local oscillator (~2 MHz usable instantaneous bandwidth). Multiple consumers inside the same
+        passband share a <code>VfoSlice</code> without retuning; conflicting requests preempt via deterministic
+        <code>HardwareLease</code> priorities (<code>Tx (4) &gt; SatPass (3) &gt; Ui (2) &gt; Mcp (1) &gt; IdleScan (0)</code>).
+      </p>
+
+      <h2>What Is Still Pending</h2>
       <ul>
-        <li>Native USB and C drivers from <code>cq-sentinel</code>.</li>
-        <li>60-minute soak, physical PlutoSDR / SpyServer tests, HIL CI runner.</li>
-        <li>Keeping up with <code>rtl_tcp</code> in <code>serve</code>.</li>
-        <li>Published comparisons with reference tools.</li>
-        <li><code>doctor --fix</code> changing system files (dry run only).</li>
-        <li>Meteor-M2 LRPT on real passes.</li>
+        <li>Live off-air Meteor-M2 pass capture directly through CQ (verified today on our own 15 min N2-4 recording).</li>
+        <li>HF upconverter validation on Blog V4 native <code>rtlsdr-nusb</code> and full UHF gain parity with <code>rtl-sdr-blog</code>.</li>
+        <li>Physical PlutoSDR / SpyServer tests, HackRF / Airspy / SoapySDR drivers, and Raspberry Pi 3B+ CPU benchmarks.</li>
+        <li><code>doctor --fix</code> modifying system files (remains a safe dry run in <code>v0.1.0-alpha.1</code>).</li>
       </ul>
 
       <h2>Contribute Hardware Reports</h2>
       <p>
-        No Git or Rust required. Run <code>cq-sentinel doctor --json</code> and open a Hardware Bug/Report issue on
+        No Git or Rust required. Run <code>cq-sentinel doctor --json</code> and open a Hardware Report issue on
         <a href="https://github.com/pescrv/cq">github.com/pescrv/cq</a> with your OS/arch, dongle revision, and <code>lsusb</code> output.
       </p>
     </article>
@@ -90,7 +149,7 @@
 
   <footer class="site-footer">
     <div class="container footer-grid">
-      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; 73 de <strong>EA4JGC</strong></div>
+      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; <code>v0.1.0-alpha.1</code> &middot; 73 de <strong>EA4JGC</strong></div>
       <div class="footer-links">
         <a href="/docs/quickstart-blog-v4.html">&larr; Quickstart</a>
         <a href="/docs/mcp-safety.html">Next: MCP Safety &rarr;</a>
