@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#000000">
-  <title>CQ — Open-Source Rust SDR Workstation, CLI &amp; RX-Only MCP Server (RTL-SDR, ADS-B, Meteor-M2)</title>
-  <meta name="description" content="CQ v0.1.0-alpha.1: open-source, receive-only SDR workstation (CQ Studio), single-binary Rust CLI (CQ Sentinel), and native MCP server for RTL-SDR, ADS-B, and Meteor-M2 LRPT. Zero accounts, zero telemetry, AGPL-3.0-or-later.">
+  <title>CQ — Open-Source Radio Receiver App, CLI &amp; AI-Ready SDR Server (RTL-SDR, ADS-B, Weather Satellites)</title>
+  <meta name="description" content="CQ v0.1.0-alpha.1: free, open-source radio receiver app (CQ Studio) and single-file Rust engine (CQ Sentinel) for listening to aircraft, weather satellites, and amateur radio with a USB SDR dongle. Zero accounts, zero cloud, AGPL-3.0-or-later.">
   <link rel="canonical" href="https://cqradio.dev/">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
@@ -17,8 +17,8 @@
   <!-- Open Graph -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CQ">
-  <meta property="og:title" content="CQ — See the signal. Rust SDR Workstation, CLI &amp; RX-Only MCP">
-  <meta property="og:description" content="One Rust binary. Real radio hardware. Zero cloud. Public preview v0.1.0-alpha.1 for RTL-SDR, ADS-B, and Meteor-M2 LRPT.">
+  <meta property="og:title" content="CQ — See the signal. Open-Source Radio Receiver for USB SDR">
+  <meta property="og:description" content="Listen to aircraft, weather satellites, and amateur radio with an inexpensive USB SDR dongle. Free open-source app, zero cloud. Public alpha v0.1.0-alpha.1.">
   <meta property="og:url" content="https://cqradio.dev/">
   <meta property="og:image" content="https://cqradio.dev/assets/img/hero.webp">
   <meta property="og:image:width" content="1600">
@@ -27,8 +27,8 @@
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="CQ — See the signal. Rust SDR Workstation, CLI &amp; RX-Only MCP">
-  <meta name="twitter:description" content="One Rust binary. Real radio hardware. Zero cloud. Download v0.1.0-alpha.1 for Linux, macOS, and Windows.">
+  <meta name="twitter:title" content="CQ — See the signal. Open-Source Radio Receiver for USB SDR">
+  <meta name="twitter:description" content="Listen to aircraft, weather satellites, and amateur radio with an inexpensive USB SDR dongle. Free public alpha v0.1.0-alpha.1 for Linux, macOS, and Windows.">
   <meta name="twitter:image" content="https://cqradio.dev/assets/img/hero.webp">
   <meta name="twitter:image:alt" content="CQ Studio on a dark glass slab in front of the brushed-aluminum 3D CQ logo with glowing amber tuning needle">
 
@@ -47,7 +47,7 @@
     "downloadUrl": "https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1",
     "codeRepository": "https://github.com/pescrv/cq",
     "license": "https://www.gnu.org/licenses/agpl-3.0.html",
-    "description": "Open-source, receive-only software-defined radio (SDR) workstation, single-binary Rust CLI engine, and native RX-only MCP server for RTL-SDR, ADS-B, and Meteor-M2 LRPT.",
+    "description": "Open-source, receive-only software-defined radio (SDR) app (CQ Studio), single-binary Rust engine (CQ Sentinel), and receive-only MCP server for listening to aircraft (ADS-B), weather satellites, and amateur radio with a USB SDR dongle.",
     "image": "https://cqradio.dev/assets/img/hero.webp",
     "screenshot": [
       "https://cqradio.dev/assets/img/story-setup.webp",
@@ -107,28 +107,28 @@
             width="1600"
             height="1000"
             fetchpriority="high"
-            alt="CQ Studio on a thin dark glass slab showing a live spectrum and waterfall. Behind it stands the brushed-aluminum 3D CQ logo with its glowing amber tuning needle."
+            alt="CQ Studio on a thin dark glass slab showing a live radio spectrum and waterfall. Behind it stands the brushed-aluminum 3D CQ logo with its glowing amber tuning needle."
           >
         </picture>
       </div>
       <div class="hero-copy">
         <h1>See the signal.</h1>
-        <p>One Rust binary. Real radio hardware. Zero cloud.</p>
+        <p>Open-source radio receiver for aircraft, weather satellites, and amateur radio &mdash; with any inexpensive USB SDR dongle.</p>
         <div class="hero-actions">
           <a class="go" href="#download">Download v0.1.0-alpha.1</a>
           <a class="go-sub" href="https://github.com/pescrv/cq">GitHub</a>
         </div>
       </div>
-      <p class="note hero-note">Real CQ Studio window. Signals simulated (<code>SIMULATED</code> badge visible).</p>
+      <p class="note hero-note">Live CQ Studio interface shown with built-in test signals (<code>SIMULATED</code> badge visible).</p>
     </section>
 
     <!-- 2. The Story & Hardware Setup -->
     <section class="story" id="story" aria-labelledby="story-h">
       <div class="story-copy">
-        <p class="eyebrow">THE SETUP</p>
-        <h2 id="story-h">One box by the antenna.<br>Everything on your desk.</h2>
+        <p class="eyebrow">HOW IT WORKS</p>
+        <h2 id="story-h">One box by the antenna.<br>Listen from any screen.</h2>
         <p class="story-lead">
-          Leave a Raspberry Pi and an RTL-SDR listening 24/7. Tune from your Mac, follow aircraft, catch Meteor weather passes, or query the band over MCP &mdash; no Python glue, no ffmpeg, no cloud.
+          Plug a small USB radio receiver into a Raspberry Pi near your antenna, then listen and watch the live spectrum from any computer or phone on your network &mdash; or automate it with scripts and AI assistants. No complicated setup, no stacked tools, no cloud.
         </p>
       </div>
       <figure class="story-stage">
@@ -138,15 +138,15 @@
             width="1344"
             height="756"
             loading="lazy"
-            alt="A compact Raspberry Pi connected to an RTL-SDR dongle and whip antenna streaming live RF over the network to CQ Studio on a MacBook, with a Meteor weather satellite arcing overhead on pure black."
+            alt="A compact Raspberry Pi connected to a USB radio receiver and whip antenna streaming live radio over the local network to CQ Studio on a laptop, with a weather satellite arcing overhead on pure black."
           >
         </div>
         <figcaption class="story-caption">
-          <span>Pi + Antenna</span>
+          <span>Pi + USB Radio</span>
           <span class="story-dot" aria-hidden="true">&middot;</span>
-          <span>Mac + CQ Studio</span>
+          <span>Computer or Phone</span>
           <span class="story-dot" aria-hidden="true">&middot;</span>
-          <span>Meteor-M2 LRPT</span>
+          <span>Weather Satellites</span>
         </figcaption>
       </figure>
     </section>
@@ -158,30 +158,30 @@
           <h2 id="studio-h">CQ Studio, piece by piece.</h2>
           <ol class="steps">
             <li data-step="spectrum" tabindex="0">
-              <h3>Spectrum &amp; 3&times; Fs minimap</h3>
-              <p>Grab to pan. Scroll to zoom.</p>
+              <h3>Spectrum &amp; quick-jump map</h3>
+              <p>See live radio waves at a glance. Drag to pan, scroll to zoom.</p>
             </li>
             <li data-step="bandplan" tabindex="0">
-              <h3>Command bar &amp; bandplans</h3>
-              <p>Digit-scrubbable VFO. ITU regions.</p>
+              <h3>Frequency &amp; bands</h3>
+              <p>Jump straight to aviation, marine, satellite, or amateur bands.</p>
             </li>
             <li data-step="inspector" tabindex="0">
-              <h3>Inspector Dock &amp; Multi-VFO</h3>
-              <p>Real dBFS. Seven modes.</p>
+              <h3>Controls &amp; signal meter</h3>
+              <p>Pick your audio mode, adjust gain, and read true signal strength.</p>
             </li>
             <li data-step="statusbar" tabindex="0">
-              <h3>StatusBar &amp; Thin-Stream</h3>
-              <p>80&ndash;300 KB/s anywhere.</p>
+              <h3>Live status</h3>
+              <p>Connection health and light streaming for home Wi-Fi or VPN.</p>
             </li>
             <li data-step="decoders" tabindex="0">
-              <h3>Decoders &amp; Unified Map</h3>
-              <p>ADS-B, AIS, APRS, Meteor LRPT.</p>
+              <h3>Built-in decoders &amp; map</h3>
+              <p>Track aircraft (ADS-B), ships (AIS), beacons (APRS), and weather satellites.</p>
             </li>
           </ol>
         </div>
 
         <div class="stage">
-          <div class="win" role="img" aria-label="The CQ Studio UI v2 window separated in 3D into its panels: command bar, ITU-R1 bandplan, spectrum and waterfall, 3x Fs panoramic minimap, Inspector Dock, StatusBar, and floating Decoders rail.">
+          <div class="win" role="img" aria-label="The CQ Studio window separated in 3D into its panels: frequency bar, band markers, live spectrum and waterfall, quick-jump overview bar, controls and signal meter, status bar, and built-in decoders.">
             <div class="plate"></div>
             <picture class="ly ly-topbar" data-layer="bandplan"><img src="/assets/layers/ui-topbar.webp" alt="" width="1424" height="46" loading="lazy"></picture>
             <picture class="ly ly-bandplan" data-layer="bandplan"><img src="/assets/layers/ui-bandplan.webp" alt="" width="1116" height="28" loading="lazy"></picture>
@@ -193,7 +193,7 @@
           </div>
         </div>
 
-        <p class="note explode-note">Real UI v2 panels &middot; <code>--device sim</code> (<code>SIMULATED</code> badge visible).</p>
+        <p class="note explode-note">Live CQ Studio panels shown with built-in test signals (<code>--device sim</code>, <code>SIMULATED</code> badge visible).</p>
       </div>
     </section>
 
@@ -201,7 +201,7 @@
     <section class="modes" id="modes" aria-labelledby="modes-h">
       <div class="modes-head">
         <h2 id="modes-h">Three ways to tune.</h2>
-        <p>Switch live over one Thin-Stream backend.</p>
+        <p>Switch layouts anytime &mdash; all connected to the same live radio.</p>
       </div>
       <div class="modes-strip">
         <figure class="mode-card">
@@ -211,12 +211,12 @@
               width="1440"
               height="900"
               loading="lazy"
-              alt="CQ Studio Full desktop workstation mode with 2.048 MHz spectrum, waterfall, 3x Fs minimap, and Inspector Dock"
+              alt="CQ Studio Full desktop mode with live spectrum, waterfall, quick-jump overview bar, and full radio controls"
             >
           </div>
           <figcaption>
             <h3>Full</h3>
-            <p>Desktop workstation.</p>
+            <p>Complete controls, meters, and decoders for desktop listening.</p>
           </figcaption>
         </figure>
 
@@ -227,12 +227,12 @@
               width="1440"
               height="900"
               loading="lazy"
-              alt="CQ Studio Simple radio mode with clean spectrum display, large frequency readout, and one-click presets"
+              alt="CQ Studio Simple mode with a clean spectrum display, large frequency readout, and one-click presets"
             >
           </div>
           <figcaption>
             <h3>Simple</h3>
-            <p>One-click monitoring.</p>
+            <p>Clean, distraction-free view for everyday listening and presets.</p>
           </figcaption>
         </figure>
 
@@ -246,18 +246,18 @@
                   width="780"
                   height="1688"
                   loading="lazy"
-                  alt="CQ Studio Field mode running on a smartphone at 390x844 showing 145.775 MHz NFM, live spectrum, waterfall, touch buttons, and bottom navigation tabs"
+                  alt="CQ Studio Field mode on a phone showing live spectrum, waterfall, large touch buttons, and bottom navigation tabs"
                 >
               </div>
             </div>
           </div>
           <figcaption>
             <h3>Field</h3>
-            <p>Phone touch &amp; ROG Ally gamepad.</p>
+            <p>Big touch controls for phones and handhelds, with controller support.</p>
           </figcaption>
         </figure>
       </div>
-      <p class="note modes-note">Captured against <code>--device sim</code> (<code>SIMULATED</code> badge intact).</p>
+      <p class="note modes-note">Captured with built-in test signals (<code>--device sim</code>, <code>SIMULATED</code> badge intact).</p>
     </section>
 
     <!-- 4. Macro Close-Up + Real-RF Tabular Stats -->
@@ -272,7 +272,7 @@
             width="1600"
             height="900"
             loading="lazy"
-            alt="Angled macro close-up of the CQ Studio waterfall bursts, bandplan presets, and live decoded APRS rows."
+            alt="Close-up of the CQ Studio waterfall bursts, band presets, and live decoded radio messages."
           >
         </picture>
       </div>
@@ -281,19 +281,19 @@
         <dl class="rf-stats">
           <div>
             <dt>0 drops</dt>
-            <dd>4.5 h Blog V4 soak &amp; USB replug</dd>
+            <dd>4.5-hour continuous test &amp; live USB unplug/replug</dd>
           </div>
           <div>
             <dt>45 frames / 3 s</dt>
-            <dd>live off-air ADS-B</dd>
+            <dd>Real aircraft decoded live over the air</dd>
           </div>
           <div>
             <dt>1 binary</dt>
-            <dd>CLI, daemon, Studio &amp; MCP</dd>
+            <dd>Everything in one small download</dd>
           </div>
         </dl>
         <p class="note macro-note">
-          Macro shows live-decoded APRS test packets.
+          Close-up shows live-decoded test packets.
           <a href="/docs/hardware-matrix.html">Hardware &amp; verification matrix &rarr;</a>
         </p>
       </div>
@@ -303,7 +303,7 @@
     <section class="themes" id="themes" aria-labelledby="themes-h">
       <div class="themes-copy">
         <h2 id="themes-h">Make it yours.</h2>
-        <p>Dark, Light, Yaesu, or any CSS URL.</p>
+        <p>Switch between Dark, Light, classic amber radio, or load your own theme.</p>
       </div>
       <picture>
         <source media="(max-width: 900px)" type="image/avif" srcset="/assets/img/themes-m.avif">
@@ -314,10 +314,10 @@
           width="1600"
           height="900"
           loading="lazy"
-          alt="Two floating CQ Studio glass panels showcasing the default dark theme behind the amber Yaesu-inspired theme."
+          alt="Two floating CQ Studio glass panels showcasing the default dark theme behind the warm amber classic radio theme."
         >
       </picture>
-      <p class="note themes-note">Simulated signals. CQ is not affiliated with Yaesu.</p>
+      <p class="note themes-note">Shown with built-in test signals. Custom CSS themes supported.</p>
     </section>
 
     <!-- 6. CQ Sentinel Spotlight -->
@@ -327,46 +327,46 @@
           <p class="eyebrow">CQ SENTINEL</p>
           <h2 id="sentinel-h">Meet CQ Sentinel.</h2>
         </div>
-        <p class="sentinel-sub">One native binary. Zero runtime bloat.</p>
+        <p class="sentinel-sub">CQ Studio is the screen you look at. CQ Sentinel is the lightweight engine that runs your radio.</p>
       </div>
 
       <div class="sentinel-grid">
         <article class="sentinel-pill">
           <div class="sentinel-pill-head">
-            <span class="sentinel-tag">CLI</span>
-            <span class="sentinel-meta">SI syntax</span>
+            <span class="sentinel-tag">Command line</span>
+            <span class="sentinel-meta">CLI</span>
           </div>
-          <p><code>spectrum</code>, <code>scan</code>, <code>tune</code>, <code>weak</code>, <code>sat</code>, <code>decode</code> with <code>144.8M</code> / <code>1090M</code> SI syntax.</p>
+          <p>Quick commands to scan bands, listen, predict satellite passes, and decode signals straight from your terminal.</p>
         </article>
 
         <article class="sentinel-pill">
           <div class="sentinel-pill-head">
-            <span class="sentinel-tag">24/7 Daemon</span>
-            <span class="sentinel-meta">Thin-Stream</span>
+            <span class="sentinel-tag">Always-on server</span>
+            <span class="sentinel-meta">24/7</span>
           </div>
-          <p><code>serve</code> owns the dongle, recovers from USB unplugs, streams <code>80&ndash;300 KB/s</code> Thin-Stream.</p>
+          <p>Runs quietly on a Raspberry Pi, reconnects if the USB dongle drops, and streams smoothly over home Wi-Fi or VPN.</p>
         </article>
 
         <article class="sentinel-pill">
           <div class="sentinel-pill-head">
-            <span class="sentinel-tag">RX-Only MCP</span>
-            <span class="sentinel-meta">stdio &middot; HTTP</span>
+            <span class="sentinel-tag">Safe automation (MCP)</span>
+            <span class="sentinel-meta">Receive-only</span>
           </div>
-          <p><code>mcp</code> attaches live to <code>serve</code> (stdio or token-auth HTTP). Never hijacks hardware.</p>
+          <p>Let scripts or AI assistants check what&rsquo;s on the air &mdash; receive-only by design, and never locks you out of your radio.</p>
         </article>
 
         <article class="sentinel-pill">
           <div class="sentinel-pill-head">
-            <span class="sentinel-tag">SigMF v1.0.0</span>
-            <span class="sentinel-meta">Auto-metadata</span>
+            <span class="sentinel-tag">Standard recordings</span>
+            <span class="sentinel-meta">SigMF</span>
           </div>
-          <p><code>record</code> writes <code>core:datetime</code> &amp; <code>core:hw</code> automatically.</p>
+          <p>Save timestamped radio recordings (SigMF) with automatic metadata so you can replay or share them anywhere.</p>
         </article>
       </div>
 
       <p class="note sentinel-note">
-        Receive-only by design.
-        <a href="/docs/mcp-safety.html">MCP safety architecture &rarr;</a>
+        Strictly receive-only by design &mdash; nothing can accidentally transmit.
+        <a href="/docs/mcp-safety.html">Read the safety guide &rarr;</a>
       </p>
     </section>
 
@@ -376,9 +376,9 @@
         <div class="quickstart-head">
           <p class="eyebrow">QUICK START</p>
           <h2 id="quickstart-h">On the air in three steps.</h2>
-          <p class="quickstart-sub">Install one package, spin up the radio daemon, and tune from Studio or MCP.</p>
+          <p class="quickstart-sub">Install one small package, start the receiver, and open CQ Studio or decode live signals.</p>
           <p class="note quickstart-doc-link">
-            <a href="/docs/quickstart-blog-v4.html">Full RTL-SDR Blog V4 quickstart &rarr;</a>
+            <a href="/docs/quickstart-blog-v4.html">USB radio setup guide (Linux, macOS, Windows) &rarr;</a>
           </p>
         </div>
 
@@ -390,27 +390,27 @@
               <button class="qs-copy" type="button" data-copy="sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb" aria-label="Copy install command">Copy</button>
             </div>
             <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb</code></pre>
-            <p class="qs-alt">Or build from source: <code>cargo build --release -p cq-sentinel</code></p>
+            <p class="qs-alt">Download the package for your OS below, or build from source with <code>cargo build --release -p cq-sentinel</code>.</p>
           </li>
 
           <li class="qs-card">
             <div class="qs-card-top">
               <span class="qs-num">02</span>
-              <h3>Start the radio</h3>
+              <h3>Start the receiver</h3>
               <button class="qs-copy" type="button" data-copy="cq-sentinel serve --port 5259 --freq 145.5M" aria-label="Copy serve command">Copy</button>
             </div>
             <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> cq-sentinel serve --port 5259 --freq 145.5M</code></pre>
-            <p class="qs-alt">No dongle attached? Add <code>--device sim</code>.</p>
+            <p class="qs-alt">Starts the local radio server. No radio plugged in yet? Add <code>--device sim</code> to try with sample signals.</p>
           </li>
 
           <li class="qs-card">
             <div class="qs-card-top">
               <span class="qs-num">03</span>
-              <h3>Open Studio or MCP</h3>
+              <h3>Watch or decode</h3>
               <button class="qs-copy" type="button" data-copy="cq-sentinel decode --decoder adsb --freq 1090M" aria-label="Copy decode command">Copy</button>
             </div>
             <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> cq-sentinel decode --decoder adsb --freq 1090M</code></pre>
-            <p class="qs-alt">Or attach an agent over MCP: <code>cq-sentinel mcp</code></p>
+            <p class="qs-alt">Decodes live aircraft in your terminal. Connect CQ Studio to <code>ws://127.0.0.1:5259</code> to watch the spectrum, or run <code>cq-sentinel mcp</code> for AI assistants.</p>
           </li>
         </ol>
       </div>
@@ -431,19 +431,20 @@
         </picture>
 
         <div class="download-copy">
-          <h2 id="download-h">One binary.<br>Ready to receive.</h2>
+          <h2 id="download-h">One download.<br>Ready to listen.</h2>
           <div class="download-cta">
             <a class="go go-lg" href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Download v0.1.0-alpha.1</a>
           </div>
+          <p class="dl-links">Free open-source public alpha preview &mdash; receive-only, zero accounts, zero cloud.</p>
           <pre class="cmd-line" tabindex="0"><code><span class="cmd-prompt">$</span> cargo build --release -p cq-sentinel</code></pre>
           <p class="dl-links">
-            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Linux .deb/.rpm</a>
+            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Linux</a>
             <span aria-hidden="true">&middot;</span>
             <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">macOS</a>
             <span aria-hidden="true">&middot;</span>
             <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Windows</a>
             <span aria-hidden="true">&middot;</span>
-            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">SHA256SUMS</a>
+            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Verify with SHA256SUMS</a>
             <span aria-hidden="true">&middot;</span>
             <a href="/docs/">Docs</a>
             <span aria-hidden="true">&middot;</span>
