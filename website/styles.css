@@ -1677,6 +1677,11 @@ body.home {
   }
 
   /* Active pinned 3D scroll-exploded stage on mobile too */
+  .bar-nav a[href="#sentinel"],
+  .bar-nav a[href="#quickstart"] {
+    display: none;
+  }
+
   .js .explode {
     height: 360vh;
     padding: 0;
