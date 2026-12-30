@@ -82,10 +82,10 @@ export const EN = {
 
   "tab.nav": "Activity",
   "tab.radio": "Radio",
-  "tab.planes": "Planes",
-  "tab.ships": "Ships",
+  "tab.planes": "ADS-B",
+  "tab.ships": "AIS",
   "tab.aprs": "APRS",
-  "tab.satellite": "Satellite",
+  "tab.satellite": "Meteor LRPT",
   "tab.more": "More",
 
   "settings.title": "Settings",
@@ -452,10 +452,10 @@ export const ES: Record<Key, string> = {
 
   "tab.nav": "Actividad",
   "tab.radio": "Radio",
-  "tab.planes": "Aviones",
-  "tab.ships": "Barcos",
+  "tab.planes": "ADS-B",
+  "tab.ships": "AIS",
   "tab.aprs": "APRS",
-  "tab.satellite": "Satélite",
+  "tab.satellite": "Meteor LRPT",
   "tab.more": "Más",
 
   "settings.title": "Ajustes",
