@@ -244,19 +244,25 @@ pub struct CtcssDetector {
     s1: [f64; CTCSS_TONES_HZ.len()],
     s2: [f64; CTCSS_TONES_HZ.len()],
     window_samples: usize,
+    window_gain: f64,
     count: usize,
     energy_sum: f64,
     min_snr_db: f32,
+    min_runner_up_db: f32,
     min_amplitude: f32,
     last_tone_hz: Option<f32>,
     last_snr_db: f32,
+    pending_idx: Option<usize>,
+    pending_hits: u8,
+    miss_streak: u8,
 }
 
 impl CtcssDetector {
     /// Create a CTCSS detector operating at `sample_rate_hz`.
     ///
-    /// Uses a 400 ms analysis window (2.5 Hz bin resolution) so closely spaced
-    /// tones such as `67.0 Hz` and `69.3 Hz` are resolved cleanly.
+    /// Uses a 400 ms Hann-windowed Goertzel bank (2.5 Hz bin spacing) with
+    /// background-SNR, runner-up isolation, and consecutive-window persistence
+    /// gates so voice formants and broadband noise do not false-trigger.
     pub fn new(sample_rate_hz: f32) -> Self {
         let sr = if sample_rate_hz.is_finite() {
             sample_rate_hz.clamp(1.0, 1.0e7)
@@ -274,12 +280,17 @@ impl CtcssDetector {
             s1: [0.0; CTCSS_TONES_HZ.len()],
             s2: [0.0; CTCSS_TONES_HZ.len()],
             window_samples,
+            window_gain: 0.0,
             count: 0,
             energy_sum: 0.0,
-            min_snr_db: 10.0,
-            min_amplitude: 0.01,
+            min_snr_db: 12.0,
+            min_runner_up_db: 6.0,
+            min_amplitude: 0.015,
             last_tone_hz: None,
             last_snr_db: 0.0,
+            pending_idx: None,
+            pending_hits: 0,
+            miss_streak: 0,
         }
     }
 
@@ -295,10 +306,14 @@ impl CtcssDetector {
     pub fn reset(&mut self) {
         self.s1 = [0.0; CTCSS_TONES_HZ.len()];
         self.s2 = [0.0; CTCSS_TONES_HZ.len()];
+        self.window_gain = 0.0;
         self.count = 0;
         self.energy_sum = 0.0;
         self.last_tone_hz = None;
         self.last_snr_db = 0.0;
+        self.pending_idx = None;
+        self.pending_hits = 0;
+        self.miss_streak = 0;
     }
 
     pub fn detected_tone_hz(&self) -> Option<f32> {
@@ -315,7 +330,11 @@ impl CtcssDetector {
         if !x.is_finite() {
             return;
         }
-        let x64 = f64::from(x);
+        // Apply a Hann window to suppress spectral leakage from voice (>300 Hz).
+        let phase = std::f64::consts::TAU * (self.count as f64) / (self.window_samples as f64);
+        let win = 0.5 - 0.5 * phase.cos();
+        let x64 = f64::from(x) * win;
+        self.window_gain += win;
         let e = self.energy_sum + x64 * x64;
         if e.is_finite() {
             self.energy_sum = e;
@@ -337,18 +356,18 @@ impl CtcssDetector {
     }
 
     fn finalize_window(&mut self) {
-        let n = self.count as f64;
-        let inv_n2 = 1.0 / (n * n).max(1.0);
+        let gain = self.window_gain.max(1.0);
+        let inv_gain2 = 1.0 / (gain * gain);
         let mut best_idx = 0_usize;
         let mut best_pow = 0.0_f64;
-        let mut sum_pow = 0.0_f64;
+        let mut powers = [0.0_f64; CTCSS_TONES_HZ.len()];
 
         for i in 0..CTCSS_TONES_HZ.len() {
             let s1 = self.s1[i];
             let s2 = self.s2[i];
-            let p = (s1 * s1 + s2 * s2 - self.coeffs[i] * s1 * s2).max(0.0) * 4.0 * inv_n2;
+            let p = (s1 * s1 + s2 * s2 - self.coeffs[i] * s1 * s2).max(0.0) * 4.0 * inv_gain2;
             if p.is_finite() {
-                sum_pow += p;
+                powers[i] = p;
                 if p > best_pow {
                     best_pow = p;
                     best_idx = i;
@@ -356,29 +375,67 @@ impl CtcssDetector {
             }
         }
 
-        if best_pow.is_finite() && sum_pow.is_finite() {
-            let avg_other =
-                ((sum_pow - best_pow) / ((CTCSS_TONES_HZ.len() - 1) as f64)).max(1.0e-12);
-            let snr_db = (10.0 * (best_pow.max(1.0e-12) / avg_other).log10()) as f32;
+        let mut candidate: Option<usize> = None;
+        if best_pow.is_finite() {
+            // Median background floor across the 50 CTCSS bins.
+            let mut sorted = powers;
+            sorted.sort_by(f64::total_cmp);
+            let median_pow = sorted[sorted.len() / 2].max(1.0e-12);
+            let snr_db = (10.0 * (best_pow.max(1.0e-12) / median_pow).log10()) as f32;
+
+            // Runner-up peak separated by > 5.0 Hz (400 ms Hann main lobe first null)
+            // so normal +/-0.5% CTCSS tolerance never self-rejects on adjacent pairs.
+            let best_hz = CTCSS_TONES_HZ[best_idx];
+            let mut runner_up_pow = 1.0e-12_f64;
+            for (i, &p) in powers.iter().enumerate() {
+                if (CTCSS_TONES_HZ[i] - best_hz).abs() > 5.0 && p > runner_up_pow {
+                    runner_up_pow = p;
+                }
+            }
+            let runner_up_db = (10.0 * (best_pow.max(1.0e-12) / runner_up_pow).log10()) as f32;
             let est_amp = best_pow.sqrt() as f32;
 
             self.last_snr_db = if snr_db.is_finite() { snr_db } else { 0.0 };
             if snr_db.is_finite()
+                && runner_up_db.is_finite()
                 && est_amp.is_finite()
                 && snr_db >= self.min_snr_db
+                && runner_up_db >= self.min_runner_up_db
                 && est_amp >= self.min_amplitude
             {
-                self.last_tone_hz = Some(CTCSS_TONES_HZ[best_idx]);
-            } else {
-                self.last_tone_hz = None;
+                candidate = Some(best_idx);
             }
         } else {
             self.last_snr_db = 0.0;
-            self.last_tone_hz = None;
+        }
+
+        // Require 2 consecutive matching windows to lock; clear after 2 misses.
+        match candidate {
+            Some(idx) => {
+                self.miss_streak = 0;
+                if self.pending_idx == Some(idx) {
+                    self.pending_hits = self.pending_hits.saturating_add(1);
+                } else {
+                    self.pending_idx = Some(idx);
+                    self.pending_hits = 1;
+                }
+                if self.pending_hits >= 2 {
+                    self.last_tone_hz = Some(CTCSS_TONES_HZ[idx]);
+                }
+            }
+            None => {
+                self.pending_idx = None;
+                self.pending_hits = 0;
+                self.miss_streak = self.miss_streak.saturating_add(1);
+                if self.miss_streak >= 2 {
+                    self.last_tone_hz = None;
+                }
+            }
         }
 
         self.s1 = [0.0; CTCSS_TONES_HZ.len()];
         self.s2 = [0.0; CTCSS_TONES_HZ.len()];
+        self.window_gain = 0.0;
         self.count = 0;
         self.energy_sum = 0.0;
     }
@@ -480,6 +537,10 @@ impl NfmDemod {
         self.ctcss.detected_tone_hz()
     }
 
+    pub fn reset_ctcss(&mut self) {
+        self.ctcss.reset();
+    }
+
     /// Demodulate `input` IQ samples into `output` audio samples (zero allocations).
     pub fn process(&mut self, input: &[Complex32], output: &mut [f32]) -> NfmStats {
         if input.is_empty() {
@@ -503,16 +564,32 @@ impl NfmDemod {
                 let y = self.de_emph.process_sample(norm);
                 let y = self.lpf.process_sample(y);
                 let y = self.dc_block.process_sample(y);
-                output[i] = y;
+                // Keep normal modulation at unity gain; soft-limit peaks >0.80 so
+                // off-carrier noise never hard-clips WAV output at +/-1.0.
+                const KNEE: f32 = 0.80;
+                const HEADROOM: f32 = 0.18;
+                let ay = y.abs();
+                output[i] = if ay <= KNEE {
+                    y
+                } else {
+                    y.signum() * (KNEE + HEADROOM * ((ay - KNEE) / HEADROOM).tanh())
+                };
             } else {
                 output[i] = 0.0;
             }
+        }
+        if !squelch_open {
+            self.ctcss.reset();
         }
 
         NfmStats {
             rf_power_dbfs,
             squelch_open,
-            ctcss_hz: self.ctcss.detected_tone_hz(),
+            ctcss_hz: if squelch_open {
+                self.ctcss.detected_tone_hz()
+            } else {
+                None
+            },
             ctcss_snr_db: self.ctcss.last_snr_db(),
         }
     }
@@ -945,8 +1022,8 @@ mod tests {
         assert!(!stats.squelch_open);
         assert!(audio.iter().all(|&x| x == 0.0));
 
-        // 0.6s FM carrier modulated with 1 kHz voice + 123.0 Hz CTCSS tone.
-        let total = 28_800_usize;
+        // 1.0s FM carrier modulated with 1 kHz voice + 123.0 Hz CTCSS tone (covers >=2 400ms windows).
+        let total = 48_000_usize;
         let mut iq = Vec::with_capacity(total);
         let mut phase = 0.0_f32;
         for i in 0..total {
@@ -959,6 +1036,17 @@ mod tests {
         let stats = demod.process(&iq, &mut out);
         assert!(stats.squelch_open);
         assert_eq!(stats.ctcss_hz, Some(123.0), "stats={stats:?}");
+
+        // Pure FM noise must stay quiet on CTCSS and must not hard-clip the audio output.
+        demod.reset();
+        let noise_iq = complex_noise(total);
+        let mut noise_out = vec![0.0_f32; total];
+        let noise_stats = demod.process(&noise_iq, &mut noise_out);
+        assert_eq!(noise_stats.ctcss_hz, None, "noise_stats={noise_stats:?}");
+        assert!(
+            noise_out.iter().all(|s| s.abs() < 1.0),
+            "NFM noise output hard-clipped"
+        );
     }
 
     /// Gaussian complex noise with unit power.

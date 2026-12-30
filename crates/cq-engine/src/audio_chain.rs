@@ -451,7 +451,12 @@ impl AudioChain {
             }
             Demod::Nfm(demod, filter) => {
                 let stats = demod.process(&self.iq, &mut self.scratch);
-                self.ctcss_hz = stats.ctcss_hz.or(self.ctcss_hz);
+                if squelch_open {
+                    self.ctcss_hz = stats.ctcss_hz;
+                } else {
+                    demod.reset_ctcss();
+                    self.ctcss_hz = None;
+                }
                 low_pass(filter, &self.scratch);
             }
             Demod::Am(demod, filter) => {
@@ -473,8 +478,19 @@ impl AudioChain {
         } else {
             produced.fill(0.0);
         }
+        // Soft-limit peaks above 0.80 (normal speech/tones remain unity gain) so
+        // post-filter overshoot on off-carrier noise never hard-clips WAV output.
         for x in produced {
-            *x = x.clamp(-1.0, 1.0);
+            const KNEE: f32 = 0.80;
+            const HEADROOM: f32 = 0.18;
+            let ax = x.abs();
+            *x = if !x.is_finite() {
+                0.0
+            } else if ax <= KNEE {
+                *x
+            } else {
+                x.signum() * (KNEE + HEADROOM * ((ax - KNEE) / HEADROOM).tanh())
+            };
         }
         ChannelReading {
             power_dbfs,

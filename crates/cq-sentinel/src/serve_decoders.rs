@@ -452,10 +452,27 @@ impl Decoders {
                 "cannot enable {id}: at most {MAX_ACTIVE_DECODERS} decoders can run at once"
             ));
         }
-        let target = freq_hz
-            .or(running_target)
-            .or((id != "ais").then_some(vfo_hz));
         let (center, rate) = (source.center_freq_hz, source.sample_rate_hz);
+        let nominal = default_center_hz(decoder.spec);
+        let half_span = f64::from(rate) / 2.0;
+        let half_bw = f64::from(decoder.spec.bandwidth_hz) / 2.0;
+        let nominal_fits = (nominal as f64 - center as f64).abs() + half_bw <= half_span;
+        // Only override an unrelated VFO offset for globally fixed ADS-B (1090 MHz)
+        // or APRS when the VFO is not intentionally parked on Region-2 (144.390 MHz)
+        // or ISS (145.825 MHz) APRS. Multi-channel decoders (LoRa, ACARS, FT8, sats)
+        // continue following vfo_hz when freq_hz is omitted.
+        let vfo_on_other_aprs = (vfo_hz as i64 - 144_390_000).abs() <= 10_000
+            || (vfo_hz as i64 - 145_825_000).abs() <= 10_000;
+        let use_nominal = nominal_fits && (id == "adsb" || (id == "aprs" && !vfo_on_other_aprs));
+        let target = freq_hz.or(running_target).or_else(|| {
+            if id == "ais" {
+                None
+            } else if use_nominal {
+                Some(nominal)
+            } else {
+                Some(vfo_hz)
+            }
+        });
         let opened = open_session(
             decoder.spec,
             rate,
