@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="es" class="home-doc">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <title>CQ — Receptor de radio abierto, CLI y servidor SDR para IA (RTL-SDR, ADS-B, satélites meteorológicos)</title>
+  <meta name="description" content="CQ v0.1.0-alpha.1: receptor de radio gratuito y de código abierto (CQ Studio) y motor ligero en Rust (CQ Sentinel) para escuchar aviones, satélites meteorológicos y radioafición con un pincho USB SDR. Sin cuentas, sin nube, AGPL-3.0-or-later.">
+  <link rel="canonical" href="https://cqradio.dev/es/">
+  <link rel="alternate" hreflang="en" href="https://cqradio.dev/">
+  <link rel="alternate" hreflang="es" href="https://cqradio.dev/es/">
+  <link rel="alternate" hreflang="x-default" href="https://cqradio.dev/">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="es_ES">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:site_name" content="CQ">
+  <meta property="og:title" content="CQ — Mira la señal. Receptor de radio abierto para USB SDR">
+  <meta property="og:description" content="Escucha aviones, satélites meteorológicos y radioafición con un pincho USB SDR económico. App libre y abierta, sin nube. Alfa pública v0.1.0-alpha.1.">
+  <meta property="og:url" content="https://cqradio.dev/es/">
+  <meta property="og:image" content="https://cqradio.dev/assets/img/hero.webp">
+  <meta property="og:image:width" content="1600">
+  <meta property="og:image:height" content="1000">
+  <meta property="og:image:alt" content="CQ Studio sobre un panel de cristal oscuro delante del logotipo 3D de aluminio cepillado de CQ con aguja de sintonía ámbar luminosa">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="CQ — Mira la señal. Receptor de radio abierto para USB SDR">
+  <meta name="twitter:description" content="Escucha aviones, satélites meteorológicos y radioafición con un pincho USB SDR económico. Alfa pública gratuita v0.1.0-alpha.1 para Linux, macOS y Windows.">
+  <meta name="twitter:image" content="https://cqradio.dev/assets/img/hero.webp">
+  <meta name="twitter:image:alt" content="CQ Studio sobre un panel de cristal oscuro delante del logotipo 3D de aluminio cepillado de CQ con aguja de sintonía ámbar luminosa">
+
+  <!-- JSON-LD Structured Data -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "CQ",
+    "alternateName": ["CQ Sentinel", "CQ Studio"],
+    "applicationCategory": "UtilitiesApplication",
+    "applicationSubCategory": "Software Defined Radio",
+    "operatingSystem": "Linux, macOS, Windows",
+    "softwareVersion": "0.1.0-alpha.1",
+    "inLanguage": "es",
+    "url": "https://cqradio.dev/es/",
+    "downloadUrl": "https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1",
+    "codeRepository": "https://github.com/pescrv/cq",
+    "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+    "description": "Aplicación abierta de radio definida por software (SDR) de solo recepción (CQ Studio), motor Rust en un solo binario (CQ Sentinel) y servidor MCP de solo recepción para escuchar aviones (ADS-B), satélites meteorológicos y radioafición con un pincho USB SDR.",
+    "image": "https://cqradio.dev/assets/img/hero.webp",
+    "screenshot": [
+      "https://cqradio.dev/assets/img/story-setup.webp",
+      "https://cqradio.dev/assets/shots/full-default-1x.webp",
+      "https://cqradio.dev/assets/shots/simple-radio.webp",
+      "https://cqradio.dev/assets/shots/field-phone.webp"
+    ],
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "EUR"
+    },
+    "author": {
+      "@type": "Person",
+      "name": "Pablo Escrivá (EA4JGC)",
+      "url": "https://github.com/pescrv"
+    }
+  }
+  </script>
+</head>
+<body class="home">
+  <a class="skip-link" href="#main">Saltar al contenido</a>
+
+  <header class="bar">
+    <div class="bar-inner">
+      <a class="bar-brand" href="/es/" aria-label="Inicio de CQ">
+        <svg viewBox="20 20 90 90" width="26" height="26" aria-hidden="true">
+          <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+          <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+        </svg>
+        <span>CQ</span>
+      </a>
+      <nav aria-label="Navegación principal">
+        <a href="#story">Historia</a>
+        <a href="#studio">Studio</a>
+        <a href="#sentinel">Sentinel</a>
+        <a href="#quickstart">Inicio rápido</a>
+        <a href="/docs/">Docs</a>
+        <a href="https://github.com/pescrv/cq">GitHub</a>
+      </nav>
+      <div class="lang-switch" role="navigation" aria-label="Idioma">
+        <a href="/" hreflang="en" lang="en">EN</a>
+        <span class="lang-sep" aria-hidden="true">|</span>
+        <span class="lang-active" aria-current="page">ES</span>
+      </div>
+      <a class="bar-release" href="#download">v0.1.0-alpha.1</a>
+    </div>
+    <!-- Dial de sintonía: la aguja ámbar del logotipo sigue el avance del desplazamiento. -->
+    <div class="dial" aria-hidden="true"><i></i></div>
+  </header>
+
+  <main id="main">
+    <!-- 1. Hero (logotipo metálico 3D de CQ a sangre) -->
+    <section class="hero" aria-label="Resumen de CQ">
+      <div class="hero-art">
+        <picture>
+          <source media="(max-width: 900px)" type="image/avif" srcset="/assets/img/hero-m.avif">
+          <source media="(max-width: 900px)" type="image/webp" srcset="/assets/img/hero-m.webp">
+          <source type="image/avif" srcset="/assets/img/hero-1440.avif 1440w, /assets/img/hero.avif 2560w" sizes="100vw">
+          <img
+            src="/assets/img/hero.webp"
+            width="1600"
+            height="1000"
+            fetchpriority="high"
+            alt="CQ Studio sobre un fino panel de cristal oscuro mostrando un espectro de radio y cascada en vivo. Detrás destaca el logotipo 3D de CQ en aluminio cepillado con su aguja de sintonía ámbar luminosa."
+          >
+        </picture>
+      </div>
+      <div class="hero-copy">
+        <h1>Mira la señal.</h1>
+        <p>Receptor de radio abierto para aviones, satélites meteorológicos y radioafición &mdash; con cualquier pincho USB SDR económico.</p>
+        <div class="hero-actions">
+          <a class="go" href="#download">Descargar v0.1.0-alpha.1</a>
+          <a class="go-sub" href="https://github.com/pescrv/cq">GitHub</a>
+        </div>
+      </div>
+      <p class="note hero-note">Interfaz real de CQ Studio con señales de prueba integradas (insignia <code>SIMULATED</code> visible).</p>
+    </section>
+
+    <!-- 2. Historia y montaje de hardware -->
+    <section class="story" id="story" aria-labelledby="story-h">
+      <div class="story-copy">
+        <p class="eyebrow">CÓMO FUNCIONA</p>
+        <h2 id="story-h">Una caja junto a la antena.<br>Escucha en cualquier pantalla.</h2>
+        <p class="story-lead">
+          Conecta un pequeño receptor de radio USB a una Raspberry Pi cerca de tu antena y escucha o explora el espectro en vivo desde cualquier ordenador o móvil de tu red &mdash; o automatízalo con scripts y asistentes de IA. Sin configuraciones complejas, sin apilar herramientas, sin nube.
+        </p>
+      </div>
+      <figure class="story-stage">
+        <div class="story-visual">
+          <div class="story-art">
+            <img
+              src="/assets/img/story-setup.webp"
+              width="1344"
+              height="756"
+              loading="lazy"
+              alt="Una Raspberry Pi compacta conectada a un receptor de radio USB y una antena vertical enviando radio en vivo por la red local a CQ Studio en un portátil, con un satélite meteorológico trazando un arco arriba sobre negro puro."
+            >
+            <svg class="story-overlay" viewBox="0 0 1344 756" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="story-arc-grad" x1="963" y1="200" x2="535" y2="363" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#5eead4" stop-opacity="0.16"/>
+                  <stop offset="28%" stop-color="#5eead4" stop-opacity="0.86"/>
+                  <stop offset="72%" stop-color="#f4ae46" stop-opacity="0.92"/>
+                  <stop offset="100%" stop-color="#e89c30" stop-opacity="0.32"/>
+                </linearGradient>
+                <linearGradient id="story-pulse-grad" x1="963" y1="200" x2="535" y2="363" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#7ef9e8"/>
+                  <stop offset="50%" stop-color="#ffd580"/>
+                  <stop offset="100%" stop-color="#f4a636"/>
+                </linearGradient>
+                <radialGradient id="story-pi-led" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#ffe7b8" stop-opacity="0.95"/>
+                  <stop offset="28%" stop-color="#e89c30" stop-opacity="0.56"/>
+                  <stop offset="62%" stop-color="#e89c30" stop-opacity="0.16"/>
+                  <stop offset="100%" stop-color="#e89c30" stop-opacity="0"/>
+                </radialGradient>
+                <radialGradient id="story-screen-cyan" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#5eead4" stop-opacity="0.30"/>
+                  <stop offset="44%" stop-color="#38bdf8" stop-opacity="0.14"/>
+                  <stop offset="78%" stop-color="#38bdf8" stop-opacity="0.04"/>
+                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+                </radialGradient>
+                <radialGradient id="story-ant-tip" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#fff0cc" stop-opacity="0.92"/>
+                  <stop offset="36%" stop-color="#e89c30" stop-opacity="0.46"/>
+                  <stop offset="100%" stop-color="#e89c30" stop-opacity="0"/>
+                </radialGradient>
+                <filter id="story-glow" x="-25%" y="-25%" width="150%" height="150%">
+                  <feGaussianBlur stdDeviation="5.5" result="blur"/>
+                  <feMerge>
+                    <feMergeNode in="blur"/>
+                    <feMergeNode in="SourceGraphic"/>
+                  </feMerge>
+                </filter>
+                <filter id="story-glow-soft" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="11"/>
+                </filter>
+              </defs>
+
+              <ellipse class="story-screen-glow" cx="888" cy="428" rx="235" ry="150" transform="rotate(3.5 888 428)" fill="url(#story-screen-cyan)"/>
+
+              <path class="story-arc-aura" d="M 963 200 C 920 160 710 200 535 363" stroke="url(#story-arc-grad)" stroke-width="6" stroke-linecap="round" filter="url(#story-glow-soft)"/>
+              <path class="story-arc-base" d="M 963 200 C 920 160 710 200 535 363" stroke="url(#story-arc-grad)" stroke-width="1.6" stroke-linecap="round"/>
+
+              <path class="story-arc-trail" pathLength="100" d="M 963 200 C 920 160 710 200 535 363" stroke="url(#story-pulse-grad)" stroke-width="4.2" stroke-linecap="round" filter="url(#story-glow)"/>
+              <path class="story-arc-core" pathLength="100" d="M 963 200 C 920 160 710 200 535 363" stroke="#fff3d6" stroke-width="2.1" stroke-linecap="round" filter="url(#story-glow)"/>
+              <path class="story-arc-echo" pathLength="100" d="M 963 200 C 920 160 710 200 535 363" stroke="#7ef9e8" stroke-width="2.4" stroke-linecap="round" filter="url(#story-glow)"/>
+
+              <circle class="story-sat-origin" cx="963" cy="200" r="4.5" fill="#7ef9e8" filter="url(#story-glow)"/>
+
+              <circle class="story-ant-halo" cx="535" cy="363" r="24" fill="url(#story-ant-tip)"/>
+              <circle class="story-ant-ring" cx="535" cy="363" r="10" stroke="#f4ae46" stroke-width="1.5"/>
+
+              <circle class="story-pi-halo" cx="266" cy="617" r="30" fill="url(#story-pi-led)"/>
+              <circle class="story-pi-core" cx="266" cy="617" r="3.4" fill="#ffe7b8"/>
+            </svg>
+            <div class="story-sheen" aria-hidden="true"></div>
+          </div>
+        </div>
+        <figcaption class="story-caption">
+          <span>Pi + Radio USB</span>
+          <span class="story-dot" aria-hidden="true">&middot;</span>
+          <span>Ordenador o móvil</span>
+          <span class="story-dot" aria-hidden="true">&middot;</span>
+          <span>Satélites meteorológicos</span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <!-- 3. Escena 3D desplegada de CQ Studio -->
+    <section class="explode" id="studio" aria-labelledby="studio-h">
+      <div class="explode-pin">
+        <div class="explode-text">
+          <h2 id="studio-h">CQ Studio, pieza a pieza.</h2>
+          <ol class="steps">
+            <li data-step="spectrum" tabindex="0">
+              <h3>Espectro y mapa rápido</h3>
+              <p>Ve las ondas de radio en vivo de un vistazo. Arrastra para moverte, haz scroll para ampliar.</p>
+            </li>
+            <li data-step="bandplan" tabindex="0">
+              <h3>Frecuencia y bandas</h3>
+              <p>Salta al instante a bandas de aviación, marítima, satélites o radioafición.</p>
+            </li>
+            <li data-step="inspector" tabindex="0">
+              <h3>Controles y medidor de señal</h3>
+              <p>Elige el modo de audio, ajusta la ganancia y consulta la intensidad real de la señal.</p>
+            </li>
+            <li data-step="statusbar" tabindex="0">
+              <h3>Estado en vivo</h3>
+              <p>Salud de la conexión y streaming ligero pensado para el Wi-Fi de casa o VPN.</p>
+            </li>
+            <li data-step="decoders" tabindex="0">
+              <h3>Decodificadores y mapa integrados</h3>
+              <p>Sigue aviones (ADS-B), barcos (AIS), balizas (APRS) y satélites meteorológicos.</p>
+            </li>
+          </ol>
+        </div>
+
+        <div class="stage">
+          <div class="win" role="img" aria-label="La ventana de CQ Studio separada en 3D por paneles: barra de frecuencia, marcadores de banda, espectro y cascada en vivo, barra de salto rápido, controles y medidor de señal, barra de estado y decodificadores integrados.">
+            <div class="plate"></div>
+            <picture class="ly ly-topbar" data-layer="bandplan"><img src="/assets/layers/ui-topbar.webp" alt="" width="1424" height="46" loading="lazy"></picture>
+            <picture class="ly ly-bandplan" data-layer="bandplan"><img src="/assets/layers/ui-bandplan.webp" alt="" width="1116" height="28" loading="lazy"></picture>
+            <picture class="ly ly-spectrum" data-layer="spectrum"><img src="/assets/layers/ui-spectrum.webp" alt="" width="1116" height="709" loading="lazy"></picture>
+            <picture class="ly ly-minimap" data-layer="spectrum"><img src="/assets/layers/ui-minimap.webp" alt="" width="1116" height="43" loading="lazy"></picture>
+            <picture class="ly ly-inspector" data-layer="inspector"><img src="/assets/layers/ui-inspector.webp" alt="" width="300" height="788" loading="lazy"></picture>
+            <picture class="ly ly-statusbar" data-layer="statusbar"><img src="/assets/layers/ui-statusbar.webp" alt="" width="1424" height="26" loading="lazy"></picture>
+            <picture class="ly ly-decoders ly-overlay" data-layer="decoders"><img src="/assets/layers/ui-decoders.webp" alt="" width="1080" height="623" loading="lazy"></picture>
+          </div>
+        </div>
+
+        <p class="note explode-note">Paneles reales de CQ Studio mostrados con señales de prueba (<code>--device sim</code>, insignia <code>SIMULATED</code> visible).</p>
+      </div>
+    </section>
+
+    <!-- 4. Tres formas de sintonizar -->
+    <section class="modes" id="modes" aria-labelledby="modes-h">
+      <div class="modes-head">
+        <h2 id="modes-h">Tres formas de sintonizar.</h2>
+        <p>Cambia de vista cuando quieras &mdash; todas conectadas a la misma radio en vivo.</p>
+      </div>
+      <div class="modes-strip">
+        <figure class="mode-card">
+          <div class="mode-media">
+            <img
+              src="/assets/shots/full-default-1x.webp"
+              width="1440"
+              height="900"
+              loading="lazy"
+              alt="Modo completo de escritorio de CQ Studio con espectro en vivo, cascada, barra de salto rápido y todos los controles de radio"
+            >
+          </div>
+          <figcaption>
+            <h3>Completa</h3>
+            <p>Todos los controles, medidores y decodificadores para escuchar desde el ordenador.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="mode-card">
+          <div class="mode-media">
+            <img
+              src="/assets/shots/simple-radio.webp"
+              width="1440"
+              height="900"
+              loading="lazy"
+              alt="Modo simple de CQ Studio con un espectro limpio, gran indicador de frecuencia y memorias en un clic"
+            >
+          </div>
+          <figcaption>
+            <h3>Simple</h3>
+            <p>Vista limpia y sin distracciones para el día a día y tus frecuencias favoritas.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="mode-card">
+          <div class="mode-media mode-media-field">
+            <div class="phone-frame" aria-hidden="false">
+              <div class="phone-screen">
+                <div class="phone-island" aria-hidden="true"></div>
+                <img
+                  src="/assets/shots/field-phone.webp"
+                  width="780"
+                  height="1688"
+                  loading="lazy"
+                  alt="Modo campo de CQ Studio en un móvil mostrando espectro en vivo, cascada, botones táctiles grandes y navegación inferior"
+                >
+              </div>
+            </div>
+          </div>
+          <figcaption>
+            <h3>Campo</h3>
+            <p>Controles táctiles grandes para móviles y consolas portátiles, con soporte para mando.</p>
+          </figcaption>
+        </figure>
+      </div>
+      <p class="note modes-note">Capturado con señales de prueba integradas (<code>--device sim</code>, insignia <code>SIMULATED</code> intacta).</p>
+    </section>
+
+    <!-- 5. Detalle macro + métricas reales de RF -->
+    <section class="macro" id="rf" aria-labelledby="rf-h">
+      <div class="macro-art">
+        <picture>
+          <source media="(max-width: 900px)" type="image/avif" srcset="/assets/img/macro-m.avif">
+          <source media="(max-width: 900px)" type="image/webp" srcset="/assets/img/macro-m.webp">
+          <source type="image/avif" srcset="/assets/img/macro-1440.avif 1440w, /assets/img/macro.avif 2400w" sizes="100vw">
+          <img
+            src="/assets/img/macro.webp"
+            width="1600"
+            height="900"
+            loading="lazy"
+            alt="Primer plano de la cascada de CQ Studio, memorias de banda y mensajes de radio decodificados en vivo."
+          >
+        </picture>
+      </div>
+      <div class="macro-copy">
+        <h2 id="rf-h">Hecho para RF real.</h2>
+        <dl class="rf-stats">
+          <div>
+            <dt>0 cortes</dt>
+            <dd>Prueba continua de 4,5 horas y desconexión USB en caliente</dd>
+          </div>
+          <div>
+            <dt>45 tramas / 3 s</dt>
+            <dd>Aviones reales decodificados en vivo por el aire</dd>
+          </div>
+          <div>
+            <dt>1 binario</dt>
+            <dd>Todo incluido en una sola descarga ligera</dd>
+          </div>
+        </dl>
+        <p class="note macro-note">
+          El detalle muestra paquetes de prueba decodificados en vivo.
+          <a href="/docs/hardware-matrix.html">Matriz de hardware y verificación &rarr;</a>
+        </p>
+      </div>
+    </section>
+
+    <!-- 6. Temas visuales -->
+    <section class="themes" id="themes" aria-labelledby="themes-h">
+      <div class="themes-copy">
+        <h2 id="themes-h">Hazlo tuyo.</h2>
+        <p>Alterna entre Oscuro, Claro, radio ámbar clásico o carga tu propio tema.</p>
+      </div>
+      <picture>
+        <source media="(max-width: 900px)" type="image/avif" srcset="/assets/img/themes-m.avif">
+        <source media="(max-width: 900px)" type="image/webp" srcset="/assets/img/themes-m.webp">
+        <source type="image/avif" srcset="/assets/img/themes-1440.avif 1440w, /assets/img/themes.avif 2400w" sizes="100vw">
+        <img
+          src="/assets/img/themes.webp"
+          width="1600"
+          height="900"
+          loading="lazy"
+          alt="Dos paneles de cristal flotantes de CQ Studio mostrando el tema oscuro predeterminado detrás del cálido tema de radio ámbar clásico."
+        >
+      </picture>
+      <p class="note themes-note">Mostrado con señales de prueba integradas. Compatible con temas CSS personalizados.</p>
+    </section>
+
+    <!-- 7. CQ Sentinel -->
+    <section class="sentinel" id="sentinel" aria-labelledby="sentinel-h">
+      <div class="sentinel-head">
+        <div>
+          <p class="eyebrow">CQ SENTINEL</p>
+          <h2 id="sentinel-h">Conoce CQ Sentinel.</h2>
+        </div>
+        <p class="sentinel-sub">CQ Studio es la pantalla que miras. CQ Sentinel es el motor ligero que controla tu radio.</p>
+      </div>
+
+      <div class="sentinel-grid">
+        <article class="sentinel-pill">
+          <div class="sentinel-pill-head">
+            <span class="sentinel-tag">Línea de comandos</span>
+            <span class="sentinel-meta">CLI</span>
+          </div>
+          <p>Comandos directos para escanear bandas, escuchar, predecir pasos de satélites y decodificar señales desde tu terminal.</p>
+        </article>
+
+        <article class="sentinel-pill">
+          <div class="sentinel-pill-head">
+            <span class="sentinel-tag">Servidor siempre activo</span>
+            <span class="sentinel-meta">24/7</span>
+          </div>
+          <p>Funciona en silencio en una Raspberry Pi, se reconecta si falla el USB y retransmite con fluidez por Wi-Fi local o VPN.</p>
+        </article>
+
+        <article class="sentinel-pill">
+          <div class="sentinel-pill-head">
+            <span class="sentinel-tag">Automatización segura (MCP)</span>
+            <span class="sentinel-meta">Solo recepción</span>
+          </div>
+          <p>Deja que tus scripts o asistentes de IA comprueben qué hay en el aire &mdash; solo recepción por diseño y sin quitarte nunca el control.</p>
+        </article>
+
+        <article class="sentinel-pill">
+          <div class="sentinel-pill-head">
+            <span class="sentinel-tag">Grabaciones estándar</span>
+            <span class="sentinel-meta">SigMF</span>
+          </div>
+          <p>Guarda grabaciones de radio con marca temporal (SigMF) y metadatos automáticos para reproducirlas o compartirlas en cualquier sitio.</p>
+        </article>
+      </div>
+
+      <p class="note sentinel-note">
+        Estrictamente de solo recepción por diseño &mdash; nada puede transmitir por accidente.
+        <a href="/docs/mcp-safety.html">Lee la guía de seguridad &rarr;</a>
+      </p>
+    </section>
+
+    <!-- 8. Inicio rápido en 3 pasos -->
+    <section class="quickstart" id="quickstart" aria-labelledby="quickstart-h">
+      <div class="quickstart-layout">
+        <div class="quickstart-head">
+          <p class="eyebrow">INICIO RÁPIDO</p>
+          <h2 id="quickstart-h">En el aire en tres pasos.</h2>
+          <p class="quickstart-sub">Instala un pequeño paquete, arranca el receptor y abre CQ Studio o decodifica señales en vivo.</p>
+          <p class="note quickstart-doc-link">
+            <a href="/docs/quickstart-blog-v4.html">Guía de configuración USB (Linux, macOS, Windows) &rarr;</a>
+          </p>
+        </div>
+
+        <ol class="qs-steps">
+          <li class="qs-card">
+            <div class="qs-card-top">
+              <span class="qs-num">01</span>
+              <h3>Instalar</h3>
+              <button class="qs-copy" type="button" data-copy="sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb" data-copied="Copiado" aria-label="Copiar comando de instalación">Copiar</button>
+            </div>
+            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb</code></pre>
+            <p class="qs-alt">Descarga el paquete para tu sistema más abajo, o compila desde el código fuente con <code>cargo build --release -p cq-sentinel</code>.</p>
+          </li>
+
+          <li class="qs-card">
+            <div class="qs-card-top">
+              <span class="qs-num">02</span>
+              <h3>Arranca el receptor</h3>
+              <button class="qs-copy" type="button" data-copy="cq-sentinel serve --port 5259 --freq 145.5M" data-copied="Copiado" aria-label="Copiar comando del servidor">Copiar</button>
+            </div>
+            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> cq-sentinel serve --port 5259 --freq 145.5M</code></pre>
+            <p class="qs-alt">Inicia el servidor local de radio. ¿Aún no tienes receptor conectado? Añade <code>--device sim</code> para probar con señales de ejemplo.</p>
+          </li>
+
+          <li class="qs-card">
+            <div class="qs-card-top">
+              <span class="qs-num">03</span>
+              <h3>Observa o decodifica</h3>
+              <button class="qs-copy" type="button" data-copy="cq-sentinel decode --decoder adsb --freq 1090M" data-copied="Copiado" aria-label="Copiar comando de decodificación">Copiar</button>
+            </div>
+            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> cq-sentinel decode --decoder adsb --freq 1090M</code></pre>
+            <p class="qs-alt">Decodifica aviones en vivo desde tu terminal. Conecta CQ Studio a <code>ws://127.0.0.1:5259</code> para ver el espectro, o ejecuta <code>cq-sentinel mcp</code> para asistentes de IA.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- 9. Bloque de aluminio 3D y descarga -->
+    <section class="download-block" id="download" aria-labelledby="download-h">
+      <div class="download-grid">
+        <picture class="download-art">
+          <source type="image/avif" srcset="/assets/img/block-700.avif 700w, /assets/img/block.avif 1400w" sizes="(max-width: 900px) 100vw, 48vw">
+          <img
+            src="/assets/img/block.webp"
+            width="1400"
+            height="1400"
+            loading="lazy"
+            alt="Bloque de hardware 3D de CQ en aluminio oscuro mecanizado con una aguja de sintonía ámbar luminosa."
+          >
+        </picture>
+
+        <div class="download-copy">
+          <h2 id="download-h">Una descarga.<br>Listo para escuchar.</h2>
+          <div class="download-cta">
+            <a class="go go-lg" href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Descargar v0.1.0-alpha.1</a>
+          </div>
+          <p class="dl-links">Vista previa pública alfa, gratuita y de código abierto &mdash; solo recepción, sin cuentas, sin nube.</p>
+          <pre class="cmd-line" tabindex="0"><code><span class="cmd-prompt">$</span> cargo build --release -p cq-sentinel</code></pre>
+          <p class="dl-links">
+            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Linux</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">macOS</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Windows</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Verificar con SHA256SUMS</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="/docs/">Docs</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="/docs/hardware-matrix.html">Verificación</a>
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="foot-left">
+      <svg viewBox="20 20 90 90" width="20" height="20" aria-hidden="true">
+        <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+        <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+      </svg>
+      <span>AGPL-3.0-or-later &middot; <code>cq-protocol</code> MIT OR Apache-2.0</span>
+    </div>
+    <nav class="foot-links" aria-label="Pie de página">
+      <a href="/docs/">Docs</a>
+      <a href="/docs/hardware-matrix.html">Verificación</a>
+      <a href="https://github.com/pescrv/cq/blob/main/ROADMAP.md">Hoja de ruta</a>
+      <a href="https://github.com/pescrv/cq">GitHub</a>
+      <span class="foot-sig">73 de EA4JGC</span>
+    </nav>
+  </footer>
+</body>
+</html>

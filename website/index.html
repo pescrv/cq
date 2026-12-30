@@ -8,6 +8,9 @@
   <title>CQ — Open-Source Radio Receiver App, CLI &amp; AI-Ready SDR Server (RTL-SDR, ADS-B, Weather Satellites)</title>
   <meta name="description" content="CQ v0.1.0-alpha.1: free, open-source radio receiver app (CQ Studio) and single-file Rust engine (CQ Sentinel) for listening to aircraft, weather satellites, and amateur radio with a USB SDR dongle. Zero accounts, zero cloud, AGPL-3.0-or-later.">
   <link rel="canonical" href="https://cqradio.dev/">
+  <link rel="alternate" hreflang="en" href="https://cqradio.dev/">
+  <link rel="alternate" hreflang="es" href="https://cqradio.dev/es/">
+  <link rel="alternate" hreflang="x-default" href="https://cqradio.dev/">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
@@ -16,6 +19,8 @@
 
   <!-- Open Graph -->
   <meta property="og:type" content="website">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="es_ES">
   <meta property="og:site_name" content="CQ">
   <meta property="og:title" content="CQ — See the signal. Open-Source Radio Receiver for USB SDR">
   <meta property="og:description" content="Listen to aircraft, weather satellites, and amateur radio with an inexpensive USB SDR dongle. Free open-source app, zero cloud. Public alpha v0.1.0-alpha.1.">
@@ -43,6 +48,7 @@
     "applicationSubCategory": "Software Defined Radio",
     "operatingSystem": "Linux, macOS, Windows",
     "softwareVersion": "0.1.0-alpha.1",
+    "inLanguage": "en",
     "url": "https://cqradio.dev/",
     "downloadUrl": "https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1",
     "codeRepository": "https://github.com/pescrv/cq",
@@ -88,6 +94,11 @@
         <a href="/docs/">Docs</a>
         <a href="https://github.com/pescrv/cq">GitHub</a>
       </nav>
+      <div class="lang-switch" role="navigation" aria-label="Language">
+        <span class="lang-active" aria-current="page">EN</span>
+        <span class="lang-sep" aria-hidden="true">|</span>
+        <a href="/es/" hreflang="es" lang="es">ES</a>
+      </div>
       <a class="bar-release" href="#download">v0.1.0-alpha.1</a>
     </div>
     <!-- Tuning dial: the logo's amber needle tracks scroll progress across the page. -->
@@ -132,14 +143,76 @@
         </p>
       </div>
       <figure class="story-stage">
-        <div class="story-art">
-          <img
-            src="/assets/img/story-setup.webp"
-            width="1344"
-            height="756"
-            loading="lazy"
-            alt="A compact Raspberry Pi connected to a USB radio receiver and whip antenna streaming live radio over the local network to CQ Studio on a laptop, with a weather satellite arcing overhead on pure black."
-          >
+        <div class="story-visual">
+          <div class="story-art">
+            <img
+              src="/assets/img/story-setup.webp"
+              width="1344"
+              height="756"
+              loading="lazy"
+              alt="A compact Raspberry Pi connected to a USB radio receiver and whip antenna streaming live radio over the local network to CQ Studio on a laptop, with a weather satellite arcing overhead on pure black."
+            >
+            <svg class="story-overlay" viewBox="0 0 1344 756" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="story-arc-grad" x1="963" y1="200" x2="535" y2="363" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#5eead4" stop-opacity="0.16"/>
+                  <stop offset="28%" stop-color="#5eead4" stop-opacity="0.86"/>
+                  <stop offset="72%" stop-color="#f4ae46" stop-opacity="0.92"/>
+                  <stop offset="100%" stop-color="#e89c30" stop-opacity="0.32"/>
+                </linearGradient>
+                <linearGradient id="story-pulse-grad" x1="963" y1="200" x2="535" y2="363" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#7ef9e8"/>
+                  <stop offset="50%" stop-color="#ffd580"/>
+                  <stop offset="100%" stop-color="#f4a636"/>
+                </linearGradient>
+                <radialGradient id="story-pi-led" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#ffe7b8" stop-opacity="0.95"/>
+                  <stop offset="28%" stop-color="#e89c30" stop-opacity="0.56"/>
+                  <stop offset="62%" stop-color="#e89c30" stop-opacity="0.16"/>
+                  <stop offset="100%" stop-color="#e89c30" stop-opacity="0"/>
+                </radialGradient>
+                <radialGradient id="story-screen-cyan" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#5eead4" stop-opacity="0.30"/>
+                  <stop offset="44%" stop-color="#38bdf8" stop-opacity="0.14"/>
+                  <stop offset="78%" stop-color="#38bdf8" stop-opacity="0.04"/>
+                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+                </radialGradient>
+                <radialGradient id="story-ant-tip" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#fff0cc" stop-opacity="0.92"/>
+                  <stop offset="36%" stop-color="#e89c30" stop-opacity="0.46"/>
+                  <stop offset="100%" stop-color="#e89c30" stop-opacity="0"/>
+                </radialGradient>
+                <filter id="story-glow" x="-25%" y="-25%" width="150%" height="150%">
+                  <feGaussianBlur stdDeviation="5.5" result="blur"/>
+                  <feMerge>
+                    <feMergeNode in="blur"/>
+                    <feMergeNode in="SourceGraphic"/>
+                  </feMerge>
+                </filter>
+                <filter id="story-glow-soft" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="11"/>
+                </filter>
+              </defs>
+
+              <ellipse class="story-screen-glow" cx="888" cy="428" rx="235" ry="150" transform="rotate(3.5 888 428)" fill="url(#story-screen-cyan)"/>
+
+              <path class="story-arc-aura" d="M 963 200 C 920 160 710 200 535 363" stroke="url(#story-arc-grad)" stroke-width="6" stroke-linecap="round" filter="url(#story-glow-soft)"/>
+              <path class="story-arc-base" d="M 963 200 C 920 160 710 200 535 363" stroke="url(#story-arc-grad)" stroke-width="1.6" stroke-linecap="round"/>
+
+              <path class="story-arc-trail" pathLength="100" d="M 963 200 C 920 160 710 200 535 363" stroke="url(#story-pulse-grad)" stroke-width="4.2" stroke-linecap="round" filter="url(#story-glow)"/>
+              <path class="story-arc-core" pathLength="100" d="M 963 200 C 920 160 710 200 535 363" stroke="#fff3d6" stroke-width="2.1" stroke-linecap="round" filter="url(#story-glow)"/>
+              <path class="story-arc-echo" pathLength="100" d="M 963 200 C 920 160 710 200 535 363" stroke="#7ef9e8" stroke-width="2.4" stroke-linecap="round" filter="url(#story-glow)"/>
+
+              <circle class="story-sat-origin" cx="963" cy="200" r="4.5" fill="#7ef9e8" filter="url(#story-glow)"/>
+
+              <circle class="story-ant-halo" cx="535" cy="363" r="24" fill="url(#story-ant-tip)"/>
+              <circle class="story-ant-ring" cx="535" cy="363" r="10" stroke="#f4ae46" stroke-width="1.5"/>
+
+              <circle class="story-pi-halo" cx="266" cy="617" r="30" fill="url(#story-pi-led)"/>
+              <circle class="story-pi-core" cx="266" cy="617" r="3.4" fill="#ffe7b8"/>
+            </svg>
+            <div class="story-sheen" aria-hidden="true"></div>
+          </div>
         </div>
         <figcaption class="story-caption">
           <span>Pi + USB Radio</span>
@@ -387,7 +460,7 @@
             <div class="qs-card-top">
               <span class="qs-num">01</span>
               <h3>Install</h3>
-              <button class="qs-copy" type="button" data-copy="sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb" aria-label="Copy install command">Copy</button>
+              <button class="qs-copy" type="button" data-copy="sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb" data-copied="Copied" aria-label="Copy install command">Copy</button>
             </div>
             <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb</code></pre>
             <p class="qs-alt">Download the package for your OS below, or build from source with <code>cargo build --release -p cq-sentinel</code>.</p>
@@ -397,7 +470,7 @@
             <div class="qs-card-top">
               <span class="qs-num">02</span>
               <h3>Start the receiver</h3>
-              <button class="qs-copy" type="button" data-copy="cq-sentinel serve --port 5259 --freq 145.5M" aria-label="Copy serve command">Copy</button>
+              <button class="qs-copy" type="button" data-copy="cq-sentinel serve --port 5259 --freq 145.5M" data-copied="Copied" aria-label="Copy serve command">Copy</button>
             </div>
             <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> cq-sentinel serve --port 5259 --freq 145.5M</code></pre>
             <p class="qs-alt">Starts the local radio server. No radio plugged in yet? Add <code>--device sim</code> to try with sample signals.</p>
@@ -407,7 +480,7 @@
             <div class="qs-card-top">
               <span class="qs-num">03</span>
               <h3>Watch or decode</h3>
-              <button class="qs-copy" type="button" data-copy="cq-sentinel decode --decoder adsb --freq 1090M" aria-label="Copy decode command">Copy</button>
+              <button class="qs-copy" type="button" data-copy="cq-sentinel decode --decoder adsb --freq 1090M" data-copied="Copied" aria-label="Copy decode command">Copy</button>
             </div>
             <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> cq-sentinel decode --decoder adsb --freq 1090M</code></pre>
             <p class="qs-alt">Decodes live aircraft in your terminal. Connect CQ Studio to <code>ws://127.0.0.1:5259</code> to watch the spectrum, or run <code>cq-sentinel mcp</code> for AI assistants.</p>
