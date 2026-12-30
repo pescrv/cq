@@ -709,6 +709,11 @@ body.home {
   padding: 0 var(--gut);
 }
 
+.explode-text {
+  position: relative;
+  z-index: 3;
+}
+
 .explode-text h2 {
   font-size: clamp(36px, 4.4vw, 68px);
 }
