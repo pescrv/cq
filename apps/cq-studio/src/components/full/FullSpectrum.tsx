@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent } from "react";
 import type { ConnectionState, SFFT, SigmfAnnotation, VfoSummary } from "../../bridge/types";
 import { computeAutoDbRange } from "../../lib/autoRange";
@@ -20,9 +20,16 @@ import {
   FULL_VIEW,
   caliper,
   clampView,
+  clippedWaterfallRect,
   formatDeltaHz,
+  formatZoomLabel,
+  minimapJump,
+  minimapScrub,
+  normalizeWheelDelta,
+  panWithOverflow,
   snapToBin,
   viewRange,
+  wheelZoomFactor,
   zoomAt,
   type Marker,
   type View,
@@ -40,6 +47,7 @@ import {
   type WaterfallPreferences,
 } from "../../lib/waterfallPresets";
 import type { FullLayout } from "./FullRadio";
+import SpectrumMinimap from "./SpectrumMinimap";
 import "./full.css";
 
 export interface FullSpectrumProps {
@@ -57,6 +65,8 @@ export interface FullSpectrumProps {
   layout: FullLayout;
   onLayout: (patch: Partial<FullLayout>) => void;
   onTune: (freqHz: number) => void;
+  /** Pan the receiver LO (`centerFreqHz`) directly; falls back to `onTune` when omitted. */
+  onPanCenter?: (centerFreqHz: number) => void;
   onVfoOffset: (vfo: string, offsetHz: number) => void;
   onVfoSelect: (vfo: string) => void;
   onAutoRange: (range: DbRange) => void;
@@ -67,6 +77,10 @@ export interface FullSpectrumProps {
 const DRAG_PX = 4;
 /** A dragged VFO lands on a multiple of this. */
 const VFO_SNAP_HZ = 100;
+/** Minimum interval between coalesced LO retune RPCs during a continuous drag. */
+const PAN_THROTTLE_MS = 35;
+/** Maximum time an optimistic LO shift stays active after pan stops if server clamps/rejects. */
+const PENDING_LO_SETTLE_MS = 550;
 /** How much of the persistence image is left after each new frame. */
 const PHOSPHOR_FADE = "rgba(0, 0, 0, 0.18)";
 const FONT = "10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
@@ -99,7 +113,7 @@ function repaint(b: Buffers, minDb: number, maxDb: number, lut: Uint8Array) {
   }
 }
 
-/** Spectrum and waterfall with zoom, peak hold, persistence, caliper and overlays. */
+/** Spectrum, waterfall, and bottom panoramic minimap with grab-pan, cursor-anchored wheel zoom, and overlays. */
 export default function FullSpectrum({
   sfft,
   connectionState,
@@ -115,6 +129,7 @@ export default function FullSpectrum({
   layout,
   onLayout,
   onTune,
+  onPanCenter,
   onVfoOffset,
   onVfoSelect,
   onAutoRange,
@@ -130,6 +145,8 @@ export default function FullSpectrum({
   const [autoRange, setAutoRange] = useState<DbRange | null>(null);
   const [frozen, setFrozen] = useState<SFFT | null>(null);
   const [zoomView, setView] = useState<View>(FULL_VIEW);
+  const [pendingLoHz, setPendingLoHz] = useState<number | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
   const [measuring, setMeasuring] = useState(false);
   const [markers, setMarkers] = useState<Marker[]>([]);
   const [dragged, setDragged] = useState<{ vfo: string; offsetHz: number } | null>(null);
@@ -137,11 +154,71 @@ export default function FullSpectrum({
   const connected = connectionState === "connected";
   const shown = frozen ?? sfft;
   const range: DbRange = autoRange ?? getWaterfallRangePreset(prefs.rangePreset);
+  const validatedDb = validateDbRange(range.minDb, range.maxDb) ?? { minDb: -110, maxDb: -10 };
   const lut = getWaterfallLut(prefs.colormap);
   const { plotW, specH, wfTop, wfH } = computeSpectrumLayout(size.width, size.height);
   const view = shown ? clampView(zoomView, shown.sampleRateHz, shown.bins.length) : FULL_VIEW;
-  const { loHz, hiHz } = shown ? viewRange(shown.centerFreqHz, shown.sampleRateHz, view) : { loHz: 0, hiHz: 1 };
+  const effectiveCenterHz = shown ? (pendingLoHz ?? shown.centerFreqHz) : 0;
+  const { loHz, hiHz } = shown ? viewRange(effectiveCenterHz, shown.sampleRateHz, view) : { loHz: 0, hiHz: 1 };
   const xOf = (hz: number) => PAD + ((hz - loHz) / (hiHz - loHz)) * plotW;
+
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const effectiveCenterRef = useRef(effectiveCenterHz);
+  effectiveCenterRef.current = effectiveCenterHz;
+
+  const pendingLoRef = useRef<{ hz: number; at: number } | null>(null);
+  const pendingTimerRef = useRef<number | null>(null);
+  const lastPanRpcRef = useRef<{ hz: number; at: number }>({ hz: -1, at: 0 });
+  const activeDragRef = useRef(false);
+
+  const clearPendingLo = useCallback(() => {
+    if (pendingTimerRef.current !== null) {
+      window.clearTimeout(pendingTimerRef.current);
+      pendingTimerRef.current = null;
+    }
+    pendingLoRef.current = null;
+    setPendingLoHz(null);
+  }, []);
+
+  const requestLoPan = useCallback(
+    (targetCenterHz: number, immediate: boolean) => {
+      const rounded = Math.max(0, Math.round(targetCenterHz));
+      const now = performance.now();
+      pendingLoRef.current = { hz: rounded, at: now };
+      setPendingLoHz(rounded);
+
+      if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
+      pendingTimerRef.current = window.setTimeout(() => {
+        if (!activeDragRef.current) {
+          pendingLoRef.current = null;
+          setPendingLoHz(null);
+        }
+        pendingTimerRef.current = null;
+      }, PENDING_LO_SETTLE_MS);
+
+      const dispatch = onPanCenter ?? onTune;
+      const last = lastPanRpcRef.current;
+      if (immediate || (rounded !== last.hz && now - last.at >= PAN_THROTTLE_MS)) {
+        lastPanRpcRef.current = { hz: rounded, at: now };
+        dispatch(rounded);
+      }
+    },
+    [onPanCenter, onTune],
+  );
+
+  // Clear optimistic LO shift as soon as the matching SFFT frame arrives (when not actively dragging).
+  useEffect(() => {
+    if (!shown || !pendingLoRef.current || activeDragRef.current) return;
+    const tol = Math.max(250, shown.sampleRateHz * 0.002);
+    if (Math.abs(shown.centerFreqHz - pendingLoRef.current.hz) <= tol) {
+      clearPendingLo();
+    }
+  }, [shown, clearPendingLo]);
+
+  useEffect(() => () => {
+    if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
+  }, []);
 
   const updatePrefs = (patch: Partial<WaterfallPreferences>) =>
     setPrefs((prev) => {
@@ -175,11 +252,12 @@ export default function FullSpectrum({
     if (connected) return;
     buffersRef.current = null;
     clearRows();
+    clearPendingLo();
     setFrozen(null);
     setAutoRange(null);
     setView(FULL_VIEW);
     setMarkers([]);
-  }, [connected]);
+  }, [connected, clearPendingLo]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -209,10 +287,11 @@ export default function FullSpectrum({
 
     if (!shown || !(shown.sampleRateHz > 0) || !Number.isFinite(shown.centerFreqHz) || shown.bins.length === 0) return;
 
-    const { minDb, maxDb } = validateDbRange(range.minDb, range.maxDb) ?? { minDb: -110, maxDb: -10 };
+    const { minDb, maxDb } = validatedDb;
     const bins = shown.bins;
     const binHz = shown.sampleRateHz / bins.length;
     const firstHz = shown.centerFreqHz - shown.sampleRateHz / 2;
+    const capHiHz = firstHz + shown.sampleRateHz;
     const span = hiHz - loHz;
 
     const b = (buffersRef.current ??= {
@@ -265,6 +344,7 @@ export default function FullSpectrum({
 
     const firstBin = Math.max(0, Math.floor((loHz - firstHz) / binHz));
     const lastBin = Math.min(bins.length - 1, Math.ceil((hiHz - firstHz) / binHz));
+    const hasBinsInView = lastBin >= firstBin;
     const trace = (target: CanvasRenderingContext2D, data: Float32Array) => {
       for (let i = firstBin; i <= lastBin; i += 1) {
         const x = PAD + ((firstHz + i * binHz - loHz) / span) * plotW;
@@ -279,7 +359,7 @@ export default function FullSpectrum({
     ctx.rect(PAD, TOP, plotW, specH);
     ctx.clip();
 
-    if (layout.phosphor) {
+    if (layout.phosphor && hasBinsInView) {
       const image = (b.phosphor ??= document.createElement("canvas"));
       const k = b.phosphorKey;
       if (k[0] !== deviceW || k[1] !== deviceH || k[2] !== loHz || k[3] !== hiHz || k[4] !== minDb || k[5] !== maxDb) {
@@ -308,34 +388,44 @@ export default function FullSpectrum({
         }
         ctx.drawImage(image, 0, 0, image.width / dpr, image.height / dpr);
       }
-    } else {
+    } else if (!layout.phosphor) {
       b.phosphor = null;
       b.phosphorKey.length = 0;
     }
 
-    ctx.beginPath();
-    trace(ctx, bins);
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-    ctx.lineTo(PAD + ((firstHz + lastBin * binHz - loHz) / span) * plotW, TOP + specH);
-    ctx.lineTo(PAD + ((firstHz + firstBin * binHz - loHz) / span) * plotW, TOP + specH);
-    ctx.closePath();
-    ctx.fillStyle = "rgba(56, 189, 248, 0.11)";
-    ctx.fill();
-
-    if (b.peak) {
+    if (hasBinsInView) {
       ctx.beginPath();
-      trace(ctx, b.peak);
-      ctx.strokeStyle = "rgba(232, 156, 48, 0.75)";
-      ctx.lineWidth = 1;
+      trace(ctx, bins);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.4;
       ctx.stroke();
+      ctx.lineTo(PAD + ((firstHz + lastBin * binHz - loHz) / span) * plotW, TOP + specH);
+      ctx.lineTo(PAD + ((firstHz + firstBin * binHz - loHz) / span) * plotW, TOP + specH);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(56, 189, 248, 0.11)";
+      ctx.fill();
+
+      if (b.peak) {
+        ctx.beginPath();
+        trace(ctx, b.peak);
+        ctx.strokeStyle = "rgba(232, 156, 48, 0.75)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
     }
     ctx.restore();
 
-    // Bin `i` is the pixel `[i, i + 1)` of the buffer, centred on its frequency.
-    ctx.imageSmoothingEnabled = span / binHz > plotW;
-    ctx.drawImage(b.wf, (loHz - firstHz) / binHz + 0.5, 0, span / binHz, rows, PAD, wfTop, plotW, wfH);
+    // Draw waterfall clipped cleanly so optimistic panning slides seamlessly off-edge without distortion.
+    const wfRect = clippedWaterfallRect(loHz, hiHz, firstHz, capHiHz, bins.length, PAD, plotW);
+    if (wfRect) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(PAD, wfTop, plotW, wfH);
+      ctx.clip();
+      ctx.imageSmoothingEnabled = span / binHz > plotW;
+      ctx.drawImage(b.wf, wfRect.sx, 0, wfRect.sw, rows, wfRect.dx, wfTop, wfRect.dw, wfH);
+      ctx.restore();
+    }
 
     ctx.font = FONT;
     ctx.textBaseline = "middle";
@@ -354,6 +444,24 @@ export default function FullSpectrum({
       ctx.textAlign = i === 0 ? "left" : i === ticks ? "right" : "center";
       ctx.fillStyle = i === ticks / 2 ? "#f0f2f5" : "#8d97a6";
       ctx.fillText(formatAxisFreqMhz(loHz + (i / ticks) * span), x, TOP + specH + SPECTRUM_AXIS_HEIGHT / 2);
+    }
+
+    // Subtle live cursor hairline so the wheel-zoom anchor is always clear.
+    if (cursor && connected && !isPanning) {
+      const cx = PAD + ((cursor.freqHz - loHz) / span) * plotW;
+      if (cx >= PAD && cx <= PAD + plotW) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(240, 242, 245, 0.24)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(cx, TOP);
+        ctx.lineTo(cx, TOP + specH);
+        ctx.moveTo(cx, wfTop);
+        ctx.lineTo(cx, wfTop + wfH);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     ctx.strokeStyle = "#252c38";
@@ -399,61 +507,49 @@ export default function FullSpectrum({
     ctx.textBaseline = "middle";
     ctx.fillText("dBFS", 0, 0);
     ctx.restore();
-  }, [shown, frozen, size, range.minDb, range.maxDb, lut, loHz, hiHz, layout.peak, layout.phosphor, markers]);
+  }, [shown, frozen, size, validatedDb.minDb, validatedDb.maxDb, lut, loHz, hiHz, layout.peak, layout.phosphor, markers, cursor, connected, isPanning]);
 
-  // Wheel tunes/pans the receiver even at 1x zoom; Ctrl/Meta+wheel (or trackpad pinch) zooms about the pointer.
-  const wheelAccumRef = useRef({ x: 0, y: 0, lastAt: 0 });
-  const pendingTuneRef = useRef<{ hz: number; at: number } | null>(null);
-  const wheelRef = useRef<(e: WheelEvent) => void>(() => undefined);
-  wheelRef.current = (e) => {
-    if (!shown) return;
-    e.preventDefault();
-    if (e.ctrlKey || e.metaKey) {
-      const x = e.clientX - (stageRef.current?.getBoundingClientRect().left ?? 0);
-      const frac = Math.min(1, Math.max(0, (x - PAD) / plotW));
-      setView(zoomAt(view, frac, Math.exp(-e.deltaY * 0.005), shown.sampleRateHz, shown.bins.length));
-      return;
-    }
-    const now = performance.now();
-    const acc = wheelAccumRef.current;
-    if (now - acc.lastAt > 250) {
-      acc.x = 0;
-      acc.y = 0;
-    }
-    acc.lastAt = now;
-    const absX = Math.abs(e.deltaX);
-    const absY = Math.abs(e.deltaY);
-    const sideways = e.shiftKey || absX > absY;
-    if (sideways && view.zoom > 1.001) {
-      const travel = e.deltaX || e.deltaY;
-      const next = clampView(
-        { ...view, panHz: view.panHz + (travel / plotW) * (hiHz - loHz) },
-        shown.sampleRateHz,
-        shown.bins.length,
-      );
-      if (Math.abs(next.panHz - view.panHz) > 1) {
-        setView(next);
+  // Smooth wheel interaction:
+  // - Plain vertical wheel ALWAYS zooms smoothly anchored at cursor X (no Ctrl/Cmd needed).
+  // - Horizontal scroll (|deltaX| > |deltaY|) or Shift+wheel pans smoothly left/right across span & LO.
+  const handleWheelAt = useCallback(
+    (e: WheelEvent, fracOverride?: number) => {
+      if (!shown || !connected) return;
+      e.preventDefault();
+      const absX = Math.abs(e.deltaX);
+      const absY = Math.abs(e.deltaY);
+      const isHorizontalPan = !e.ctrlKey && !e.metaKey && (e.shiftKey || absX > absY);
+
+      if (isHorizontalPan) {
+        const rawDelta = absX > absY ? e.deltaX : e.deltaY;
+        const normPx = normalizeWheelDelta(rawDelta, e.deltaMode, plotW);
+        if (normPx === 0) return;
+        const curView = viewRef.current;
+        const curSpan = shown.sampleRateHz / curView.zoom;
+        const panScale = e.shiftKey ? 1.25 : 1.0;
+        const deltaHz = (normPx / Math.max(1, plotW)) * curSpan * panScale;
+        const res = panWithOverflow(curView, deltaHz, effectiveCenterRef.current, shown.sampleRateHz, shown.bins.length);
+        setView(res.view);
+        if (res.retuned) {
+          requestLoPan(res.centerHz, false);
+        }
         return;
       }
-    }
-    const delta = absX > absY ? e.deltaX : e.deltaY;
-    if (delta === 0) return;
-    acc.y += delta;
-    if (Math.abs(acc.y) < 16) return;
-    const dir = absX > absY ? Math.sign(acc.y) : acc.y < 0 ? 1 : -1;
-    acc.y = 0;
-    const fast = e.shiftKey ? 5 : 1;
-    const activeVfo = vfos.find((v) => v.name === selectedVfo);
-    const serverHz = shown.centerFreqHz + (activeVfo?.offset ?? 0);
-    const baseHz =
-      pendingTuneRef.current && now - pendingTuneRef.current.at < 300
-        ? pendingTuneRef.current.hz
-        : serverHz;
-    const baseStep = Math.max(1_000, Math.round(shown.sampleRateHz / 200));
-    const nextHz = Math.round(baseHz + dir * baseStep * fast);
-    pendingTuneRef.current = { hz: nextHz, at: now };
-    onTune(nextHz);
-  };
+
+      if (e.deltaY === 0) return;
+      const frac =
+        fracOverride !== undefined
+          ? fracOverride
+          : Math.min(1, Math.max(0, (e.clientX - (stageRef.current?.getBoundingClientRect().left ?? 0) - PAD) / Math.max(1, plotW)));
+      const sensitivity = e.ctrlKey || e.metaKey ? 0.006 : 0.0026;
+      const factor = wheelZoomFactor(e.deltaY, e.deltaMode, sensitivity);
+      setView((prev) => zoomAt(prev, frac, factor, shown.sampleRateHz, shown.bins.length));
+    },
+    [shown, connected, plotW, requestLoPan],
+  );
+
+  const wheelRef = useRef(handleWheelAt);
+  wheelRef.current = handleWheelAt;
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -463,7 +559,16 @@ export default function FullSpectrum({
   }, []);
 
   const pointers = useRef(new Map<number, number>());
-  const press = useRef<{ x: number; y: number; vfo: VfoSummary | null; panHz: number; moved: boolean } | null>(null);
+  const press = useRef<{
+    x: number;
+    y: number;
+    vfo: VfoSummary | null;
+    startView: View;
+    startCenterHz: number;
+    startHzPerPx: number;
+    moved: boolean;
+    lastCenterHz: number | null;
+  } | null>(null);
   const pinch = useRef<{ gap: number; view: View; frac: number } | null>(null);
 
   const local = (e: PointerEvent) => {
@@ -473,17 +578,36 @@ export default function FullSpectrum({
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !shown || !connected) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if synthetic event lacks active pointer.
+    }
     const { x, y } = local(e);
     pointers.current.set(e.pointerId, x);
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
-      pinch.current = { gap: Math.max(1, Math.abs(a - b)), view, frac: Math.min(1, Math.max(0, ((a + b) / 2 - PAD) / plotW)) };
+      pinch.current = {
+        gap: Math.max(1, Math.abs(a - b)),
+        view,
+        frac: Math.min(1, Math.max(0, ((a + b) / 2 - PAD) / Math.max(1, plotW))),
+      };
       press.current = null;
+      activeDragRef.current = false;
+      setIsPanning(false);
       return;
     }
     const name = (e.target as HTMLElement).closest<HTMLElement>("[data-vfo]")?.dataset.vfo;
-    press.current = { x, y, vfo: vfos.find((v) => v.name === name) ?? null, panHz: view.panHz, moved: false };
+    press.current = {
+      x,
+      y,
+      vfo: vfos.find((v) => v.name === name) ?? null,
+      startView: view,
+      startCenterHz: effectiveCenterHz,
+      startHzPerPx: (hiHz - loHz) / Math.max(1, plotW),
+      moved: false,
+      lastCenterHz: null,
+    };
   };
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
@@ -491,10 +615,10 @@ export default function FullSpectrum({
     const { x, y } = local(e);
     setCursor(
       canvasPointToFreqDb(x, y, size.width, size.height, {
-        centerFreqHz: shown.centerFreqHz + view.panHz,
+        centerFreqHz: effectiveCenterHz + view.panHz,
         sampleRateHz: hiHz - loHz,
-        minDb: range.minDb,
-        maxDb: range.maxDb,
+        minDb: validatedDb.minDb,
+        maxDb: validatedDb.maxDb,
       }),
     );
     if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, x);
@@ -508,31 +632,57 @@ export default function FullSpectrum({
     if (!p) return;
     if (!p.moved && Math.hypot(x - p.x, y - p.y) <= DRAG_PX) return;
     p.moved = true;
-    const hzPerPx = (hiHz - loHz) / plotW;
     if (p.vfo) {
-      const raw = Math.round((p.vfo.offset + (x - p.x) * hzPerPx) / VFO_SNAP_HZ) * VFO_SNAP_HZ;
+      const raw = Math.round((p.vfo.offset + (x - p.x) * p.startHzPerPx) / VFO_SNAP_HZ) * VFO_SNAP_HZ;
       const offsetHz = Math.round(clampOffset(raw, p.vfo.bandwidth, shown.sampleRateHz));
       if (dragged?.vfo === p.vfo.name && dragged.offsetHz === offsetHz) return;
       setDragged({ vfo: p.vfo.name, offsetHz });
       onVfoOffset(p.vfo.name, offsetHz);
     } else {
-      setView(clampView({ ...view, panHz: p.panHz - (x - p.x) * hzPerPx }, shown.sampleRateHz, shown.bins.length));
+      activeDragRef.current = true;
+      setIsPanning(true);
+      const totalDeltaHz = -(x - p.x) * p.startHzPerPx;
+      const res = panWithOverflow(p.startView, totalDeltaHz, p.startCenterHz, shown.sampleRateHz, shown.bins.length);
+      setView(res.view);
+      if (res.retuned || res.centerHz !== shown.centerFreqHz) {
+        p.lastCenterHz = res.centerHz;
+        requestLoPan(res.centerHz, false);
+      }
     }
   };
 
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
     pointers.current.delete(e.pointerId);
     if (pointers.current.size < 2) pinch.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore if pointer capture already released.
+    }
     const p = press.current;
     press.current = null;
-    if (!p || p.moved || !shown || e.type === "pointercancel") return;
+    const wasPanning = activeDragRef.current;
+    activeDragRef.current = false;
+    setIsPanning(false);
+
+    if (!p || !shown) return;
+    if (p.moved) {
+      if (wasPanning && p.lastCenterHz !== null) {
+        requestLoPan(p.lastCenterHz, true);
+      }
+      return;
+    }
+    if (e.type === "pointercancel" || e.type === "lostpointercapture") return;
+
     const { x, y } = local(e);
     if (x < PAD || x > PAD + plotW) return;
     const hz = loHz + ((x - PAD) / plotW) * (hiHz - loHz);
     if (measuring) {
       const row = Math.floor(y - wfTop);
       const marker: Marker = {
-        hz: snapToBin(hz, shown.centerFreqHz, shown.sampleRateHz, shown.bins.length),
+        hz: snapToBin(hz, effectiveCenterHz, shown.sampleRateHz, shown.bins.length),
         timeMs: row >= 0 ? (rowAt(row)?.timeMs ?? null) : null,
       };
       setMarkers((prev) => (prev.length === 1 ? [prev[0], marker] : [marker]));
@@ -543,10 +693,46 @@ export default function FullSpectrum({
     }
   };
 
-  // The server's word replaces the dragged position once the pointer is up.
+  // The server's word replaces the dragged VFO position once the pointer is up.
   useEffect(() => {
     if (!press.current) setDragged(null);
   }, [vfos]);
+
+  // Minimap callbacks.
+  const handleMinimapJump = useCallback(
+    (targetHz: number) => {
+      if (!shown) return;
+      const res = minimapJump(targetHz, viewRef.current, effectiveCenterRef.current, shown.sampleRateHz, shown.bins.length);
+      setView(res.view);
+      if (res.retuned) {
+        requestLoPan(res.centerHz, true);
+      }
+    },
+    [shown, requestLoPan],
+  );
+
+  const handleMinimapScrub = useCallback(
+    (targetCenterHz: number, phase: "move" | "end") => {
+      if (!shown) return;
+      activeDragRef.current = phase === "move";
+      const res = minimapScrub(
+        targetCenterHz,
+        viewRef.current,
+        effectiveCenterRef.current,
+        shown.sampleRateHz,
+        shown.bins.length,
+      );
+      setView(res.view);
+      if (res.retuned || (phase === "end" && pendingLoRef.current !== null)) {
+        requestLoPan(res.centerHz, phase === "end");
+      }
+    },
+    [shown, requestLoPan],
+  );
+
+  const handleMinimapReset = useCallback(() => {
+    setView(FULL_VIEW);
+  }, []);
 
   /** A stretch of spectrum as a positioned box, or `null` when it is off screen. */
   const box = (lo: number, hi: number, top: number, height: number): CSSProperties | null => {
@@ -556,10 +742,11 @@ export default function FullSpectrum({
   };
 
   const zoomBy = (factor: number) =>
-    shown && setView(zoomAt(view, 0.5, factor, shown.sampleRateHz, shown.bins.length));
+    shown && setView((prev) => zoomAt(prev, 0.5, factor, shown.sampleRateHz, shown.bins.length));
 
   const overlays = useMemo(() => overlaysIn(plan, loHz, hiHz), [plan, loHz, hiHz]);
   const measured = markers.length === 2 ? caliper(markers[0], markers[1]) : null;
+  const isZoomed = view.zoom > 1.001;
 
   const toggle = (label: string, pressed: boolean, onClick: () => void, disabled = false) => (
     <button
@@ -577,12 +764,19 @@ export default function FullSpectrum({
     ? `${simulated ? `${tr("app.simulated")} ` : replay ? `${tr("app.recording")} ` : ""}${frozen ? `${tr("spectrum.frozen")}. ` : ""}${tr(
         "spectrum.aria",
         {
-          center: formatAxisFreqMhz(shown.centerFreqHz),
-          span: (shown.sampleRateHz / 1_000_000).toFixed(3),
+          center: formatAxisFreqMhz(effectiveCenterHz),
+          span: ((hiHz - loHz) / 1_000_000).toFixed(3),
           frames: frameCount,
         },
       )}`
     : tr(connected ? "spectrum.none" : "spectrum.disconnected");
+
+  const stageClass = [
+    "full-stage",
+    shown && connected ? (measuring ? "full-stage-caliper" : isPanning ? "full-stage-grabbing" : "full-stage-grab") : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <section className="panel panel-spectrum full-spectrum">
@@ -602,15 +796,47 @@ export default function FullSpectrum({
               ? `${formatCursorFreqMhz(cursor.freqHz)}${cursor.db === null ? "" : ` · ${cursor.db.toFixed(1)} dBFS`}`
               : ""}
         </span>
-        <button type="button" className="btn btn-xs" disabled={!shown || view.zoom <= 1} onClick={() => zoomBy(0.5)} aria-label={tr("full.zoomOut")}>
-          −
-        </button>
-        <button type="button" className="btn btn-xs full-zoom" disabled={!shown || view.zoom <= 1} onClick={() => setView(FULL_VIEW)} title={tr("full.zoomReset")}>
-          ×{view.zoom.toFixed(view.zoom < 10 ? 1 : 0)}
-        </button>
-        <button type="button" className="btn btn-xs" disabled={!shown} onClick={() => zoomBy(2)} aria-label={tr("full.zoomIn")}>
-          +
-        </button>
+        <div className="full-zoom-group">
+          <button
+            type="button"
+            className="btn btn-xs"
+            disabled={!shown || !isZoomed}
+            onClick={() => zoomBy(0.5)}
+            aria-label={tr("full.zoomOut")}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className={`btn btn-xs full-zoom${isZoomed ? " spectrum-btn-active" : ""}`}
+            disabled={!shown}
+            data-zoom={view.zoom.toFixed(2)}
+            onClick={() => isZoomed && setView(FULL_VIEW)}
+            onDoubleClick={() => setView(FULL_VIEW)}
+            title={tr("full.zoomReset")}
+          >
+            {formatZoomLabel(view.zoom)}
+          </button>
+          <button
+            type="button"
+            className="btn btn-xs"
+            disabled={!shown}
+            onClick={() => zoomBy(2)}
+            aria-label={tr("full.zoomIn")}
+          >
+            +
+          </button>
+          <button
+            type="button"
+            className="btn btn-xs full-zoom-reset"
+            disabled={!shown || !isZoomed}
+            onClick={() => setView(FULL_VIEW)}
+            aria-label={tr("full.zoomReset")}
+            title={tr("full.zoomReset")}
+          >
+            0
+          </button>
+        </div>
         <select
           className="select-mono spectrum-select"
           aria-label={tr("spectrum.colormap")}
@@ -663,11 +889,15 @@ export default function FullSpectrum({
 
       <div
         ref={stageRef}
-        className={`full-stage${shown && connected ? " full-stage-live" : ""}`}
+        className={stageClass}
+        data-lo-hz={shown ? Math.round(loHz) : undefined}
+        data-hi-hz={shown ? Math.round(hiHz) : undefined}
+        data-center-hz={shown ? Math.round(effectiveCenterHz) : undefined}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
+        onLostPointerCapture={onPointerUp}
         onPointerLeave={() => setCursor(null)}
       >
         <canvas ref={canvasRef} className="spectrum-canvas" role="img" aria-label={ariaLabel} />
@@ -697,7 +927,7 @@ export default function FullSpectrum({
               );
             })}
             {vfos.map((v, i) => {
-              const hz = shown.centerFreqHz + (dragged?.vfo === v.name ? dragged.offsetHz : v.offset);
+              const hz = effectiveCenterHz + (dragged?.vfo === v.name ? dragged.offsetHz : v.offset);
               const x = xOf(hz);
               const half = Math.max(((v.bandwidth / (hiHz - loHz)) * plotW) / 2, 3);
               if (x + half < PAD || x - half > PAD + plotW) return null;
@@ -736,6 +966,28 @@ export default function FullSpectrum({
           </div>
         )}
       </div>
+
+      <SpectrumMinimap
+        sfft={shown}
+        connected={connected}
+        viewLoHz={loHz}
+        viewHiHz={hiHz}
+        effectiveCenterHz={effectiveCenterHz}
+        view={view}
+        minDb={validatedDb.minDb}
+        maxDb={validatedDb.maxDb}
+        peakHold={layout.peak ? (buffersRef.current?.peak ?? null) : null}
+        vfos={vfos}
+        selectedVfo={selectedVfo}
+        draggedVfo={dragged}
+        plan={plan}
+        width={size.width}
+        onJump={handleMinimapJump}
+        onScrub={handleMinimapScrub}
+        onResizeLens={setView}
+        onReset={handleMinimapReset}
+        onWheelEvent={handleWheelAt}
+      />
     </section>
   );
 }

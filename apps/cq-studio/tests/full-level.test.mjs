@@ -6,7 +6,31 @@ import { describe, it } from "node:test";
 import { parse } from "../node_modules/smol-toml/dist/index.js";
 import { allBands, bandContains, bandTarget, chipLabel, overlaysIn } from "../src/lib/bandplan.ts";
 import { dialDigits, latestOnly, planTune, stepDigit } from "../src/lib/fullTune.ts";
-import { FULL_VIEW, caliper, clampView, formatDeltaHz, snapToBin, viewRange, zoomAt } from "../src/lib/spectrumView.ts";
+import {
+  DOM_DELTA_LINE,
+  DOM_DELTA_PAGE,
+  DOM_DELTA_PIXEL,
+  FULL_VIEW,
+  caliper,
+  clampView,
+  clippedWaterfallRect,
+  formatDeltaHz,
+  formatZoomLabel,
+  hzToMinimapFraction,
+  minimapFractionToHz,
+  minimapHitTest,
+  minimapJump,
+  minimapRange,
+  minimapResizeLens,
+  minimapScrub,
+  normalizeWheelDelta,
+  panWithOverflow,
+  reconcileMinimapAnchor,
+  snapToBin,
+  viewRange,
+  wheelZoomFactor,
+  zoomAt,
+} from "../src/lib/spectrumView.ts";
 import { clearRows, pushRow, rowAt, rowCount } from "../src/lib/waterfallHistory.ts";
 
 // Tests run from the package root.
@@ -84,6 +108,101 @@ describe("view and caliper", () => {
     assert.deepEqual(d, { df: 275_000, dt: 2.5 });
     assert.equal(caliper({ hz: 1, timeMs: null }, { hz: 2, timeMs: 5 }).dt, null);
     assert.equal(formatDeltaHz(275_000), "275 000 Hz");
+  });
+
+  it("normalizes wheel deltas across pixel, line, and page modes with smooth exponential zoom", () => {
+    assert.equal(normalizeWheelDelta(0, DOM_DELTA_PIXEL), 0);
+    assert.equal(normalizeWheelDelta(Number.NaN, DOM_DELTA_PIXEL), 0);
+    assert.equal(normalizeWheelDelta(45, DOM_DELTA_PIXEL), 45);
+    assert.equal(normalizeWheelDelta(3, DOM_DELTA_LINE), 96);
+    assert.equal(normalizeWheelDelta(-1, DOM_DELTA_PAGE, 400), -400);
+    // Clamps extreme single-tick spikes
+    assert.equal(normalizeWheelDelta(5000, DOM_DELTA_PIXEL), 600);
+    assert.equal(normalizeWheelDelta(-5000, DOM_DELTA_PIXEL), -600);
+
+    // Wheel up (negative deltaY) zooms in (> 1); wheel down zooms out (< 1); opposite deltas invert cleanly.
+    const inF = wheelZoomFactor(-100, DOM_DELTA_PIXEL);
+    const outF = wheelZoomFactor(100, DOM_DELTA_PIXEL);
+    assert.ok(inF > 1.2 && inF < 1.4);
+    assert.ok(Math.abs(inF * outF - 1) < 1e-12);
+    assert.equal(wheelZoomFactor(0, DOM_DELTA_PIXEL), 1);
+
+    assert.equal(formatZoomLabel(1), "1.0×");
+    assert.equal(formatZoomLabel(2.46), "2.5×");
+    assert.equal(formatZoomLabel(16.2), "16×");
+  });
+
+  it("pans inside the captured span first and smoothly retunes LO past edges or at 1x", () => {
+    // At 1x zoom, any pan retunes LO directly.
+    const at1x = panWithOverflow(FULL_VIEW, 150_000, 100_000_000, 2_048_000, 2048);
+    assert.deepEqual(at1x, { view: { zoom: 1, panHz: 0 }, centerHz: 100_150_000, retuned: true });
+
+    // At 4x zoom, panLimit = (2_048_000 - 512_000)/2 = 768_000 Hz.
+    const zoomed = { zoom: 4, panHz: 0 };
+    const inside = panWithOverflow(zoomed, 300_000, 100_000_000, 2_048_000, 2048);
+    assert.deepEqual(inside, { view: { zoom: 4, panHz: 300_000 }, centerHz: 100_000_000, retuned: false });
+
+    // Crossing the edge keeps panHz clamped at +768_000 and spills the exact remainder (+232_000) into LO.
+    const pastEdge = panWithOverflow(zoomed, 1_000_000, 100_000_000, 2_048_000, 2048);
+    assert.deepEqual(pastEdge, { view: { zoom: 4, panHz: 768_000 }, centerHz: 100_232_000, retuned: true });
+    // Continuous total center: centerHz + panHz === 100_000_000 + 1_000_000
+    assert.equal(pastEdge.centerHz + pastEdge.view.panHz, 101_000_000);
+
+    // Clamps safely at 0 Hz lower bound.
+    const floor = panWithOverflow(FULL_VIEW, -5_000_000, 1_000_000, 2_048_000, 2048);
+    assert.equal(floor.centerHz, 0);
+  });
+
+  it("maps minimap fractions, anchors, jumps, scrubs, lens resizing, and hit testing", () => {
+    const r = minimapRange(100_000_000, 2_000_000, 3);
+    assert.deepEqual(r, { loHz: 97_000_000, hiHz: 103_000_000, centerHz: 100_000_000, spanHz: 6_000_000 });
+    assert.equal(minimapFractionToHz(0.5, r.loHz, r.hiHz), 100_000_000);
+    assert.equal(minimapFractionToHz(-0.5, r.loHz, r.hiHz), 97_000_000);
+    assert.equal(minimapFractionToHz(1.5, r.loHz, r.hiHz), 103_000_000);
+    assert.equal(hzToMinimapFraction(101_500_000, r.loHz, r.hiHz), 0.75);
+
+    // Anchor stays steady for small local pans and recenters on larger jumps.
+    assert.equal(reconcileMinimapAnchor(100e6, 100.5e6, 2e6, 3), 100e6);
+    assert.equal(reconcileMinimapAnchor(100e6, 102.5e6, 2e6, 3), 102.5e6);
+
+    // Jump inside live capture when zoomed -> moves panHz only; outside -> retunes LO centered.
+    const inJump = minimapJump(100_400_000, { zoom: 4, panHz: 0 }, 100_000_000, 2_048_000, 2048);
+    assert.deepEqual(inJump, { view: { zoom: 4, panHz: 400_000 }, centerHz: 100_000_000, retuned: false });
+    const outJump = minimapJump(102_000_000, { zoom: 4, panHz: 0 }, 100_000_000, 2_048_000, 2048);
+    assert.deepEqual(outJump, { view: { zoom: 4, panHz: 0 }, centerHz: 102_000_000, retuned: true });
+    const jump1x = minimapJump(101_200_000, FULL_VIEW, 100_000_000, 2_048_000, 2048);
+    assert.deepEqual(jump1x, { view: FULL_VIEW, centerHz: 101_200_000, retuned: true });
+
+    // Scrub maintains exact center continuity across the capture boundary.
+    const scrub = minimapScrub(101_200_000, { zoom: 4, panHz: 0 }, 100_000_000, 2_048_000, 2048);
+    assert.equal(scrub.retuned, true);
+    assert.equal(scrub.centerHz + scrub.view.panHz, 101_200_000);
+
+    // Lens edge resize anchors opposite edge cleanly.
+    const resized = minimapResizeLens("left", 99_500_000, 99_000_000, 100_000_000, 100_000_000, 2_000_000, 2048);
+    const resizedRange = viewRange(100_000_000, 2_000_000, resized);
+    assert.ok(Math.abs(resizedRange.loHz - 99_500_000) < 1);
+    assert.ok(Math.abs(resizedRange.hiHz - 100_000_000) < 1);
+
+    // Hit testing distinguishes edges, interior lens, and track; disables edge handles on tiny lenses.
+    assert.equal(minimapHitTest(100, 100, 200), "left-edge");
+    assert.equal(minimapHitTest(202, 100, 200), "right-edge");
+    assert.equal(minimapHitTest(150, 100, 200), "lens");
+    assert.equal(minimapHitTest(50, 100, 200), "track");
+    assert.equal(minimapHitTest(100, 100, 114), "lens");
+  });
+
+  it("clips waterfall draw rects cleanly during optimistic off-edge panning", () => {
+    // Full overlap (normal 1x view)
+    const full = clippedWaterfallRect(99e6, 101e6, 99e6, 101e6, 2048, 46, 800);
+    assert.deepEqual(full, { sx: 0, sw: 2048, dx: 46, dw: 800 });
+
+    // Shifted right by 0.5 MHz (half of left side overlaps; right quarter is beyond capture)
+    const shifted = clippedWaterfallRect(99.5e6, 101.5e6, 99e6, 101e6, 2048, 46, 800);
+    assert.deepEqual(shifted, { sx: 512, sw: 1536, dx: 46, dw: 600 });
+
+    // Disjoint (panned past entire capture before next frame arrives)
+    assert.equal(clippedWaterfallRect(102e6, 104e6, 99e6, 101e6, 2048, 46, 800), null);
   });
 });
 
