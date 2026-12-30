@@ -1676,6 +1676,58 @@ body.home {
     order: 4;
   }
 
+  /* Active pinned 3D scroll-exploded stage on mobile too */
+  .js .explode {
+    height: 360vh;
+    padding: 0;
+  }
+
+  .js .explode-pin {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    height: 100svh;
+    padding: calc(var(--bar) + 18px) var(--gut) 20px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: stretch;
+    gap: 14px;
+    overflow: clip;
+  }
+
+  .js .explode-text h2 {
+    font-size: clamp(28px, 7.6vw, 36px);
+    line-height: 1.06;
+  }
+
+  .js .stage {
+    padding: 18px 0 6px;
+    min-height: 0;
+  }
+
+  .js .win {
+    --w: min(74vw, 310px);
+  }
+
+  .js .steps {
+    margin-top: 0;
+    gap: 0;
+  }
+
+  .js .steps li {
+    padding: 9px 0 9px 14px;
+  }
+
+  .js .steps strong {
+    font-size: 16px;
+  }
+
+  .js .steps p {
+    font-size: 14px;
+    line-height: 1.38;
+  }
+
   .modes-head {
     grid-template-columns: 1fr;
   }
