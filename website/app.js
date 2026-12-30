@@ -1,4 +1,4 @@
-/* cqradio.dev: progressive enhancement only. The page reads cleanly without JS.
+/* cqradio.app: progressive enhancement only. The page reads cleanly without JS.
  * Zero cookies, zero tracking, zero third-party requests. */
 (function () {
   "use strict";
