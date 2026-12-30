@@ -4,22 +4,31 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MCP Safety &amp; Threat Model &mdash; CQ Docs</title>
-  <meta name="description" content="RX-only + loopback-TX defaults, prompt-injection defense, deterministic DSP tools, and rigctld lineage for cq-sentinel mcp.">
+  <meta name="description" content="RX-only + loopback-TX defaults, authenticated Streamable HTTP with CQ_MCP_TOKEN, prompt-injection defense, and ITU TxSafetyInterlock for cq-sentinel mcp.">
+  <link rel="canonical" href="https://cqradio.dev/docs/mcp-safety.html">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="CQ">
+  <meta property="og:title" content="MCP Safety &amp; Threat Model — CQ Docs">
+  <meta property="og:description" content="RX-only defaults, CQ_MCP_TOKEN auth, RF prompt-injection defense, and single-owner serve architecture in cq-sentinel mcp.">
+  <meta property="og:url" content="https://cqradio.dev/docs/mcp-safety.html">
+  <meta property="og:image" content="https://cqradio.dev/assets/shots/full-default-1x.png">
 </head>
 <body>
   <header class="site-header">
     <div class="container">
       <a class="brand" href="/">
-        <img src="/assets/cq-mark.svg" alt="CQ">
+        <img src="/assets/cq-mark.svg" alt="CQ logo mark" width="28" height="28">
         <span>CQ</span>
         <span class="brand-domain">cqradio.dev</span>
       </a>
       <nav class="nav" aria-label="Primary">
+        <a href="/#studio">Studio</a>
+        <a href="/#download" class="nav-release">v0.1.0-alpha.1</a>
+        <a href="/#status">Verification</a>
+        <a href="/#cli">CLI &amp; MCP</a>
         <a href="/#architecture">Architecture</a>
-        <a href="/#hardware">Hardware</a>
-        <a href="/#benchmarks">Benchmarks</a>
         <a href="/docs/" aria-current="page">Docs</a>
         <a href="https://github.com/pescrv/cq">GitHub</a>
       </nav>
@@ -44,12 +53,16 @@
     <article class="doc-article">
       <h1>MCP Safety &amp; Threat Model</h1>
       <p>
-        <code>cq-sentinel mcp</code> is an MCP server over stdio JSON-RPC 2.0, designed to be RX-only.
+        <code>cq-sentinel mcp</code> is a native <strong>Model Context Protocol</strong> server over stdio JSON-RPC 2.0
+        (or authenticated Streamable HTTP with <code>--http</code>), strictly receive-only by default.
       </p>
+
       <div class="callout">
-        <strong>State at <code>89fced2</code>: MCP never touches hardware.</strong> RF tools use the simulator or return canned
-        results (<code>rf_listen</code> reports a hardcoded SNR; decode and satellite capture only sleep). There is no
-        <code>--device</code> option. The table below describes the design.
+        <strong>Verified end-to-end on real RTL-SDR (<code>v0.1.0-alpha.1</code>):</strong> <code>cq-sentinel serve</code> is the
+        single owner of the receiver; <code>cq-sentinel mcp</code> connects to it as a client (via
+        <code>$XDG_RUNTIME_DIR/cq-sentinel/session.json</code> or <code>--server ws://host:port</code>). Tested live on
+        Blog V4 (<code>rtlsdr://0</code>): <code>rf_status_and_hardware</code> + <code>rf_decode adsb</code> returned 12 real
+        aircraft frames in 3 s with 0 dropped blocks. Remote HTTPS reverse-proxy deployment with a live Claude mobile app remains pending.
       </div>
 
       <h2>Defaults: RX-Only + Loopback-TX</h2>
@@ -59,19 +72,29 @@
             <tr><th>Capability</th><th>Default</th><th>Rationale</th></tr>
           </thead>
           <tbody>
-            <tr><td>Spectrum, demod, decode</td><td><span class="badge badge-ok">Enabled</span></td><td>Read-only RF observation.</td></tr>
-            <tr><td>Satellite prediction / capture</td><td><span class="badge badge-ok">Enabled</span></td><td>Async <code>JobId</code> with <code>DeviceArbiter</code> lease.</td></tr>
+            <tr><td>Spectrum, tune, decode, history</td><td><span class="badge badge-ok">Enabled</span></td><td>Read-only RF observation backed by running <code>serve</code>.</td></tr>
+            <tr><td>Satellite prediction / capture</td><td><span class="badge badge-ok">Enabled</span></td><td>Async <code>JobId</code> with <code>DeviceArbiter</code> lease and honest coverage reporting.</td></tr>
             <tr><td><code>rf_tx_loopback</code></td><td><span class="badge badge-warn">Opt-in loopback</span></td><td>Requires <code>--allow-loopback-tx</code>; zero RF emitted (SigMF / loopback only).</td></tr>
             <tr><td>Real RF transmission</td><td><span class="badge badge-muted">Disabled</span></td><td>Never triggerable over MCP by default.</td></tr>
           </tbody>
         </table>
       </div>
 
+      <h2>Authenticated HTTP Mode (<code>--http</code>)</h2>
+      <pre><code>export CQ_MCP_TOKEN=$(openssl rand -hex 32)
+cq-sentinel mcp --http                         # http://127.0.0.1:5260/mcp
+cq-sentinel mcp --http 127.0.0.1:8080 --allow-host cq.example.net</code></pre>
+      <ul>
+        <li><strong>Mandatory Bearer token:</strong> <code>CQ_MCP_TOKEN</code> (&ge;16 chars, env-only, never logged) is required on every HTTP request; kept separate from <code>CQ_SERVE_TOKEN</code>.</li>
+        <li><strong>DNS rebinding &amp; CORS defense:</strong> Strict <code>Host</code> and <code>Origin</code> allowlists checked before reading the request body; no permissive CORS headers.</li>
+        <li><strong>Bounded resources:</strong> 1 MiB body limit, 10 s request timeout, 16 concurrent connection cap.</li>
+      </ul>
+
       <h2>Prompt-Injection Threat Model</h2>
       <p>
         Over-the-air payloads are <strong>untrusted, anonymous input</strong>. Crafted text can arrive in
         <strong>APRS</strong> comments, <strong>POCSAG</strong> pages, <strong>ACARS</strong> messages,
-        <strong>WFM RDS</strong> Radiotext, <strong>FT8/FT4</strong> free-text frames, or <strong>ADS-B</strong> metadata.
+        <strong>FT8/FT4</strong> free-text frames, or <strong>ADS-B</strong> metadata.
       </p>
       <ul>
         <li><strong>No real RF TX tool in MCP:</strong> Neither an LLM nor an injected RF string can transmit over the air.</li>
@@ -83,16 +106,16 @@
       <h2>Lineage from <code>rigctld</code></h2>
       <p>
         Amateur radio has used scriptable local control daemons like <code>rigctld</code> (TCP <code>:4532</code>) for decades.
-        <code>cq-sentinel serve</code> (simulator unless <code>--device</code> is given; audio and images are placeholders) ships a pure-Rust RFC 6455 Bridge WebSocket (<code>SFFT</code>/<code>SAUD</code>/<code>SMTR</code>/<code>SCON</code>/<code>SIMG</code> frames on <code>:5259</code>)
-        plus <code>rigctl</code> TCP compatibility on <code>:4532</code>, while <code>cq-sentinel mcp</code> reads the daemon address from
-        <code>$XDG_RUNTIME_DIR/cq-sentinel/session.json</code> and exposes 12 curated capabilities (14 registered tool names) over stdio JSON-RPC 2.0 . Its RF tools do not read from that daemon.
+        <code>cq-sentinel serve</code> ships a pure-Rust Bridge WebSocket (<code>SFFT</code>/<code>SAUD</code>/<code>SMTR</code>/<code>SCON</code>/<code>SIMG</code>
+        on <code>:5259</code>) plus <code>rigctl</code> TCP compatibility on <code>:4532</code>, while <code>cq-sentinel mcp</code>
+        exposes curated RX-only tools to local or authenticated HTTP clients against that same running daemon.
       </p>
     </article>
   </main>
 
   <footer class="site-footer">
     <div class="container footer-grid">
-      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; 73 de <strong>EA4JGC</strong></div>
+      <div><strong>CQ</strong> &middot; <code>cqradio.dev</code> &middot; <code>v0.1.0-alpha.1</code> &middot; 73 de <strong>EA4JGC</strong></div>
       <div class="footer-links">
         <a href="/docs/hardware-matrix.html">&larr; Hardware Matrix</a>
         <a href="/">Home</a>
