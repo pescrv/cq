@@ -88,7 +88,7 @@ Before adding more decoders, new hardware drivers, or Studio UX features, CQ is 
 - Native NOAA APT -> PNG (zero Python/PIL).
 - Native Meteor-M2 LRPT (OQPSK 72k/80k → Viterbi K=7 → RS(255,223) → CCSDS CADU → MSU-MR JPEG/MCU → geometric correction → PNG + live `SIMG` streaming).
 - **Gate**: ≥95% CADU count parity vs SatDump across ≥5 real Meteor-M2 3/4 passes.
-- Releases: unsigned/ad-hoc macOS builds for now (no Apple Developer ID), SignPath Foundation (Windows), `nfpm` `.deb`/`.rpm` + APT repo on `cqradio.dev`, Homebrew tap, Scoop, Winget, Tier 2 HIL nightly CI runner.
+- Releases: unsigned/ad-hoc macOS builds for now (no Apple Developer ID), SignPath Foundation (Windows), `nfpm` `.deb`/`.rpm` + APT repo on `cqradio.app`, Homebrew tap, Scoop, Winget, Tier 2 HIL nightly CI runner.
 
 ### Backlog — recordings, display and weak signals (added 2026-12-28)
 

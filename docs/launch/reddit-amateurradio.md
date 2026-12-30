@@ -1,23 +1,37 @@
-# Draft: r/amateurradio Launch Post
+# Launch Draft: `r/amateurradio`
 
-> **Draft, not publishable.** Corrected to the state at `89fced2` ([audit](../qa/WAVE_1_31_AUDIT.md)). Do not publish until the repo is public and real clips exist. Anything listed as planned is not implemented.
-
-**Title:** CQ: an early open-source Rust SDR engine for headless Pi / Linux receive stations
+> **Target window:** Saturday, Jan 16, 2027 (or Sat Jan 9) at **15:30 CET / 09:30 EST** (peak weekend shack-tinkering window)
+> **Tone:** Ham-to-ham, zero AI buzzwords, practical shack focus, signed with callsign & locator.
+> **Media:** Attach a real shack / antenna / RTL-SDR Blog V4 photo or live 2m/70cm/ADS-B waterfall capture.
 
 ---
 
+**Title:** `CQ (v0.1.0-alpha.1): Open-source single-binary Rust SDR receiver & web UI for headless Linux/Pi receive stations`
+
+**Body:**
+
 Hi all,
 
-I'm building **CQ** (`github.com/pescrv/cq`, AGPL-3.0-or-later) to run a small receive station with an RTL-SDR Blog V4 without juggling several daemons. It is not finished.
+I'm Pablo, **EA4JGC** (`IM99UF`). I've been building **CQ** (`AGPL-3.0-or-later`), an open-source, receive-only SDR engine (`cq-sentinel`) and web workstation (`CQ Studio`) in Rust so I could run a quiet, unattended RTL-SDR receive station on Linux/Raspberry Pi without babysitting five separate daemons and Python scripts.
 
-- Works: `spectrum`, `scan`, `record` on real hardware via `rtl_tcp`; ADS-B decoding from a real capture.
-- Partial: APRS (55/100 on Dire Wolf `gen_packets` rising-noise audio), FT8 (WSJT-X `ft8sim`: 10/10 at -15 dB, 2/10 at -18 dB); waterfall in CQ Studio.
-- Not yet: live audio and decoders in `serve`, MCP on real hardware, `watch`, native USB, soak test, signed releases.
+It just went public as **`v0.1.0-alpha.1`**:
+- **Website:** https://cqradio.app
+- **Source & releases (`.deb`/`.rpm`/Linux/macOS arm64/Windows x64):** https://github.com/pescrv/cq
 
-Planned: multi-VFO monitoring of 2m repeaters from the CLI, APRS RX-only iGate, ADIF export. Bandplans for IARU R1 Spain, EU, US and Japan are plain TOML in `bandplans/`; corrections are welcome as GitHub issues.
+### Why I built it
+- **One ~3 MB native binary, zero accounts, zero cloud, zero telemetry.** Runs completely offline.
+- **Multi-VFO + Thin-Stream UI:** Keep the dongle attached to a Pi or mini-PC near the antenna, and tune from a laptop or phone over LAN/Tailscale (80–300 KB/s). Includes **Full**, **Simple**, and touch-first **Field** modes.
+- **Survives USB glitches:** Physically unplugged and replugged an RTL-SDR Blog V4 during testing — `cq-sentinel serve` stayed up on the same PID with **0 dropped blocks** and resumed decoding. Also ran a 4.5-hour continuous soak at 2.048 MSPS with 0 drops and ~9 MB RAM.
+- **Honest RF units:** `dBFS` + `SNR dB` only (no invented S-units), plus built-in SigMF v1.0.0 IQ recording (`core:hw` and `core:datetime` populated automatically).
 
-*(Insert a real `EA4JGC` waterfall capture before posting.)*
+### Honest status of decoders & hardware (public alpha)
+- **Tested on real RF / hardware:** RTL-SDR (`rtlsdr://` native USB & `rtl_tcp://`), NFM + CTCSS (verified on local 70cm repeater `438.650 MHz`, 0% WAV clipping), ADS-B live off-air, Meteor-M2 LRPT 72k (3,860 RS-valid CADUs on a full 15-min capture, >99.9% pixel match vs SatDump on a 120 s slice with 221 composite, curvature correction, and `--tle` coastlines).
+- **Tested on independent oracles / real captures:** FT8 vs WSJT-X `ft8sim` (50/50 at -15/-18 dB, 46/50 at -20 dB, 0 false positives), APRS vs Dire Wolf `gen_packets` (65/100 rising noise vs Dire Wolf's 72), LoRa SF7–12 (EPFL `gr-lora_sdr` 96/96 match + off-air Meshtastic SF11/250 kHz).
+- **Not yet hardware-verified:** FT4, CW, VOR, NOAA APT (synthetic/replay only); Airspy, HackRF, PlutoSDR, and SoapySDR are still scaffolding.
 
-Thanks to **WSJT-X**, **Dire Wolf**, **SDR++**, **SatDump**, **rtl-sdr-blog**, **SoapySDR**, **readsb/dump1090** and **Hamlib**.
+### Non-coder contributions welcome!
+Bandplans (IARU Region 1 Spain/EU, US, Japan) live as plain TOML files in `bandplans/`. If you spot a regional error, want to contribute your local bandplan, or want to share a `cq-sentinel doctor --json` hardware report, there's a zero-Git issue template specifically for hams.
 
-73 de EA4JGC (`IM99UF`)
+Standing on the shoulders of **WSJT-X** (K1JT & team), **Dire Wolf** (WB2OSZ), **SDR++**, **SatDump**, **Osmocom**, **RTL-SDR Blog**, **readsb**, and **Hamlib**.
+
+73 de **EA4JGC** (`IM99UF`)

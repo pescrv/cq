@@ -15,7 +15,7 @@ The following names, wordmarks, icons, logos, and official distribution identiti
 - **CQ Sentinel** (`cq-sentinel`)
 - **CQ Studio**
 - Official logos, icons, and wordmarks in `assets/`
-- Official release channels and domains (`cqradio.dev`, `cqradio.app`, `cqsentinel.dev`, `cqstudio.dev`, and official `github.com/pescrv/cq` releases)
+- Official release channels and domains (`cqradio.app` and official `github.com/pescrv/cq` releases)
 
 ## Permitted Uses (No Permission Needed)
 
@@ -28,7 +28,7 @@ The following names, wordmarks, icons, logos, and official distribution identiti
 If you distribute a modified version or commercial derivative of CQ Sentinel or CQ Studio:
 
 1. **Change the product name, binary name (if packaged alongside upstream), application ID, and icon** so users cannot confuse it with official CQ builds.
-2. **Change the auto-updater and APT/package endpoints** so your fork never queries `cqradio.dev` or official GitHub releases.
+2. **Change the auto-updater and APT/package endpoints** so your fork never queries `cqradio.app` or official GitHub releases.
 3. **Remove official logos/wordmarks** and clearly mark the derivative as unofficial and unaffiliated with the CQ project.
 4. Preserve all copyright notices, AGPL-3.0-or-later source obligations, and attribution to upstream authors.
 

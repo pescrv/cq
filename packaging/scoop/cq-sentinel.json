@@ -1,9 +1,9 @@
 {
   "version": "__VERSION__",
   "description": "CQ Sentinel — single-binary Rust SDR CLI, MCP server, autonomous watch daemon, and CQ Studio backend",
-  "homepage": "https://cqradio.dev",
+  "homepage": "https://cqradio.app",
   "license": "AGPL-3.0-or-later",
-  "notes": "RTL-SDR users on Windows may need the WinUSB driver installed via Zadig (https://cqradio.dev/guides/quickstart-blog-v4).",
+  "notes": "RTL-SDR users on Windows may need the WinUSB driver installed via Zadig (https://cqradio.app/docs/quickstart-blog-v4).",
   "architecture": {
     "64bit": {
       "url": "https://github.com/pescrv/cq/releases/download/v__VERSION__/cq-sentinel-__VERSION__-x86_64-pc-windows-msvc.zip",
