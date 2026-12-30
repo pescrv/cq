@@ -14,9 +14,10 @@
   var storyVisual = document.querySelector(".story-visual");
   var storyArt = document.querySelector(".story-art");
 
-  // Reduced motion, short screen, or mobile width: keep exploded stage clean & static.
+  // Reduced motion or ultra-short viewport: keep exploded stage clean & static.
+  // Desktop and mobile both get the interactive scroll-driven 3D exploded scene.
   var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  var staticExplode = window.matchMedia("(prefers-reduced-motion: reduce), (max-height: 520px), (max-width: 900px)");
+  var staticExplode = window.matchMedia("(prefers-reduced-motion: reduce), (max-height: 440px)");
   var finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
 
   var OPEN_END = 0.2; // share of scroll inside .explode spent pulling the window apart
