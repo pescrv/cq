@@ -400,6 +400,7 @@ impl Decoders {
     ///
     /// Returns the channels being decoded. Asking again for a running decoder on the same
     /// frequency and `LoRa` settings (or without them) changes nothing.
+    #[allow(clippy::too_many_lines)]
     pub fn enable(
         &mut self,
         id: &str,

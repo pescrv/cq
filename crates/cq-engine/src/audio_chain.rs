@@ -481,15 +481,15 @@ impl AudioChain {
         // Soft-limit peaks above 0.80 (normal speech/tones remain unity gain) so
         // post-filter overshoot on off-carrier noise never hard-clips WAV output.
         for x in produced {
-            const KNEE: f32 = 0.80;
-            const HEADROOM: f32 = 0.18;
+            let knee = 0.80_f32;
+            let headroom = 0.18_f32;
             let ax = x.abs();
             *x = if !x.is_finite() {
                 0.0
-            } else if ax <= KNEE {
+            } else if ax <= knee {
                 *x
             } else {
-                x.signum() * (KNEE + HEADROOM * ((ax - KNEE) / HEADROOM).tanh())
+                x.signum() * (knee + headroom * ((ax - knee) / headroom).tanh())
             };
         }
         ChannelReading {
