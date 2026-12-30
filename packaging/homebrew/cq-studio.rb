@@ -12,7 +12,7 @@ cask "cq-studio" do
       verified: "github.com/pescrv/cq/"
   name "CQ Studio"
   desc "Cross-platform SDR workstation powered by CQ Sentinel"
-  homepage "https://cqradio.dev"
+  homepage "https://cqradio.app"
 
   livecheck do
     url :url

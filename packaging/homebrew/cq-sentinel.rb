@@ -3,7 +3,7 @@
 # Replace __VERSION__ and __SHA256_*__ placeholders during release publishing.
 class CqSentinel < Formula
   desc "Single-binary Rust SDR CLI, MCP server, autonomous watch daemon, and CQ Studio backend"
-  homepage "https://cqradio.dev"
+  homepage "https://cqradio.app"
   version "__VERSION__"
   license "AGPL-3.0-or-later"
 

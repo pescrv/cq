@@ -13,7 +13,7 @@
   <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1"><strong>Download v0.1.0-alpha.1</strong></a> ·
   <a href="#get-started">Get Started</a> ·
   <a href="#verification-status">Verification Status</a> ·
-  <a href="https://cqradio.dev">Website</a> ·
+  <a href="https://cqradio.app">Website</a> ·
   <a href="ROADMAP.md">Roadmap</a>
 </p>
 
@@ -207,6 +207,6 @@ CQ builds on open-source radio pioneers: **Alexandre Rouma (`SDR++`)**, **Aang23
 
 - Core engine, DSP, hardware layer, decoders, CLI, and CQ Studio: **`AGPL-3.0-or-later`** ([`LICENSE`](LICENSE)).
 - `cq-protocol`: **`MIT OR Apache-2.0`** ([`LICENSE-MIT`](crates/cq-protocol/LICENSE-MIT), [`LICENSE-APACHE`](crates/cq-protocol/LICENSE-APACHE)).
-- Names, icons, logos, and official `cqradio.dev` release channels are protected by [`TRADEMARK.md`](TRADEMARK.md).
+- Names, icons, logos, and official `cqradio.app` release channels are protected by [`TRADEMARK.md`](TRADEMARK.md).
 
 73 de **EA4JGC** (`pescrv`).

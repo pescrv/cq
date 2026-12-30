@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build (and optionally GPG-sign) a static APT repository for cqradio.dev.
+# Build (and optionally GPG-sign) a static APT repository for cqradio.app.
 #
 # Expected inputs:
 #   --deb-dir <path>   Directory containing *.deb files built by nfpm
@@ -86,7 +86,7 @@ RELEASE_FILE="${OUT_DIR}/dists/${SUITE}/Release"
   echo "Date: $(LC_ALL=C date -Ru)"
   echo "Architectures: ${ARCHITECTURES}"
   echo "Components: ${COMPONENT}"
-  echo "Description: Official APT repository for CQ Sentinel (https://cqradio.dev)"
+  echo "Description: Official APT repository for CQ Sentinel (https://cqradio.app)"
   echo "SHA256:"
   (
     cd "${OUT_DIR}/dists/${SUITE}"

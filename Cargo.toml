@@ -17,7 +17,7 @@ edition = "2021"
 rust-version = "1.88"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/pescrv/cq"
-homepage = "https://cqradio.dev"
+homepage = "https://cqradio.app"
 authors = ["Pablo Escrivá <22723549+pescrv@users.noreply.github.com>"]
 
 [workspace.lints.rust]

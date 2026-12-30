@@ -7,7 +7,7 @@ priority: optional
 maintainer: "Pablo Escrivá <22723549+pescrv@users.noreply.github.com>"
 description: "CQ Sentinel — single-binary Rust SDR CLI, MCP server, autonomous watch daemon, and CQ Studio backend"
 vendor: "CQ Project"
-homepage: "https://cqradio.dev"
+homepage: "https://cqradio.app"
 license: "AGPL-3.0-or-later"
 depends:
   - curl # `serve` fetches satellite elements with it

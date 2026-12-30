@@ -20,4 +20,4 @@ CQ is **open source, not design-by-committee**.
 
 ## Maintainer Continuity
 
-If maintenance ever transfers to new maintainers or a dedicated GitHub organization, updates and APT repositories remain anchored at `cqradio.dev` so existing installations continue seamlessly.
+If maintenance ever transfers to new maintainers or a dedicated GitHub organization, updates and APT repositories remain anchored at `cqradio.app` so existing installations continue seamlessly.

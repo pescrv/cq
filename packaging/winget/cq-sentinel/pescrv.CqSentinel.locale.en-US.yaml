@@ -3,11 +3,11 @@ PackageIdentifier: pescrv.CqSentinel
 PackageVersion: __VERSION__
 PackageLocale: en-US
 Publisher: CQ Project
-PublisherUrl: https://cqradio.dev
+PublisherUrl: https://cqradio.app
 PublisherSupportUrl: https://github.com/pescrv/cq/issues
 Author: Pablo Escrivá
 PackageName: CQ Sentinel
-PackageUrl: https://cqradio.dev
+PackageUrl: https://cqradio.app
 License: AGPL-3.0-or-later
 LicenseUrl: https://github.com/pescrv/cq/blob/main/LICENSE
 ShortDescription: Single-binary Rust SDR CLI, MCP server, autonomous watch daemon, and CQ Studio backend
