@@ -21,12 +21,12 @@ Full table: [README](README.md#current-status); on-air results: [RF verification
 Before adding more decoders, new hardware drivers, or Studio UX features, CQ is in a **feature freeze** to ship a focused, rock-solid public `v0.1` / `v0.2` preview.
 
 **In scope (launch blockers):**
-1. Fix the 3 remaining real-world code defects: `aprs` inheriting `Radio` VFO offset in `serve`, NFM WAV clipping on noise, and CTCSS false-triggering/latching. *(SigMF `core:datetime` / `core:hw` is implemented and tested — pending one live Blog V4 check.)*
-2. Core RX & 24/7 stability on Tier 1 hardware (RTL-SDR via `rtl_tcp` and native `rtlsdr://`), including one real unplug/reconnect recovery test on Blog V4.
+1. ✅ Fix the 3 remaining real-world code defects: `aprs` inheriting `Radio` VFO offset in `serve`, NFM WAV clipping on noise, and CTCSS false-triggering/latching. *(Verified on Bazzite `rtlsdr://0`: `clipped=0`, `ctcssHz: null`, SigMF `core:hw` & `core:datetime` populated.)*
+2. Core RX & 24/7 stability on Tier 1 hardware (RTL-SDR via `rtl_tcp` and native `rtlsdr://`), including one real unplug/reconnect recovery test on Blog V4 *(unplug/reconnect still pending)*.
 3. Independently verified / real-RF hero decoders only: **ADS-B**, **FT8**, **APRS**, **LoRa** (SF7/125 & SF11/250), and **Meteor-M LRPT** (72k).
-4. `serve` + `mcp` (stdio and authenticated `--http`) + `sentinel` verified end-to-end on a real dongle and a real MCP client.
-5. Reproducible `benchmarks/` commands/fixtures, honest 3-tier `README.md` status matrix, and 1-command Linux install (`.deb`/`.rpm` or release binary with `SHA256SUMS`).
-6. **CQ Studio Pro/Simple mode + mobile/tablet Settings**: ensure both desktop and smaller-screen (mobile/tablet) layouts expose **Settings** (including Theme/Light mode & Diagnostics) and responsive Pro workspaces (`FullDecoders`, `FullMap`, `FullHistory`).
+4. ✅ `serve` + `mcp` (stdio and authenticated `--http`) + `sentinel` verified end-to-end on a real dongle *(verified 2026-12-30 on Bazzite `rtlsdr://0`: `rf_status_and_hardware` + `rf_decode adsb` returned 12 real frames in 3 s, 0 dropped blocks; real Claude app client pending HTTPS publication)*.
+5. Reproducible `benchmarks/` commands/fixtures (`validate_harness.py` 4/4 PASS), honest 3-tier `README.md` status matrix, and 1-command Linux install (`.deb`/`.rpm` or release binary with `SHA256SUMS`).
+6. ✅ **CQ Studio Pro/Simple mode + mobile/tablet Settings**: desktop and smaller-screen (mobile/tablet) layouts expose **Settings** (including Theme/Light mode & Diagnostics) and responsive Pro workspaces (`FullDecoders`, `FullMap`, `FullHistory`).
 7. **Clean git history & publish `pescrv/cq`** (final step, after items 1–6 pass): strip AI `Co-Authored-By:` trailers (and decide whether to normalize `T3 Code` author) + remove private homelab docs once via `git filter-repo` before flipping `pescrv/cq` to public and re-enabling `ci.yml`. Keep `pescrv/cq` for now (org transfer can happen later with permanent redirects).
 
 **Frozen until after public launch (track as GitHub Issues / post-launch roadmap):**
