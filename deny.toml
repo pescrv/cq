@@ -22,9 +22,6 @@ allow = [
   "Unicode-3.0",
   "MPL-2.0",
 ]
-deny = [
-  "GPL-2.0-only",
-]
 confidence-threshold = 0.8
 
 [bans]
