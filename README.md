@@ -16,37 +16,54 @@ CQ aims to replace fragile chains of `rtl_sdr` + `ffmpeg` + `satdump` + Python g
 
 ## Current status
 
-State on 2026-12-27; on-air results are from that day and the one before, scoped in [RF verification](docs/RF_VERIFICATION.md). Codes (A1–A14) refer to the [audit](docs/qa/WAVE_1_31_AUDIT.md) of commit `89fced2`.
+State on 2026-12-30; on-air results are scoped in [RF verification](docs/RF_VERIFICATION.md). Codes (A1–A14) refer to the [audit](docs/qa/WAVE_1_31_AUDIT.md) of commit `89fced2`.
 
-| Area | State | Evidence |
+> CQ is in a **feature freeze** ahead of public launch: only real-RF / independently verified features are treated as headline capabilities. Everything else is kept clearly labeled below or deferred to [ROADMAP.md](ROADMAP.md) / GitHub Issues.
+
+### Launched & tested
+
+| Area | Evidence |
+| :--- | :--- |
+| `spectrum`, `scan` | Read samples from the selected device. `scan` covers the whole range or fails with a message |
+| `record` | IQ streamed to SigMF (up to 3600 s per run; Ctrl-C / SIGTERM finalizes files, exit 130). `core:datetime` / `core:hw` metadata is implemented and tested (pending one live Blog V4 check) |
+| `doctor` | Run on Bazzite ([HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md)); `--fix` is a dry run |
+| `sat` | Predicts from now with your `--tle`; matches the reference `sgp4` library. Old elements are flagged or refused |
+| **ADS-B** decoder | Works on air: 120 frames from a 5 s capture (HIL report); 406 messages received live through `serve` |
+| **FT8** decoder | Independent `ft8sim` oracle: 50/50 at -15 and **-18 dB**, **46/50 at -20 dB**, no false messages. Free text and `CQ PJ4/K1ABC` are not decoded |
+| **LoRa** decoder | Matches EPFL `gr-lora_sdr` symbols (SF7–12, all CRs, 96/96) and decodes real CC0 RN2483 (SX1276) capture (5/5 valid CRC) + three off-air SF11/250 kHz Meshtastic packets |
+| **Meteor LRPT** (72k) | From 120 s of our own Meteor-M N2-4 recording: >99.9% of pixels SatDump also received match within 2 grey levels. Full 15 min pass gives 3,860 RS-valid CADUs (no whole-pass comparison published yet; no live pass yet). Saves 221 composite, curvature correction, and `--tle` coastlines |
+| `serve` long-run capture | 4.5 h soak on RTL-SDR Blog V4 via `rtl_tcp` at 2.048 MSPS with 0 dropped blocks and no audio gap >200 ms |
+
+### Launched, not yet fully verified
+
+| Area | State | Evidence / Gaps |
 | :--- | :--- | :--- |
-| `spectrum`, `scan` | **Works** | Read samples from the selected device. `scan` covers the whole range or fails with a message |
-| `weak` | **Works on generated signals** | Spectrum averaged along linear drift paths, with a false-alarm probability over all cells searched; measured rates are in the tests. Not tried on a real capture |
-| `record` | **Works** | IQ streamed to SigMF, up to 3600 s per run; Ctrl-C / SIGTERM finalizes the files (exit 130). A 900 s run is tested on the simulator at a low rate, not on a dongle |
-| `doctor` | **Works** | Run on Bazzite ([HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md)); `--fix` is a dry run |
-| ADS-B decoder | **Works on air** | 120 frames from a 5 s capture (HIL report); 406 messages received live through `serve` |
-| APRS, AIS, POCSAG decoders | **Works on generated signals** | Off-centre I/Q, checked with independent generators or readers; off-air recordings so far: see [results](docs/qa/REAL_RECORDINGS.md) (AIS misses most frames; POCSAG reads all three rates, from audio). On air, about 27 min each (and ACARS) heard no signal above the threshold and no messages, which says nothing about the decoders. POCSAG no longer pages on white noise |
-| FT8 | **Works on generated signals** | `ft8sim` files to -20 dB, see below. Free text and `CQ PJ4/K1ABC` are not decoded |
-| FT4 | **Partial** | I/Q and audio; not scored against an independent generator |
-| ACARS, CW, VOR, NOAA APT | **Partial** | Checked with our own generated I/Q. APT no longer emits lines from white noise; no real pass decoded yet |
-| DMR | **Partial** | Tested with our own encoder and one off-air capture, whose talkgroup and ID are read ([results](docs/qa/REAL_RECORDINGS.md)); no voice audio |
-| LoRa | **Works on real captures (SF7/125 kHz, SF11/250 kHz)** | Matches EPFL `gr-lora_sdr` symbols (SF7–12, all CRs, 96/96) and decodes real CC0 Microchip RN2483 (SX1276) capture (5/5 valid CRC). Sync word `0x12` by default; `--sync-word` (`serve`: `syncWord`) selects `0x34`, another value or `any`. SF7/125 kHz by default; `--sf` and `--bw` (`serve`: `spreadingFactor`, `bandwidthHz`) select others, and SF11/250 kHz reads three off-air Meshtastic packets. Settings are not detected. Implicit headers, SF5/6, inverted IQ and 500 kHz untested off air |
-| Meteor LRPT | **Works on a real pass (72k, one satellite)** | From 120 s of our own Meteor-M N2-4 recording to one picture per channel (`decode --image-dir`, `serve`): over 99.9% of the pixels that SatDump also received are within 2 grey levels, the rest are packets SatDump cut short. The pictures of the whole pass match within 1 when made from SatDump's frames. From I/Q, the full 15 min recording gives 3,860 RS-valid CADUs (orchestrator log); no whole-pass comparison with SatDump is published, and no picture has come from a live pass. 80k mode tested on synthetic IQ only. `decode --image-dir` also saves the 221 colour composite, corrected for Earth curvature, and with `--tle` coastlines and borders (about 2 pixels off on the one pass used to fit the imager's angles). No radiometric calibration |
-| `decode` from I/Q or `--device` | **Works** | One front end tunes, filters and demodulates for each decoder; streams for the whole duration. Live path tested with a fake `rtl_tcp`; `decode --device` is not recorded as tested on the dongle |
-| `tune` | **Works on generated signals** | Bandwidth per mode, 48 kHz audio |
-| `serve` waterfall, meters, audio | **Works on generated signals** | One capture thread, 48 kHz audio of the selected VFO. On the dongle (via `rtl_tcp`, 2.048 MSPS): a 4.5 h soak with no dropped blocks and no audio gap over 200 ms. The waterfall and meters are not recorded as checked on the dongle; a retune shows up in about 60 ms with a mock `rtl_tcp` |
-| `serve` decoders | **ADS-B works on air; the rest on generated signals** | Up to four on the live IQ, sent as `decoder.frame` events. A replayed off-air recording gives the same 83 ADS-B messages live and offline. Meteor pictures are sent as `SIMG` strips, tested by replaying a recording through a fake `rtl_tcp`, not yet on a live pass |
-| `serve` recovery of a dead source | **Works with a fake `rtl_tcp`** | A source that stops delivering is reported (after 5 s of silence with `rtl_tcp`, 2 s with `rtlsdr://`), never shown as running, and reconnected with backoff; frequency, rate, gain and enabled decoders are restored, on every drop. Recordings in progress are closed, not resumed. Not tried with a real hung or unplugged dongle |
-| `serve` recording, replay, SigMF, source select | **Works on generated signals** | Real WAV and SigMF files in the data directory, finalized on SIGTERM / Ctrl-C; anything unsupported returns an error |
-| `rigctl` server | **Works on generated signals** | `f`/`F`/`m` exercised (HIL report); `STRENGTH` is the measured level |
-| `watch` | **Works on generated signals** | Runs decoders on the received IQ until SIGTERM / Ctrl-C; TOML or JSON `--config`. Scheduled satellite passes are not implemented |
-| `mcp` | **Partial** | A client of the running `serve`: status, tune and settings, activity switch, recordings, decode, survey, identify, listen, the recent history and the last picture, and sweep or window watching (`rf_sentinel`); an open Studio follows the changes. `--device` runs it standalone instead. Tested on the simulator only. VFO changes, satellite capture and loopback TX say "not implemented" ([details](docs/guides/mcp-safety.md)) |
-| `mcp --http` | **Works locally** | The same tools over HTTP with a mandatory `CQ_MCP_TOKEN`, loopback by default. No TLS, not published anywhere, not tried behind a proxy or from a Claude app ([details](docs/guides/mcp-safety.md#mcp-over-http)) |
-| History and pictures | **Works on the simulator and in tests** | `serve` keeps decoded messages, detected signals, monitored coverage and the last picture, for `rf_history`, `rf_picture` and Studio clients that connect later. Simulated entries are not written to disk. Messages and pictures in the history are covered by tests only ([details](docs/guides/mcp-safety.md#history)) |
-| `sentinel` (sweep and fixed window) | **Works with a fake `rtl_tcp`** | Through the running `serve`: a sweep over a chosen range (short transmissions can be missed) or one window of about 2 MHz with every signal in it, both into the history, which says what was not looked at. CLI, RPC and MCP; Studio only shows that a sweep is running. Not tried on a dongle ([details](docs/guides/mcp-safety.md#two-levels-of-watching)) |
-| `sat` | **Works** | Predicts from now with your `--tle`; matches the reference `sgp4` library. Old elements are flagged or refused |
-| CQ Studio (web) | **Works on the simulator** | Every tab checked in a browser at desktop width and at 390 px against `serve --device sim`, which sends nothing the decoders can read. No desktop bundle yet |
-| CPU cost | **Measured on one server; Pi figures are estimates** | Nothing was run on a Raspberry Pi. ADS-B is estimated to fit a Pi 4; no estimate for a Pi 3B+ ([details](docs/guides/cpu-cost.md)) |
+| **APRS** decoder | Works on generated signals | Dire Wolf `gen_packets` oracle: 4/4 clean, **65/100** on `-n 100` rising noise (Dire Wolf gets 72). Known `serve` bug: inherits unrelated `Radio` VFO offset |
+| **AIS**, **POCSAG** decoders | Partial / generated | Off-air recordings in [results](docs/qa/REAL_RECORDINGS.md) (AIS misses most frames; POCSAG reads all three rates from audio). ~27 min on-air runs heard no signal above threshold |
+| **FT4**, **ACARS**, **CW**, **VOR**, **NOAA APT** | Partial / synthetic | Checked with our own generated I/Q; not scored against independent generators or real passes |
+| **DMR** decoder | Partial | Own encoder + one off-air capture (talkgroup & ID read); no voice audio |
+| `tune` | Generated signals | Bandwidth per mode, 48 kHz audio. Known NFM defects: WAV clipping on noise and CTCSS false-triggering |
+| `decode` from I/Q or `--device` | Mock / offline | Live path tested with a fake `rtl_tcp`; `decode --device` not yet recorded on a physical dongle |
+| `serve` waterfall, meters, decoders, replay | Partial | Waterfall/meters not recorded as checked on dongle; ADS-B works live in `serve`, other decoders on generated signals; Meteor `SIMG` strips tested via replay |
+| `serve` dead-source recovery | Fake `rtl_tcp` | Reports dead source (5 s `rtl_tcp`, 2 s `rtlsdr://`) and reconnects with backoff; not tried with a real hung/unplugged dongle |
+| `rigctl` server | Generated signals | `f`/`F`/`m` exercised (HIL report); `STRENGTH` is the measured level |
+| `watch` | Generated signals | Runs decoders until SIGTERM / Ctrl-C (`--config` TOML/JSON); scheduled satellite passes not implemented |
+| `mcp` & `mcp --http` | Simulator / local | Client of running `serve` with mandatory `CQ_MCP_TOKEN` for HTTP ([details](docs/guides/mcp-safety.md)). Not yet tried behind HTTPS proxy or from a real Claude app |
+| History, pictures & `sentinel` | Simulator / fake `rtl_tcp` | Sweep and fixed-window watching with coverage history ([details](docs/guides/mcp-safety.md#two-levels-of-watching)); not tried on a dongle |
+| `weak` | Generated signals | Linear drift-compensated spectrum averaging; not tried on a real capture |
+| CQ Studio (web) | Simulator only | Every tab checked at desktop width and 390 px against `serve --device sim`; native Tauri desktop bundle pending |
+| CPU cost | Server measured | No Raspberry Pi measurements yet; Pi figures are estimates ([details](docs/guides/cpu-cost.md)) |
+
+### On the roadmap (post-launch)
+
+| Area | Planned items |
+| :--- | :--- |
+| **Launch blockers** | Fix `aprs` VFO offset in `serve`, NFM WAV clipping, CTCSS 4-gate + unlatching; live Blog V4 check of SigMF `core:datetime`/`core:hw` ([ROADMAP.md](ROADMAP.md)) |
+| **Distribution** | Signed macOS builds (`Developer ID`), Windows SignPath signing, APT repo on `cqradio.dev`, Homebrew/Scoop/Winget, nightly HIL CI |
+| **New hardware** | HackRF, Airspy R2/Mini/HF+, HydraSDR, PlutoSDR (real hardware), SpyServer (real hardware), SoapySDR |
+| **New decoders** | Radiosondes (`RS41`/`DFM`/`M10`), `VDL2`, `RDS`, `DAB+`, `TETRA`, digital voice (`D-STAR`/`YSF`/`M17`/`P25`/`NXDN`), `FLEX`, `WSPR`, `DSC`/`NAVTEX`, `wM-Bus` |
+| **CQ Studio UX** | Native Tauri bundle, optional WebUSB RX mode |
+| **CLI & audio** | `scan --band`, `sat predict`, `bench`, OGG/Opus output, Pi 3B+ decoder optimization, auto-ppm tracking |
 
 Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") come from our own encoders. They are **self-consistency tests**: they cannot catch a misunderstanding shared by encoder and decoder. Results against independent generators:
 
