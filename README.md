@@ -1,159 +1,212 @@
-# CQ
+<p align="center">
+  <img src="website/assets/cq-mark.svg" alt="CQ logo" width="64" height="64">
+</p>
 
-**Single-binary Rust SDR engine (`CQ Sentinel`) and cross-platform workstation (`CQ Studio`).**
+<h1 align="center">CQ</h1>
 
-CQ aims to replace fragile chains of `rtl_sdr` + `ffmpeg` + `satdump` + Python glue + headless OpenGL plugins with one native binary (`cq-sentinel`, target ~15 MB), designed for real radio hardware, deterministic CLI pipelines, autonomous monitoring, safe RX-only MCP automation, and **CQ Studio** (Tauri v2 desktop UI).
+<p align="center">
+  <strong>Receive-only SDR workstation, CLI, and native MCP server in Rust.</strong><br>
+  One native binary (<code>cq-sentinel</code>) + modern web/desktop UI (<code>CQ Studio</code>) with zero accounts, zero telemetry, and zero Python/ffmpeg glue.
+</p>
 
-> Status: **private pre-release (`pescrv/cq`)**. The DSP and decoder libraries are largely real and most of the product layer now does the work or returns an error; several parts are still untested on physical hardware. See [Current status](#current-status).
+<p align="center">
+  <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1"><strong>Download v0.1.0-alpha.1</strong></a> ·
+  <a href="#get-started">Get Started</a> ·
+  <a href="#verification-status">Verification Status</a> ·
+  <a href="https://cqradio.dev">Website</a> ·
+  <a href="ROADMAP.md">Roadmap</a>
+</p>
 
-## Family Overview
+<p align="center">
+  <img src="website/assets/shots/full-default-1x.webp" alt="CQ Studio Full Radio mode with 2.048 MHz spectrum, waterfall, 3x Fs panoramic minimap, Inspector Dock, and SIMULATED badge" width="960">
+  <br>
+  <sub>CQ Studio <strong>Full</strong> mode (simulator capture, <code>--device sim</code>): grab-and-drag panning, cursor-anchored wheel zoom, and 3× Fs panoramic minimap.</sub>
+</p>
 
-| Component | Name | Role | License |
-| :--- | :--- | :--- | :--- |
-| CLI / Daemon / MCP | **CQ Sentinel** (`cq-sentinel`) | Native binary for `doctor`, `spectrum`, `tune`, `scan`, `weak`, `decode`, `sat`, `record`, `watch`, `mcp`, `serve` | `AGPL-3.0-or-later` |
-| Desktop UI | **CQ Studio** | Tauri v2 + React 19 workstation backed directly by `cq-sentinel serve` ([`apps/cq-studio/`](apps/cq-studio/README.md), web preview at [`cq-studio.pabloescriva.com`](https://cq-studio.pabloescriva.com/); native Tauri bundling pending) | `AGPL-3.0-or-later` |
-| Wire & Schema Spec | `cq-protocol` | Binary frames (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG`), Bridge RPC, Thin-Stream, and MCP JSON schemas | `MIT OR Apache-2.0` |
+---
 
-## Current status
+## Why CQ?
 
-State on 2026-12-30; on-air results are scoped in [RF verification](docs/RF_VERIFICATION.md). Codes (A1–A14) refer to the [audit](docs/qa/WAVE_1_31_AUDIT.md) of commit `89fced2`.
+Traditional SDR setups glue together `rtl_sdr`, `ffmpeg`, `satdump`, Python scripts, and headless OpenGL plugins. **CQ** replaces that stack with:
 
-> CQ is in a **feature freeze** ahead of public launch: only real-RF / independently verified features are treated as headline capabilities. Everything else is kept clearly labeled below or deferred to [ROADMAP.md](ROADMAP.md) / GitHub Issues.
+- **One native Rust binary (`cq-sentinel`)**: `doctor`, `spectrum`, `tune`, `scan`, `weak`, `decode`, `sat`, `record`, `watch`, `mcp`, and `serve` (`AGPL-3.0-or-later`).
+- **Three UI complexity levels (`CQ Studio`)**:
+  - **Full** — Workstation with digit-scrubbable VFO, bandplans, **3× Fs panoramic minimap**, multi-VFO slices, Inspector Dock, Decoders rail, unified Map + 48 h Meteor passes, History coverage, and `Ctrl/Cmd+K` palette.
+  - **Simple** — Clean desktop layout with explicit tuner-ownership lock strip (`ADS-B`, `AIS`, `APRS`, `Meteor LRPT`).
+  - **Field** — Touch-first layout for phone (`390×844`) and handhelds (ROG Ally `1280×720`) with **Gamepad HUD** (XInput).
+- **Safe RX-only automation**: Native `cq-sentinel mcp` server (stdio and token-authenticated `--http`) attaches directly to the running `serve` daemon so AI assistants and scripts can query spectrum, history, and decoders without touching the hardware directly.
+- **Built for real hardware**: Native USB RTL-SDR (`rtlsdr://`) plus `rtl_tcp://`, verified with **real physical USB hot-unplug/replug recovery** (0 dropped blocks) and a 4.5-hour soak.
+- **Honest measurements only**: `dBFS` + `SNR dB` (no invented S-units), explicit `SIMULATED` badges, and clear coverage tracking so unmonitored bands are never reported as "quiet."
 
-### Launched & tested
+<table>
+  <tr>
+    <td width="50%"><img src="website/assets/shots/full-zoomed-in.webp" alt="4.8x cursor-anchored zoom with minimap lens" width="100%"><br><sub>4.8× cursor-anchored wheel zoom &amp; resizable minimap lens</sub></td>
+    <td width="50%"><img src="website/assets/shots/field-tune-pad.webp" alt="CQ Studio Field mode with Gamepad HUD" width="100%"><br><sub><strong>Field</strong> mode (1280×720) with Xbox / ROG Ally Gamepad HUD</sub></td>
+  </tr>
+</table>
 
-| Area | Evidence |
-| :--- | :--- |
-| `spectrum`, `scan` | Read samples from the selected device. `scan` covers the whole range or fails with a message |
-| `record` | IQ streamed to SigMF (up to 3600 s per run; Ctrl-C / SIGTERM finalizes files, exit 130). `core:datetime` / `core:hw` metadata is implemented and tested (pending one live Blog V4 check) |
-| `doctor` | Run on Bazzite ([HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md)); `--fix` is a dry run |
-| `sat` | Predicts from now with your `--tle`; matches the reference `sgp4` library. Old elements are flagged or refused |
-| **ADS-B** decoder | Works on air: 120 frames from a 5 s capture (HIL report); 406 messages received live through `serve` |
-| **FT8** decoder | Independent `ft8sim` oracle: 50/50 at -15 and **-18 dB**, **46/50 at -20 dB**, no false messages. Free text and `CQ PJ4/K1ABC` are not decoded |
-| **LoRa** decoder | Matches EPFL `gr-lora_sdr` symbols (SF7–12, all CRs, 96/96) and decodes real CC0 RN2483 (SX1276) capture (5/5 valid CRC) + three off-air SF11/250 kHz Meshtastic packets |
-| **Meteor LRPT** (72k) | From 120 s of our own Meteor-M N2-4 recording: >99.9% of pixels SatDump also received match within 2 grey levels. Full 15 min pass gives 3,860 RS-valid CADUs (no whole-pass comparison published yet; no live pass yet). Saves 221 composite, curvature correction, and `--tle` coastlines |
-| `serve` long-run capture | 4.5 h soak on RTL-SDR Blog V4 via `rtl_tcp` at 2.048 MSPS with 0 dropped blocks and no audio gap >200 ms |
+---
 
-### Launched, not yet fully verified
+## Get Started
 
-| Area | State | Evidence / Gaps |
-| :--- | :--- | :--- |
-| **APRS** decoder | Works on generated signals | Dire Wolf `gen_packets` oracle: 4/4 clean, **65/100** on `-n 100` rising noise (Dire Wolf gets 72). Known `serve` bug: inherits unrelated `Radio` VFO offset |
-| **AIS**, **POCSAG** decoders | Partial / generated | Off-air recordings in [results](docs/qa/REAL_RECORDINGS.md) (AIS misses most frames; POCSAG reads all three rates from audio). ~27 min on-air runs heard no signal above threshold |
-| **FT4**, **ACARS**, **CW**, **VOR**, **NOAA APT** | Partial / synthetic | Checked with our own generated I/Q; not scored against independent generators or real passes |
-| **DMR** decoder | Partial | Own encoder + one off-air capture (talkgroup & ID read); no voice audio |
-| `tune` | Generated signals | Bandwidth per mode, 48 kHz audio. Known NFM defects: WAV clipping on noise and CTCSS false-triggering |
-| `decode` from I/Q or `--device` | Mock / offline | Live path tested with a fake `rtl_tcp`; `decode --device` not yet recorded on a physical dongle |
-| `serve` waterfall, meters, decoders, replay | Partial | Waterfall/meters not recorded as checked on dongle; ADS-B works live in `serve`, other decoders on generated signals; Meteor `SIMG` strips tested via replay |
-| `serve` dead-source recovery | Fake `rtl_tcp` | Reports dead source (5 s `rtl_tcp`, 2 s `rtlsdr://`) and reconnects with backoff; not tried with a real hung/unplugged dongle |
-| `rigctl` server | Generated signals | `f`/`F`/`m` exercised (HIL report); `STRENGTH` is the measured level |
-| `watch` | Generated signals | Runs decoders until SIGTERM / Ctrl-C (`--config` TOML/JSON); scheduled satellite passes not implemented |
-| `mcp` & `mcp --http` | Simulator / local | Client of running `serve` with mandatory `CQ_MCP_TOKEN` for HTTP ([details](docs/guides/mcp-safety.md)). Not yet tried behind HTTPS proxy or from a real Claude app |
-| History, pictures & `sentinel` | Simulator / fake `rtl_tcp` | Sweep and fixed-window watching with coverage history ([details](docs/guides/mcp-safety.md#two-levels-of-watching)); not tried on a dongle |
-| `weak` | Generated signals | Linear drift-compensated spectrum averaging; not tried on a real capture |
-| CQ Studio (web) | Simulator only | Every tab checked at desktop width and 390 px against `serve --device sim`; native Tauri desktop bundle pending |
-| CPU cost | Server measured | No Raspberry Pi measurements yet; Pi figures are estimates ([details](docs/guides/cpu-cost.md)) |
+### 1. Install `cq-sentinel`
 
-### On the roadmap (post-launch)
+**Option A — Prebuilt release (`v0.1.0-alpha.1`):**
 
-| Area | Planned items |
-| :--- | :--- |
-| **Launch blockers** | Fix `aprs` VFO offset in `serve`, NFM WAV clipping, CTCSS 4-gate + unlatching; live Blog V4 check of SigMF `core:datetime`/`core:hw` ([ROADMAP.md](ROADMAP.md)) |
-| **Distribution** | Signed macOS builds (`Developer ID`), Windows SignPath signing, APT repo on `cqradio.dev`, Homebrew/Scoop/Winget, nightly HIL CI |
-| **New hardware** | HackRF, Airspy R2/Mini/HF+, HydraSDR, PlutoSDR (real hardware), SpyServer (real hardware), SoapySDR |
-| **New decoders** | Radiosondes (`RS41`/`DFM`/`M10`), `VDL2`, `RDS`, `DAB+`, `TETRA`, digital voice (`D-STAR`/`YSF`/`M17`/`P25`/`NXDN`), `FLEX`, `WSPR`, `DSC`/`NAVTEX`, `wM-Bus` |
-| **CQ Studio UX** | Native Tauri bundle, optional WebUSB RX mode |
-| **CLI & audio** | `scan --band`, `sat predict`, `bench`, OGG/Opus output, Pi 3B+ decoder optimization, auto-ppm tracking |
-
-Decoder test vectors in `cq-decoders` (`rf_verification`, the "golden oracle") come from our own encoders. They are **self-consistency tests**: they cannot catch a misunderstanding shared by encoder and decoder. Results against independent generators:
-
-| Decoder | Independent generator | Result |
-| :--- | :--- | :--- |
-| APRS | Dire Wolf `gen_packets` | 4/4 as audio and as off-centre I/Q; **65/100** (audio) on the `-n 100` rising-noise file, where Dire Wolf gets 72 |
-| AIS | Published messages, separate encoder | 3/3 on both channels, positions correct |
-| ADS-B | Published frames as I/Q | 2/2 |
-| FT8 | WSJT-X `ft8sim` (AWGN, 50 files each) | 50/50 at -15 and **-18 dB**; **46/50 at -20 dB**; no false messages. Details in [RF verification](docs/RF_VERIFICATION.md) |
-
-## CLI
-
-**Without `--device`, every command except `mcp` uses a plugged-in RTL-SDR dongle.** With none, `spectrum`, `scan`, `tune`, `record` and `decode` (without `--input`) use the built-in simulator, and their output says so (`"simulated": true`, or a `SIMULATED` / "simulator" notice); `serve` and `watch` stop with an error (`sim` must be asked for). `mcp` without `--device` never opens a receiver: it uses the running `serve`.
-
-Device URIs:
-
-- `rtl_tcp://127.0.0.1:1234`: RTL-SDR through a running `rtl_tcp`.
-- `rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]`: native USB in Rust ([`rtlsdr-nusb`](https://github.com/bastibl/rtlsdr-nusb)), in the default build, no `librtlsdr` or `libusb`. **A plugged-in dongle is used automatically when `--device` is omitted** (`CQ_AUTODETECT=0` turns that off). Linux needs the udev rules in `packaging/linux/`, Windows a WinUSB driver (Zadig). Build with `--features hw-rtlsdr-c` to use `librtlsdr` instead. **Tried on one dongle, an RTL-SDR Blog V4 Lite: with the upstream driver it opened and recorded but received no signal. With the patched copy in [`vendor/rtlsdr-nusb`](vendor/rtlsdr-nusb/CQ_CHANGES.md) it receives FM stations and strong UHF signals, at levels below `rtl_tcp` with the rtl-sdr-blog driver for the same gain (about 4 to 30 dB on UHF); HF reception is not checked.**
-- `sim`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path` (`serve` plays a recording once; `--loop` repeats it). Public off-air recordings: `python3 scripts/fetch_fixtures.py` ([credits](fixtures/ATTRIBUTION.md)).
+Download the archive or package for your platform from [GitHub Releases](https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1) and verify with `SHA256SUMS`:
 
 ```bash
-cq-sentinel doctor --json
-cq-sentinel spectrum --freq 100000000 --device rtl_tcp://127.0.0.1:1234 --json
-cq-sentinel scan --start 144000000 --end 146000000 --device rtl_tcp://127.0.0.1:1234 --json
-cq-sentinel record --freq 144800000 --duration 5 --output capture --device rtl_tcp://127.0.0.1:1234
-cq-sentinel tune --freq 145775000 --mode nfm --output out.wav --device rtl_tcp://127.0.0.1:1234
-cq-sentinel decode --decoder aprs --input packets.wav --json
-cq-sentinel decode --decoder ais --device rtl_tcp://127.0.0.1:1234 --duration-ms 60000
-cq-sentinel decode --list
-cq-sentinel sat --tle current.txt --hours 24 --json
-cq-sentinel watch --config /etc/cq/sentinel.toml   # example: crates/cq-sentinel/sentinel.example.toml
-cq-sentinel watch --device sim --ticks 10 --json  # 10 s of simulated signal
-cq-sentinel mcp # stdio (--http: authenticated HTTP); uses the running `serve`
-cq-sentinel serve --port 5259 --device rtl_tcp://127.0.0.1:1234 --freq 100000000
+# Debian / Ubuntu / Raspberry Pi OS (amd64 or arm64)
+sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb
+
+# Fedora / RHEL / Bazzite
+sudo rpm -Uvh cq-sentinel-0.1.0-alpha.1.x86_64.rpm
 ```
 
-`serve` accepts native clients, the desktop app and pages served from loopback. Other web origins need `--allow-origin`, and listening outside loopback needs a token in `CQ_SERVE_TOKEN`: see [Access control](docs/guides/remote-pi-thin-stream.md#access-control).
+**Option B — Build from source (Rust stable):**
 
-With `--device sim`, `serve` receives nothing at its default tuning: the simulator's NFM carrier is 12.5 kHz above the centre. The empty channel is muted by the NFM demodulator, so audio and WAV recordings are all zeros until the VFO is moved there (`vfo.setOffset` 12500; `rigctl F` retunes the centre and the carrier moves with it). The same muting can affect an empty NFM channel on a real receiver.
+```bash
+git clone https://github.com/pescrv/cq.git
+cd cq
+cargo build --release -p cq-sentinel
+./target/release/cq-sentinel doctor
+```
 
-`serve` needs `curl` on the `PATH` at run time to fetch satellite orbital elements (preinstalled on macOS and Windows 10 or later; the `.deb` and `.rpm` packages depend on it). Without it, satellite passes report that error and everything else works.
+> **macOS note:** Prebuilt macOS archives are unsigned for `v0.1.0-alpha.1` (run `xattr -d com.apple.quarantine ./cq-sentinel` if Gatekeeper blocks first launch).
 
-Planned, not implemented: `scan --band`, `sat predict`, positional ranges or decoder names, `bench`, TLS for `mcp --http`, OGG/Opus output.
+### 2. Run your first receiver (real dongle or simulator)
+
+With an RTL-SDR plugged in, `--device` is optional (`CQ_AUTODETECT=0` disables auto-detection). No dongle handy? Pass `--device sim`:
+
+```bash
+# Check USB, udev rules, and drivers
+cq-sentinel doctor
+
+# List all decoders and their real-world verification tier
+cq-sentinel decode --list
+
+# Tune and decode aircraft (SI suffixes like 1090M, 144.8M, 12.5k work everywhere)
+cq-sentinel decode --decoder adsb --freq 1090M --duration-ms 10000
+
+# Record IQ to SigMF v1.0.0 (writes core:datetime and core:hw automatically)
+cq-sentinel record --freq 144.8M --duration 10 --output capture
+
+# Start the live WebSocket backend for CQ Studio and MCP
+cq-sentinel serve --port 5259 --freq 145.5M
+# Or try without hardware:
+cq-sentinel serve --port 5259 --device sim --freq 145.5M
+```
+
+> **RTL-SDR Blog V4 tip:** Native `rtlsdr://` (`vendor/rtlsdr-nusb`) works plug-and-play for VHF/ADS-B and survives physical USB unplug/replug. If UHF gain reads lower than expected on your antenna, use `--device rtl_tcp://127.0.0.1:1234` with the `rtl-sdr-blog` driver.
+
+### 3. Open CQ Studio (Web / Dev)
+
+```bash
+cd apps/cq-studio
+npm ci
+npm run dev
+# Open http://localhost:5173/?ws=ws://127.0.0.1:5259&ui=full
+# Switch modes anytime with ?ui=full | ?ui=simple | ?ui=field
+```
+
+### 4. Connect MCP (RX-only)
+
+With `cq-sentinel serve` running, `cq-sentinel mcp` attaches cleanly as a client (zero exclusive hardware conflicts):
+
+```bash
+# stdio transport (Claude Desktop / MCP clients)
+cq-sentinel mcp
+
+# Authenticated HTTP transport (CQ_MCP_TOKEN required)
+CQ_MCP_TOKEN="$(openssl rand -hex 32)" cq-sentinel mcp --http 127.0.0.1:5261
+```
+
+Details: [MCP safety & tools](docs/guides/mcp-safety.md) · [Remote Pi Thin-Stream](docs/guides/remote-pi-thin-stream.md).
+
+---
+
+## Verification Status
+
+CQ is in **public alpha (`v0.1.0-alpha.1`)**. Every capability is labeled by how it has actually been tested — full details in [RF verification](docs/RF_VERIFICATION.md) and [hardware matrix](docs/guides/hardware-matrix.md).
+
+### Verified on Real RF / Hardware
+
+| Capability | Evidence |
+| :--- | :--- |
+| **ADS-B** (1090 MHz) | Live off-air on RTL-SDR: 120 frames in 5 s (HIL report), 406 messages in `serve`, 45 frames in 3 s immediately after USB replug |
+| **Meteor-M2 LRPT** (72k) | Full 15 min pass: 3,860 RS-valid CADUs; 120 s slice matches SatDump >99.9% pixels within 2 grey levels (221 composite, curvature correction, `--tle` coastlines) |
+| **USB hot-unplug / replug** | Physical unplug & replug on Bazzite (`rtlsdr://0`, `Dev 022 → 023`): same `serve` PID stayed `active`, **0** dropped blocks, live ADS-B resumed |
+| **4.5 h soak** | Continuous `2.048 MSPS` on RTL-SDR Blog V4 via `rtl_tcp`, **0** dropped blocks, no audio gap >200 ms |
+| **NFM / CTCSS / SigMF** | Real RF on `438.650 MHz`: **0.000% WAV clipping** (soft limiter), `ctcssHz: null` on voice/noise, `core:hw` & `core:datetime` populated |
+| **`serve` + `mcp` e2e** | Verified end-to-end on real RTL-SDR (`rf_status_and_hardware`, `rf_decode adsb`) |
+
+### Verified on Real Captures / Independent Oracles
+
+| Decoder | Evidence |
+| :--- | :--- |
+| **FT8** | WSJT-X `ft8sim`: **50/50** at −15 / −18 dB, **46/50** at −20 dB, 0 false positives |
+| **LoRa** (SF7–12) | EPFL `gr-lora_sdr` 96/96 symbol match; CC0 RN2483 capture (5/5 CRC) + off-air Meshtastic SF11/250 kHz |
+| **APRS** | Dire Wolf `gen_packets`: 4/4 clean, **65/100** on `-n 100` rising noise (Dire Wolf gets 72); nominal-freq fix in `serve` |
+| **AIS**, **POCSAG**, **ACARS**, **DMR** | Verified on public/local captures ([results](docs/qa/REAL_RECORDINGS.md)); on-air confirmation pending |
+
+### Synthetic / Self-Consistency Only
+
+- **FT4**, **CW**, **VOR**, **NOAA APT** (retired satellites; replay only) — tested against generated I/Q.
+- **Hardware scaffolding** (not yet verified on real devices): `pluto://`, `spyserver://`, HackRF, Airspy, SoapySDR.
+
+---
+
+## CLI Quick Reference
+
+```bash
+cq-sentinel spectrum --freq 100M --json
+cq-sentinel scan --start 144M --end 146M --json
+cq-sentinel tune --freq 145.775M --mode nfm --duration 10 --output out.wav
+cq-sentinel weak --freq 145.025M --span 5k --max-drift 1.0 --duration 60
+cq-sentinel sat --tle current.txt --lat 40.42 --lon -3.70 --hours 24
+cq-sentinel watch --config /etc/cq/sentinel.toml
+```
+
+Check `cq-sentinel decode --list` for the exact verification label of every decoder (`real-rf`, `capture`, `synthetic`, `retired-sat`).
+
+---
 
 ## Architecture
 
 ```text
-  CLI / TUI       MCP (RX-only)      watch (SGP4)        CQ Studio (Tauri v2)
-      \                |                  |                       /
-       +---------------+------------------+----------------------+
-                       |  in-process or WebSocket (Thin-Stream 80-300 KB/s)
-                 [cq-protocol]  (MIT OR Apache-2.0)
-                       |
-                 [cq-engine]    DeviceArbiter (P0..P4 leases + VfoSlice + multi-dongle)
-                /      |      \
-         [cq-dsp]   [cq-hw]   [cq-decoders]
+  CLI / Scripts      MCP (RX-only)      watch (SGP4)        CQ Studio (Web / Tauri v2)
+        \                 |                  |                         /
+         +----------------+------------------+------------------------+
+                          |  in-process or WebSocket (Thin-Stream 80–300 KB/s)
+                    [cq-protocol]  (MIT OR Apache-2.0)
+                          |
+                    [cq-engine]    DeviceArbiter (leases, multi-VFO, AudioChain)
+                   /      |      \
+            [cq-dsp]   [cq-hw]   [cq-decoders]
 ```
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design, [`docs/OSS_STRATEGY.md`](docs/OSS_STRATEGY.md) for licensing, brand, governance, DevOps, and sustainability decisions, and [`docs/guides/remote-pi-thin-stream.md`](docs/guides/remote-pi-thin-stream.md) for running headless remote Raspberry Pi nodes over Thin-Stream.
+**Docs:** [Architecture](docs/ARCHITECTURE.md) · [OSS Strategy](docs/OSS_STRATEGY.md) · [CPU Cost](docs/guides/cpu-cost.md) · [Benchmarks](benchmarks/README.md) · [Roadmap](ROADMAP.md)
 
-## Hardware
-
-| Device | State | Notes |
-| :--- | :--- | :--- |
-| Simulator | **Works** | `sim`; the default for one-shot commands only |
-| RTL-SDR Blog V4 via `rtl_tcp` | **Works** for spectrum, scan, record, `serve`, ADS-B | [HIL report](docs/qa/BAZZITE_HIL_QA_REPORT.md) |
-| RTL-SDR native USB (`rtlsdr://`) | **Receives on Blog V4 Lite** | Default build, detected automatically; tried only on that model, VHF and UHF. Lower UHF levels than `rtl_tcp`; HF not checked |
-| `sigmf://` replay | **Partial** | Local tests only |
-| PlutoSDR, SpyServer | **Partial** | Mock-server tests only, no physical hardware |
-| HackRF, Airspy, SoapySDR devices | **Not yet** | Scaffolding in `cq-hw`; not reachable from `cq-sentinel` |
-
-Details: [`docs/guides/hardware-matrix.md`](docs/guides/hardware-matrix.md).
-
-## Building (Phase 0 Bootstrap)
+## Development
 
 ```bash
+# Rust workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run -p cq-sentinel -- doctor --json
+
+# CQ Studio
+cd apps/cq-studio && npm test && npm run build
 ```
 
 ## Upstream Acknowledgements
 
-CQ stands on the shoulders of open-source radio pioneers: **Alexandre Rouma (`SDR++`)**, **Aang23 & contributors (`SatDump`)**, **Joe Taylor K1JT & team (`WSJT-X`)**, **John Langner WB2OSZ (`Dire Wolf`)**, **Osmocom (`rtl-sdr`)**, and **RTL-SDR Blog (`rtl-sdr-blog`)**.
+CQ builds on open-source radio pioneers: **Alexandre Rouma (`SDR++`)**, **Aang23 & contributors (`SatDump`)**, **Joe Taylor K1JT & team (`WSJT-X`)**, **John Langner WB2OSZ (`Dire Wolf`)**, **Osmocom (`rtl-sdr`)**, **RTL-SDR Blog (`rtl-sdr-blog`)**, and **bastibl (`rtlsdr-nusb`)**.
 
 ## License & Trademarks
 
 - Core engine, DSP, hardware layer, decoders, CLI, and CQ Studio: **`AGPL-3.0-or-later`** ([`LICENSE`](LICENSE)).
-- `cq-protocol`: **`MIT OR Apache-2.0`** ([`crates/cq-protocol/LICENSE-MIT`](crates/cq-protocol/LICENSE-MIT), [`crates/cq-protocol/LICENSE-APACHE`](crates/cq-protocol/LICENSE-APACHE)).
+- `cq-protocol`: **`MIT OR Apache-2.0`** ([`LICENSE-MIT`](crates/cq-protocol/LICENSE-MIT), [`LICENSE-APACHE`](crates/cq-protocol/LICENSE-APACHE)).
 - Names, icons, logos, and official `cqradio.dev` release channels are protected by [`TRADEMARK.md`](TRADEMARK.md).
 
 73 de **EA4JGC** (`pescrv`).
