@@ -28,10 +28,41 @@ Repo & releases: https://github.com/pescrv/cq
 
 ---
 
-## 2. X / Twitter Launch Thread
+## 2. X / Twitter Launch Options
 
-> **Target window:** Tuesday, Jan 12, 2027 (or Tue Jan 5) at **15:00 CET** (30 min after Show HN)
-> **Rule:** Put the video clip on **Tweet 1**, put external links in **Tweet 1 (or final tweet)** — keep Tweet 1 punchy and visual!
+> **Target window:**
+> - **Option A (Recommended — "DecSIG-style" single-tweet + raw 35–45 s RF video):** Works even on a quiet weekend (e.g., **Sat Jan 2 / Sun Jan 3**) OR on **Tue Jan 5 / Tue Jan 12** at **14:30–15:00 CET**. On X, a 1-line factual post with a mesmerizing real RF waterfall video gets far higher bookmark/retweet velocity than a multi-tweet promo thread.
+> - **Option B (6-tweet technical thread):** Best paired with Show HN on **Tue Jan 12** (or Tue Jan 5) at **15:00 CET**.
+
+### Option A — Single-Tweet Punch + 40 s Raw RF Video (Recommended)
+
+**Copy (choose one — zero emojis, zero hype):**
+```text
+CQ v0.1.0-alpha.1: single-binary Rust SDR engine + web/handheld workstation — 0-drop 4.5h soak, USB hot-replug recovery, ADS-B / Meteor LRPT / FT8 / LoRa (free, open source)
+
+https://github.com/pescrv/cq
+```
+*(Or even shorter & cleaner:)*
+```text
+CQ v0.1.0-alpha.1: single-binary Rust SDR engine + web UI for RTL-SDR (free, open source)
+
+https://github.com/pescrv/cq
+```
+
+**40-second raw video storyboard (start frame = full-screen live waterfall, NO logo intro!):**
+1. **0–5 s:** Full-screen live RTL-SDR Blog V4 waterfall + cursor-anchored wheel zoom & 3× Fs minimap drag (stops the scroll immediately).
+2. **5–15 s:** Live ADS-B aircraft appearing on Map + NFM/CTCSS audio/waterfall on local 70cm repeater.
+3. **15–25 s:** Real physical USB unplug & replug of the dongle → `serve` stays alive (`0` dropped blocks) and ADS-B resumes live.
+4. **25–35 s:** Meteor-M2 LRPT 221 composite image with `--tle` coastlines + `Field` mode (phone / ROG Ally Gamepad HUD).
+5. **35–40 s:** Clean terminal cut: `cq-sentinel doctor` + `cqradio.app` URL.
+
+*(Put `https://cqradio.app` + the honest 3-tier verification summary in a single reply underneath if the post takes off.)*
+
+---
+
+### Option B — Full 6-Tweet Technical Thread
+
+> **Rule:** Put the video clip on **Tweet 1**, keep Tweet 1 punchy and visual.
 
 **1/6**
 I got tired of gluing together `rtl_tcp`, `ffmpeg`, `satdump`, `direwolf`, and Python scripts on a Raspberry Pi — only for one USB glitch to kill the whole station.
