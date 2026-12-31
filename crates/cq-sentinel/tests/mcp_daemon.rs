@@ -283,7 +283,7 @@ fn mcp_and_a_second_client_share_one_daemon() {
     );
     assert_eq!(heard["decoderWasAlreadyEnabled"], false);
     assert!(heard["listenedMs"].as_u64().unwrap() >= 500);
-    assert_eq!(heard["frequenciesHz"], json!([145_500_000]));
+    assert_eq!(heard["frequenciesHz"], json!([144_800_000]));
     assert!(!studio.decoder_enabled("aprs"));
     // One that somebody else enabled stays enabled.
     studio.call(
