@@ -456,7 +456,7 @@ fn serve_rpc_matrix_tx_safety_and_binary_frames() {
         r#"{"id":5,"method":"decoders.activate","params":{"module":"aprs","enabled":true}}"#,
     );
     assert_eq!(act["ok"], true, "{act}");
-    assert_eq!(act["result"]["frequencies"], json!([145_500_000]));
+    assert_eq!(act["result"]["frequencies"], json!([144_800_000]));
     assert_eq!(act["result"]["simulated"], true);
 
     let vfo_c = rpc_call(
