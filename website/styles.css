@@ -3120,3 +3120,9 @@ tr:last-child td {
     padding-inline: 14px;
   }
 }
+
+/* Launch trailer */
+.trailer { max-width: 1200px; margin: 0 auto; padding: 96px 24px; }
+.trailer h2 { margin: 0 0 28px; text-align: center; }
+.trailer video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #000; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 12px; }
+@media (max-width: 900px) { .trailer { padding: 56px 16px; } }

@@ -18,6 +18,12 @@
 </p>
 
 <p align="center">
+  <a href="https://cqradio.app/#trailer"><img src="website/assets/video/cq-trailer.jpg" alt="Watch the CQ trailer (47 s)" width="720"></a>
+  <br>
+  <sub><a href="https://cqradio.app/#trailer">Watch the trailer (47 s)</a></sub>
+</p>
+
+<p align="center">
   <img src="website/assets/shots/full-default-1x.webp" alt="CQ Studio Full Radio mode with 2.048 MHz spectrum, waterfall, 3x Fs panoramic minimap, Inspector Dock, and SIMULATED badge" width="960">
   <br>
   <sub>CQ Studio <strong>Full</strong> mode (simulator capture, <code>--device sim</code>): grab-and-drag panning, cursor-anchored wheel zoom, and 3× Fs panoramic minimap.</sub>
