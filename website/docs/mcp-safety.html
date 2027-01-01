@@ -68,65 +68,44 @@
     </aside>
 
     <article class="doc-article">
-      <h1>MCP Safety &amp; Threat Model</h1>
+      <h1>AI Assistants (MCP)</h1>
       <p>
-        <code>cq-sentinel mcp</code> is a native <strong>Model Context Protocol</strong> server over stdio JSON-RPC 2.0
-        (or authenticated Streamable HTTP with <code>--http</code>), strictly receive-only by default.
+        Connect Claude or any <strong>Model Context Protocol</strong> client directly to your running
+        <code>cq-sentinel serve</code> daemon. It is <strong>receive-only by default</strong> &mdash; an AI assistant can
+        never transmit over the air.
       </p>
 
-      <div class="callout">
-        <strong>Verified end-to-end on real RTL-SDR (<code>v0.1.0-alpha.1</code>):</strong> <code>cq-sentinel serve</code> is the
-        single owner of the receiver; <code>cq-sentinel mcp</code> connects to it as a client (via
-        <code class="long">$XDG_RUNTIME_DIR/cq-sentinel/session.json</code> or <code>--server ws://host:port</code>). Tested live on
-        Blog V4 (<code>rtlsdr://0</code>): <code>rf_status_and_hardware</code> + <code>rf_decode adsb</code> returned 12 real
-        aircraft frames in 3 s with 0 dropped blocks. Remote HTTPS reverse-proxy deployment with a live Claude mobile app remains pending.
-      </div>
+      <h2>Quick Setup</h2>
+      <pre><code># 1. Start the receiver daemon first
+cq-sentinel serve --port 5259 --freq 1090M
 
-      <h2>Defaults: RX-Only + Loopback-TX</h2>
+# 2. Local stdio MCP (most desktop AI apps)
+cq-sentinel mcp
+
+# 3. Remote HTTP MCP (requires a bearer token)
+export CQ_MCP_TOKEN="$(openssl rand -hex 32)"
+cq-sentinel mcp --http 127.0.0.1:5260</code></pre>
+
+      <h2>What the Assistant Can Do</h2>
       <div class="table-wrap">
         <table>
-          <thead>
-            <tr><th>Capability</th><th>Default</th><th>Rationale</th></tr>
-          </thead>
+          <thead><tr><th>Capability</th><th>Default</th></tr></thead>
           <tbody>
-            <tr><td>Spectrum, tune, decode, history</td><td><span class="badge badge-ok">Enabled</span></td><td>Read-only RF observation backed by running <code>serve</code>.</td></tr>
-            <tr><td>Satellite prediction / capture</td><td><span class="badge badge-ok">Enabled</span></td><td>Async <code>JobId</code> with <code>DeviceArbiter</code> lease and honest coverage reporting.</td></tr>
-            <tr><td><code>rf_tx_loopback</code></td><td><span class="badge badge-warn">Opt-in loopback</span></td><td>Requires <code>--allow-loopback-tx</code>; zero RF emitted (SigMF / loopback only).</td></tr>
-            <tr><td>Real RF transmission</td><td><span class="badge badge-muted">Disabled</span></td><td>Never triggerable over MCP by default.</td></tr>
+            <tr><td>Read spectrum, tune frequency, decode signals, check history</td><td><span class="badge badge-ok">Enabled</span></td></tr>
+            <tr><td>Predict satellite passes &amp; schedule receive-only captures</td><td><span class="badge badge-ok">Enabled</span></td></tr>
+            <tr><td>Loopback test transmit (zero RF emitted, files only)</td><td><span class="badge badge-warn">Opt-in (<code>--allow-loopback-tx</code>)</span></td></tr>
+            <tr><td>Real radio transmission</td><td><span class="badge badge-muted">Disabled</span></td></tr>
           </tbody>
         </table>
       </div>
 
-      <h2>Authenticated HTTP Mode (<code>--http</code>)</h2>
-      <pre><code>export CQ_MCP_TOKEN=$(openssl rand -hex 32)
-cq-sentinel mcp --http                         # http://127.0.0.1:5260/mcp
-cq-sentinel mcp --http 127.0.0.1:8080 --allow-host cq.example.net</code></pre>
+      <h2>Safety Built In</h2>
       <ul>
-        <li><strong>Mandatory Bearer token:</strong> <code>CQ_MCP_TOKEN</code> (&ge;16 chars, env-only, never logged) is required on every HTTP request; kept separate from <code>CQ_SERVE_TOKEN</code>.</li>
-        <li><strong>DNS rebinding &amp; CORS defense:</strong> Strict <code>Host</code> and <code>Origin</code> allowlists checked before reading the request body; no permissive CORS headers.</li>
-        <li><strong>Bounded resources:</strong> 1 MiB body limit, 10 s request timeout, 16 concurrent connection cap.</li>
+        <li><strong>Receive-only:</strong> No MCP tool can key a real transmitter, even if a crafted radio message (APRS, POCSAG, ACARS, FT8) contains prompt injection text.</li>
+        <li><strong>Token-protected HTTP:</strong> <code>--http</code> requires <code>CQ_MCP_TOKEN</code> (&ge;16 chars, kept separate from <code>CQ_SERVE_TOKEN</code>) and enforces strict <code>Host</code>/<code>Origin</code> checks.</li>
+        <li><strong>Bounded responses:</strong> Decoded outputs are deduplicated and capped so noisy bands cannot flood your context window.</li>
+        <li><strong>Your UI wins:</strong> Interactive tuning in CQ Studio always takes priority over background AI queries.</li>
       </ul>
-
-      <h2>Prompt-Injection Threat Model</h2>
-      <p>
-        Over-the-air payloads are <strong>untrusted, anonymous input</strong>. Crafted text can arrive in
-        <strong>APRS</strong> comments, <strong>POCSAG</strong> pages, <strong>ACARS</strong> messages,
-        <strong>FT8/FT4</strong> free-text frames, or <strong>ADS-B</strong> metadata.
-      </p>
-      <ul>
-        <li><strong>No real RF TX tool in MCP:</strong> Neither an LLM nor an injected RF string can transmit over the air.</li>
-        <li><strong>Hardware-layer <code>TxSafetyInterlock</code>:</strong> Enforces ITU regional allocations (<code>ItuR1Es</code>, <code>ItuR2Us</code>, <code>ItuR3Jp</code>), Time-Out Timer (TOT), and a 500 ms dead-man&rsquo;s switch.</li>
-        <li><strong>Bounded outputs (~4 KB cap):</strong> Decoded tables are deduplicated and capped to prevent context floods or stdio hangs.</li>
-        <li><strong>Lease preemption:</strong> <code>Mcp (1)</code> sits below <code>Tx (4)</code>, <code>SatPass (3)</code>, and <code>Ui (2)</code>.</li>
-      </ul>
-
-      <h2>Lineage from <code>rigctld</code></h2>
-      <p>
-        Amateur radio has used scriptable local control daemons like <code>rigctld</code> (TCP <code>:4532</code>) for decades.
-        <code>cq-sentinel serve</code> ships a pure-Rust Bridge WebSocket (<code>SFFT</code>/<code>SAUD</code>/<code>SMTR</code>/<code>SCON</code>/<code>SIMG</code>
-        on <code>:5259</code>) plus <code>rigctl</code> TCP compatibility on <code>:4532</code>, while <code>cq-sentinel mcp</code>
-        exposes curated RX-only tools to local or authenticated HTTP clients against that same running daemon.
-      </p>
     </article>
   </main>
 

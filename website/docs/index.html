@@ -61,95 +61,56 @@
         <li><a href="/docs/hardware-matrix.html">Hardware Matrix</a></li>
         <li><a href="/docs/mcp-safety.html">MCP Safety</a></li>
       </ul>
-      <h4>Repository</h4>
+      <h4>Links</h4>
       <ul>
         <li><a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Release v0.1.0-alpha.1</a></li>
         <li><a href="https://github.com/pescrv/cq/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
-        <li><a href="https://github.com/pescrv/cq/blob/main/docs/architecture/lockfree-ring-buffer.md">Lock-Free IQ Ring Buffer</a></li>
-        <li><a href="https://github.com/pescrv/cq/blob/main/docs/architecture/device-arbiter-leases.md">DeviceArbiter &amp; Leases</a></li>
-        <li><a href="https://github.com/pescrv/cq/blob/main/docs/studio/SIDECAR_INTEGRATION.md">Studio Sidecar Guide</a></li>
-        <li><a href="https://github.com/pescrv/cq/blob/main/docs/RF_VERIFICATION.md">RF Verification</a></li>
         <li><a href="https://github.com/pescrv/cq/blob/main/ROADMAP.md">Roadmap</a></li>
-        <li><a href="https://github.com/pescrv/cq/blob/main/TRADEMARK.md">Trademark Policy</a></li>
+        <li><a href="https://github.com/pescrv/cq">GitHub</a></li>
       </ul>
     </aside>
 
     <article class="doc-article">
       <h1>CQ Documentation</h1>
       <p>
-        Practical setup, honest hardware transparency, and automation safety guides for <strong>CQ Sentinel</strong>
-        (<code>cq-sentinel</code>) and <strong>CQ Studio</strong> at public preview <code>v0.1.0-alpha.1</code>.
-        Canonical Markdown sources live under <code>docs/guides/</code> in the repository.
+        Everything you need to install <strong>CQ Sentinel</strong>, plug in a USB SDR dongle, and listen from
+        <strong>CQ Studio</strong> or an AI assistant &mdash; release <code>v0.1.0-alpha.1</code>.
       </p>
 
-      <div class="callout">
-        <strong>Public preview <code>v0.1.0-alpha.1</code>:</strong> Without <code>--device</code>, one-shot CLI commands
-        auto-detect a plugged-in RTL-SDR (<code>rtlsdr-nusb</code>) or fall back to <code>sim</code> with an explicit
-        <code>SIMULATED</code> notice; <code>serve</code> and <code>watch</code> stop with an error unless a receiver or
-        <code>--device sim</code> is explicitly requested.
-      </div>
+      <h2>Start in 30 seconds</h2>
+      <pre><code># 1. Install the package for your OS (or run cargo build --release -p cq-sentinel)
+sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb
 
-      <h2>3-Tier Verification Summary</h2>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Tier</th><th>Capabilities</th><th>Evidence</th></tr></thead>
-          <tbody>
-            <tr>
-              <td><span class="badge badge-ok">Real RF</span></td>
-              <td>ADS-B, Meteor-M2 LRPT (72k), <code>spectrum</code>, <code>scan</code>, <code>record</code> (SigMF v1.0.0), <code>tune</code> (NFM/CTCSS), <code>doctor</code>, <code>serve</code> soak &amp; USB hot-replug, <code>serve</code> + <code>mcp</code> e2e</td>
-              <td>Physical RTL-SDR Blog V4 hardware (4.5 h soak @ 2.048 MSPS, 0 drops; physical USB unplug/replug recovery; live ADS-B via <code>serve</code> and <code>mcp</code>; Meteor-M2 N2-4 recording &gt;99.9% pixel agreement vs SatDump).</td>
-            </tr>
-            <tr>
-              <td><span class="badge badge-warn">Real Captures / Oracles</span></td>
-              <td>FT8, LoRa, APRS, AIS, POCSAG, DMR, <code>sat</code> (SGP4)</td>
-              <td>Independent oracles (WSJT-X <code>ft8sim</code>, EPFL <code>gr-lora_sdr</code>, Dire Wolf <code>gen_packets</code>, reference <code>sgp4</code>) and off-air CC0 / Meshtastic / DMR recordings.</td>
-            </tr>
-            <tr>
-              <td><span class="badge badge-muted">Synthetic Only</span></td>
-              <td>FT4, ACARS, CW, VOR, NOAA APT (retired), <code>weak</code>, <code>watch</code>, <code>rigctl</code>, CQ Studio web UI</td>
-              <td>Verified against CQ&rsquo;s generated I/Q, <code>--device sim</code>, or mock <code>rtl_tcp</code>.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+# 2. Check your host and start the receiver
+cq-sentinel doctor
+cq-sentinel serve --port 5259 --freq 145.5M
 
-      <h2>Operator Guides</h2>
+# No dongle plugged in yet? Try built-in test signals:
+cq-sentinel serve --device sim --port 5259 --freq 145.5M</code></pre>
+
+      <h2>Guides</h2>
       <div class="family-grid">
         <a class="card" href="/docs/quickstart-blog-v4.html">
-          <h3>Quickstart: RTL-SDR Blog V4</h3>
-          <p>Linux udev rules, DVB kernel module blacklisting, Blog V4 UHF <code>rtl_tcp</code> tip, macOS/Windows notes, and <code>cq-sentinel doctor --json</code>.</p>
+          <h3>Hardware Setup</h3>
+          <p>Linux udev rules, Raspberry Pi tips, macOS, Windows Zadig, and RTL-SDR Blog V4 setup.</p>
         </a>
         <a class="card" href="/docs/studio-guide.html">
           <h3>CQ Studio Guide</h3>
-          <p>Full, Simple, and Field modes, drag-and-pan spectrum, cursor-anchored zoom, 3&times; Fs minimap, decoders, maps, shortcuts, and themes.</p>
+          <p>Full, Simple, and Field layouts, zoom &amp; pan, minimap, decoders, maps, shortcuts, and remote access.</p>
         </a>
         <a class="card" href="/docs/cli-reference.html">
           <h3>CLI &amp; Serve Reference</h3>
-          <p>All <code>cq-sentinel</code> commands, SI frequency suffixes, environment variables, <code>rigctl</code> compatibility, and <code>SHA256SUMS</code> verification.</p>
+          <p>Downloads, <code>SHA256SUMS</code>, every <code>cq-sentinel</code> command, SI suffixes, env vars, and SigMF.</p>
         </a>
         <a class="card" href="/docs/hardware-matrix.html">
-          <h3>Hardware Support Matrix</h3>
-          <p>Verified physical hardware vs mock-only vs post-launch SDRs, single-LO arbitration, and how to submit a hardware report.</p>
+          <h3>Supported Hardware</h3>
+          <p>What works today on real radios, what is replay-only, and what comes next.</p>
         </a>
         <a class="card" href="/docs/mcp-safety.html">
-          <h3>MCP Safety &amp; Threat Model</h3>
-          <p>RX-only defaults, authenticated <code>--http</code> with <code>CQ_MCP_TOKEN</code>, RF prompt-injection defense, and <code>TxSafetyInterlock</code>.</p>
+          <h3>AI Assistants (MCP)</h3>
+          <p>Connect Claude or any MCP client in receive-only mode with optional token-protected HTTP.</p>
         </a>
       </div>
-
-      <h2>CLI Quick Reference</h2>
-      <pre><code>cq-sentinel doctor --json
-cq-sentinel decode --list
-cq-sentinel spectrum --freq 100M --json
-cq-sentinel scan --start 144M --end 146M --json
-cq-sentinel record --freq 144.8M --duration 30 --output capture
-cq-sentinel tune --freq 145.775M --mode nfm --output out.wav
-cq-sentinel decode --decoder adsb --device rtl_tcp://127.0.0.1:1234 --duration-ms 5000 --json
-cq-sentinel sat --tle weather.txt --lat 40.42 --lon -3.70 --hours 48 --json
-cq-sentinel weak --input carrier.sigmf-data --span 5k --json
-cq-sentinel serve --port 5259 --freq 145.5M
-cq-sentinel mcp                                  # stdio JSON-RPC 2.0
-CQ_MCP_TOKEN=... cq-sentinel mcp --http          # authenticated Streamable HTTP</code></pre>
     </article>
   </main>
 

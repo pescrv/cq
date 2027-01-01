@@ -68,98 +68,66 @@
     </aside>
 
     <article class="doc-article">
-      <h1>Hardware Support Matrix</h1>
+      <h1>Supported Hardware</h1>
       <p>
-        Status at public preview <code>v0.1.0-alpha.1</code>. A device is never listed as verified until it passes repeatable
-        tests on physical hardware. Without <code>--device</code>, one-shot commands auto-detect a plugged-in RTL-SDR
-        (<code>CQ_AUTODETECT=0</code> disables autodetect) or fall back to <code>sim</code> with an explicit notice;
-        <code>serve</code> and <code>watch</code> require a receiver or explicit <code>--device sim</code>.
+        Honest status as of <code>v0.1.0-alpha.1</code>: nothing is marked verified until it has been tested on a real radio.
       </p>
 
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Device / Source</th>
-              <th>Status in v0.1.0-alpha.1</th>
-              <th>URI / Driver</th>
-              <th>Tier</th>
-              <th>Evidence &amp; Caveats</th>
+              <th>Hardware / Source</th>
+              <th>Status</th>
+              <th>How to use</th>
+              <th>Notes</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>RTL-SDR Blog V4 via <code>rtl_tcp</code></strong></td>
+              <td><strong>RTL-SDR Blog V4 (via <code>rtl_tcp</code>)</strong></td>
               <td><span class="badge badge-ok">Verified</span></td>
-              <td><code>rtl_tcp://host:port</code></td>
-              <td><span class="nb">Built-in</span></td>
-              <td>4.5 h <code>serve</code> soak @ 2.048 MSPS (0 drops), live ADS-B (120 frames / 5 s; 406 via <code>serve</code>), spectrum, scan, record. Best UHF sensitivity on Blog V4.</td>
+              <td><code>--device rtl_tcp://host:1234</code></td>
+              <td>4.5 h continuous soak at 2.048 MSPS with 0 drops. Best UHF sensitivity on Blog V4.</td>
             </tr>
             <tr>
               <td><strong>RTL-SDR native USB</strong></td>
-              <td><span class="badge badge-ok">Verified (VHF/UHF)</span></td>
-              <td><code>rtlsdr://[index]</code> (<code>rtlsdr-nusb</code>)</td>
-              <td>Tier 1</td>
-              <td>Default build, auto-detected, zero <code>librtlsdr</code>. Verified physical USB hot-unplug/replug recovery (<code>Dev 022 &rarr; 023</code>, 0 drops, 45 ADS-B frames in 3 s) &amp; <code>serve</code> + <code>mcp</code> e2e. Lower UHF gain than <code>rtl_tcp</code> on Blog V4 (~4&ndash;30 dB); HF unchecked.</td>
+              <td><span class="badge badge-ok">Verified</span></td>
+              <td>Auto-detected (<code>rtlsdr://0</code>)</td>
+              <td>Plug-and-play with live USB unplug/replug recovery. UHF gain on Blog V4 is currently lower than <code>rtl_tcp</code>; HF unchecked.</td>
             </tr>
             <tr>
-              <td><strong>Simulator</strong></td>
+              <td><strong>SigMF v1.0.0 recordings</strong></td>
               <td><span class="badge badge-ok">Works</span></td>
-              <td><code>sim</code></td>
-              <td><span class="nb">Built-in</span></td>
-              <td>Always explicitly labeled <code>SIMULATED</code>; fallback for one-shot commands only.</td>
+              <td><code>--device sigmf://file.sigmf-meta</code></td>
+              <td>Offline replay (add <code>--loop</code> to repeat continuously).</td>
             </tr>
             <tr>
-              <td><strong>SigMF v1.0.0 files</strong></td>
+              <td><strong>Built-in test signals</strong></td>
               <td><span class="badge badge-ok">Works</span></td>
-              <td><code>sigmf://path</code></td>
-              <td><span class="nb">Built-in</span></td>
-              <td>Off-air replay (<code>--loop</code> supported); writes <code>core:datetime</code> and <code>core:hw</code>.</td>
+              <td><code>--device sim</code></td>
+              <td>Try CQ without hardware plugged in.</td>
             </tr>
             <tr>
               <td><strong>ADALM-Pluto, SpyServer</strong></td>
-              <td><span class="badge badge-warn">Partial</span></td>
+              <td><span class="badge badge-warn">Experimental</span></td>
               <td><code>pluto://</code>, <code>spyserver://</code></td>
-              <td>Tier 1 / <span class="nb">Built-in</span></td>
-              <td>Mock-server tests only; no physical hardware run yet.</td>
+              <td>Tested against mock servers only &mdash; no physical hardware run yet.</td>
             </tr>
             <tr>
-              <td><strong>HackRF, Airspy R2/Mini/HF+</strong></td>
-              <td><span class="badge badge-muted">Post-launch</span></td>
-              <td>Scaffolding in <code>cq-hw</code></td>
-              <td>Tier 1</td>
-              <td>Not reachable from <code>cq-sentinel</code>; deferred past feature freeze.</td>
-            </tr>
-            <tr>
-              <td><strong>LimeSDR, BladeRF, USRP, SDRplay</strong></td>
-              <td><span class="badge badge-muted">Post-launch</span></td>
-              <td>Planned via <code>dlopen</code> <code>libSoapySDR</code></td>
-              <td>Tier 2</td>
-              <td>Untested; CQ never bundles or directly links proprietary vendor SDKs.</td>
+              <td><strong>HackRF, Airspy, LimeSDR, USRP, SDRplay</strong></td>
+              <td><span class="badge badge-muted">Planned</span></td>
+              <td>&mdash;</td>
+              <td>Not enabled in <code>v0.1.0-alpha.1</code>.</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <h2>Single-LO Constraint (<code>DeviceArbiter</code>)</h2>
+      <h2>Report your radio</h2>
       <p>
-        A single RTL-SDR has one local oscillator (~2 MHz usable instantaneous bandwidth). Multiple consumers inside the same
-        passband share a <code>VfoSlice</code> without retuning; conflicting requests preempt via deterministic
-        <code>HardwareLease</code> priorities (<code class="long">Tx (4) &gt; SatPass (3) &gt; Ui (2) &gt; Mcp (1) &gt; IdleScan (0)</code>).
-      </p>
-
-      <h2>What Is Still Pending</h2>
-      <ul>
-        <li>Live off-air Meteor-M2 pass capture directly through CQ (verified today on our own 15 min N2-4 recording).</li>
-        <li>HF upconverter validation on Blog V4 native <code>rtlsdr-nusb</code> and full UHF gain parity with <code>rtl-sdr-blog</code>.</li>
-        <li>Physical PlutoSDR / SpyServer tests, HackRF / Airspy / SoapySDR drivers, and Raspberry Pi 3B+ CPU benchmarks.</li>
-        <li><code>doctor --fix</code> modifying system files (remains a safe dry run in <code>v0.1.0-alpha.1</code>).</li>
-      </ul>
-
-      <h2>Contribute Hardware Reports</h2>
-      <p>
-        No Git or Rust required. Run <code>cq-sentinel doctor --json</code> and open a Hardware Report issue on
-        <a href="https://github.com/pescrv/cq">github.com/pescrv/cq</a> with your OS/arch, dongle revision, and <code>lsusb</code> output.
+        Run <code>cq-sentinel doctor --json</code> and open an issue on
+        <a href="https://github.com/pescrv/cq">github.com/pescrv/cq</a> with your OS, dongle model, and <code>lsusb</code> output.
       </p>
     </article>
   </main>

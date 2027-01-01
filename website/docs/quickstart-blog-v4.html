@@ -70,87 +70,56 @@
     </aside>
 
     <article class="doc-article">
-      <h1>Quickstart: <span class="nb">RTL-SDR</span> Blog V4</h1>
+      <h1>Hardware Setup: <span class="nb">RTL-SDR</span> Blog V4</h1>
       <p>
-        Configure Linux, Raspberry Pi, macOS, or Windows for the <strong>RTL-SDR Blog V4</strong> (R828D tuner + integrated HF upconverter)
-        and verify host readiness with <code>cq-sentinel doctor --json</code>.
+        Get your <strong>RTL-SDR Blog V4</strong> (or compatible RTL2832U dongle) working on Linux, Raspberry Pi, macOS,
+        or Windows in a few minutes.
       </p>
 
-      <div class="callout">
-        <strong>Native USB &amp; UHF Tip (<code>v0.1.0-alpha.1</code>):</strong> The default build includes native pure-Rust USB
-        (<code>rtlsdr-nusb</code>, auto-detected when <code>--device</code> is omitted) with verified physical hot-unplug/replug recovery.
-        On an RTL-SDR Blog V4, native USB receives FM and strong UHF signals at levels ~4&ndash;30 dB below <code>rtl_tcp</code>
-        backed by <code>rtl-sdr-blog</code> at the same gain (HF unchecked). For maximum UHF sensitivity (ADS-B, weak 70 cm),
-        connect via <code class="long">--device rtl_tcp://127.0.0.1:1234</code> or build with <code>--features hw-rtlsdr-c</code>.
-      </div>
+      <h2>Linux</h2>
+      <p>The <code>.deb</code> and <code>.rpm</code> packages install udev rules and the DVB blacklist automatically. If using the standalone tarball, run:</p>
+      <pre><code># 1. Allow non-root USB access
+sudo install -m 0644 packaging/linux/60-cq-sdr.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger
 
-      <h2>Linux (Debian / Ubuntu / Fedora / Arch)</h2>
-      <h3>1. Install udev rules</h3>
-      <pre><code>sudo install -m 0644 packaging/linux/60-cq-sdr.rules /etc/udev/rules.d/60-cq-sdr.rules
-sudo udevadm control --reload-rules
-sudo udevadm trigger</code></pre>
-      <p>Unplug and replug the dongle after reloading rules. Rules cover RTL-SDR (<code>0bda:2832</code>, <code>0bda:2838</code>), HackRF, Airspy, and ADALM-Pluto.</p>
-
-      <h3>2. Blacklist conflicting kernel DVB drivers</h3>
-      <pre><code>sudo install -m 0644 packaging/linux/cq-blacklist-rtl.conf /etc/modprobe.d/cq-blacklist-rtl.conf
+# 2. Stop Linux TV drivers from claiming the dongle
+sudo install -m 0644 packaging/linux/cq-blacklist-rtl.conf /etc/modprobe.d/
 sudo modprobe -r dvb_usb_rtl28xxu rtl2832_sdr rtl2832 2&gt;/dev/null || true
-sudo update-initramfs -u   # Debian/Ubuntu</code></pre>
 
-      <h3>3. Check USB enumeration</h3>
-      <pre><code>lsusb | grep -i 0bda</code></pre>
+# 3. Unplug/replug and confirm USB sees it
+lsusb | grep -i 0bda</code></pre>
 
       <h2>Raspberry Pi (4 / 5, ARM64)</h2>
       <ul>
-        <li><strong>Power &amp; thermals:</strong> Use an official PSU or powered USB hub for steady 2.048&ndash;2.4 MSPS sampling.</li>
-        <li><strong>USB 3.0 noise:</strong> Keep the dongle on a short shielded extension away from USB 3.0 SSD cables and Wi-Fi antennas.</li>
-        <li><strong>Headless daemon:</strong> Run <code>cq-sentinel serve</code> next to the antenna and connect CQ Studio or MCP over Tailscale/LAN Thin-Stream (80&ndash;300 KB/s) with <code>CQ_SERVE_TOKEN</code> set for non-loopback binds.</li>
+        <li>Use an official PSU or powered USB hub for steady 2.048 MSPS streaming.</li>
+        <li>Put the dongle on a short shielded USB extension away from USB 3.0 drives and Wi-Fi antennas.</li>
+        <li>Run <code>cq-sentinel serve</code> beside the antenna and open CQ Studio from any computer or phone on your network.</li>
       </ul>
 
-      <h2>macOS (Apple Silicon &amp; Intel)</h2>
+      <h2>macOS</h2>
       <p>
-        No DVB kernel extension conflict exists on macOS. <code>v0.1.0-alpha.1</code> ships an unsigned
-        <strong>Apple Silicon (<code>aarch64-apple-darwin</code>)</strong> archive built on <code>macos-15</code>.
-        On Intel Macs, compile locally with Cargo (unsigned previews require removing the quarantine attribute or
-        allowing the binary in System Settings &rarr; Privacy &amp; Security):
+        No driver setup is needed on macOS. Release <code>v0.1.0-alpha.1</code> ships an unsigned Apple Silicon
+        (<code>aarch64-apple-darwin</code>) binary; on Intel machines, build from source with Cargo:
       </p>
-      <pre><code>system_profiler SPUSBDataType | grep -i -A 6 "RTL"
-xcode-select --install
+      <pre><code>xcode-select --install
 cargo build --release -p cq-sentinel</code></pre>
 
-      <h2>Windows (WinUSB via Zadig)</h2>
+      <h2>Windows</h2>
       <ol>
-        <li>Plug in the Blog V4 directly (avoid passive hubs).</li>
-        <li>Run <strong>Zadig</strong> as Administrator and enable <strong>Options &rarr; List All Devices</strong>.</li>
-        <li>Select <code>Bulk-In, Interface (Interface 0)</code> with USB ID <code>0BDA 2838</code>. <strong>Never</strong> pick Composite Parent or Interface 1.</li>
-        <li>Set the target driver to <code>WinUSB</code> and click <strong>Replace Driver</strong>.</li>
+        <li>Plug the dongle directly into a USB port (skip passive hubs).</li>
+        <li>Run <strong>Zadig</strong> as Administrator &rarr; <strong>Options &rarr; List All Devices</strong>.</li>
+        <li>Pick <code>Bulk-In, Interface (Interface 0)</code> (<code>0BDA 2838</code>) &mdash; never Interface 1.</li>
+        <li>Choose <code>WinUSB</code> and click <strong>Replace Driver</strong>.</li>
       </ol>
 
-      <h2>Use the Dongle</h2>
-      <p>Auto-detect native USB, or connect through a V4-capable <code>rtl_tcp</code> for best UHF gain:</p>
-      <pre><code># Native USB (auto-detected when --device is omitted; supports physical unplug/replug recovery)
-cq-sentinel spectrum --freq 100M --json
+      <h2>Start Listening</h2>
+      <pre><code># Native USB (auto-detected, supports live unplug/replug recovery)
 cq-sentinel serve --port 5259 --freq 145.5M
 
-# Via rtl_tcp (recommended for maximum UHF sensitivity on Blog V4)
+# Best UHF sensitivity on Blog V4 (ADS-B / weak 70 cm): use rtl_tcp
 rtl_tcp -a 127.0.0.1 -p 1234
 cq-sentinel serve --port 5259 --device rtl_tcp://127.0.0.1:1234 --freq 1090M</code></pre>
-
-      <h2>Run <code>cq-sentinel doctor --json</code></h2>
-      <pre><code>cq-sentinel doctor --json</code></pre>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Check ID</th><th>Status</th><th>Description</th></tr>
-          </thead>
-          <tbody>
-            <tr><td><code>host</code></td><td>info</td><td>OS and CPU architecture.</td></tr>
-            <tr><td><code>linux_udev_rules</code></td><td>pass / warn</td><td>Detects SDR/RTL rules in <code>/etc/udev/rules.d</code> and <code>/lib/udev/rules.d</code>.</td></tr>
-            <tr><td><code>linux_dvb_blacklist</code></td><td>pass / warn / info</td><td>Checks <code>/proc/modules</code> for <code>dvb_usb_rtl28xxu</code> or <code>rtl2832</code>.</td></tr>
-            <tr><td><code>engine_selftest</code></td><td>pass / fail</td><td>Runs <code>SimDevice</code> + <code>IqRing</code> + <code>DeviceArbiter</code> + <code>TxSafetyInterlock</code>.</td></tr>
-            <tr><td><code>fix_plan_*</code> / <code>doctor_fix_plan</code></td><td>info / pass</td><td>Only with <code>--fix</code>: non-destructive dry-run remediation plan (no files modified).</td></tr>
-          </tbody>
-        </table>
-      </div>
+      <p>If something fails, run <code>cq-sentinel doctor</code> to see what your host is missing.</p>
     </article>
   </main>
 
