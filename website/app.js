@@ -696,6 +696,17 @@
     docRow.scrollLeft = docChip.offsetLeft - docRow.offsetLeft - 20;
   }
 
+  // How-to video chapters.
+  var howto = document.querySelector("#howto video");
+  Array.prototype.forEach.call(document.querySelectorAll("#howto .chapters button"), function (b) {
+    b.addEventListener("click", function () {
+      var seek = function () { howto.currentTime = Number(b.getAttribute("data-t")); };
+      if (howto.readyState > 0) seek();
+      else howto.addEventListener("loadedmetadata", seek, { once: true });
+      howto.play();
+    });
+  });
+
   setMode();
   requestExtra();
 })();

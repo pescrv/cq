@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://cqradio.app/#trailer"><img src="website/assets/video/cq-trailer.jpg" alt="Watch the CQ trailer (47 s)" width="720"></a>
   <br>
-  <sub><a href="https://cqradio.app/#trailer">Watch the trailer (47 s)</a></sub>
+  <sub><a href="https://cqradio.app/#trailer">Watch the trailer (47 s)</a> · <a href="https://cqradio.app/#howto">How to set it up (4:44)</a> · <a href="https://cqradio.app/es/#howto">Cómo montarlo</a></sub>
 </p>
 
 <p align="center">
@@ -111,7 +111,7 @@ cq-sentinel serve --port 5259 --device sim --freq 145.5M
 cd apps/cq-studio
 npm ci
 npm run dev
-# Open http://localhost:5173/?ws=ws://127.0.0.1:5259&ui=full
+# Open http://localhost:1420/?ws=ws://127.0.0.1:5259&ui=full
 # Switch modes anytime with ?ui=full | ?ui=simple | ?ui=field
 ```
 
