@@ -27,7 +27,7 @@ A few bits that might be right up your alley:
 - **3 UI modes:** Full workstation, Simple, and a touch-first **Field** mode with **Gamepad HUD** (tested for phone + ROG Ally).
 - **Honest verification matrix:** Live ADS-B, NFM/CTCSS, Meteor-M2 LRPT (72k, >99.9% pixel match vs SatDump on 120 s slice), FT8 (`ft8sim` 46/50 @ -20 dB), and LoRa SF7–12 — with untested hardware/decoders explicitly flagged.
 
-Web: https://cqradio.app
+Web & 4-min walkthrough: https://cqradio.app (47 s trailer: https://cqradio.app/assets/video/cq-trailer.mp4)
 Repo & binaries: https://github.com/pescrv/cq
 
 Zero pressure at all — just thought you'd find it cool to poke at. Happy to jump in if you ever test it and hit a snag.

@@ -16,6 +16,7 @@ Hola colegas,
 Soy Pablo, **EA4JGC** (`IM99UF`). Os comparto que acabo de hacer público **CQ (`v0.1.0-alpha.1`)**, un proyecto de software libre (**AGPL-3.0-or-later**, protocolo `cq-protocol` bajo **MIT OR Apache-2.0**) que llevo desarrollando para poder operar una estación receptora SDR (solo RX) en Linux o Raspberry Pi sin tener que encadenar `rtl_tcp`, `ffmpeg`, `satdump`, `direwolf` y mil scripts de Python.
 
 - **Web en español:** https://cqradio.app/es/
+- **Tráiler (47 s) y vídeo guía paso a paso en español (4m 43s):** https://cqradio.app/assets/video/cq-trailer.mp4 · https://cqradio.app/assets/video/cq-howto-es.mp4
 - **Código y descargas (`.deb`, `.rpm`, Linux, macOS Apple Silicon y Windows):** https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1
 
 ### Qué aporta CQ
@@ -45,6 +46,7 @@ Agradecimiento enorme a los gigantes sobre los que se apoya la comunidad: **WSJT
 ## 2. Mensaje Corto para Grupos de Telegram / WhatsApp / Discord (EA Radioafición / SDR)
 
 > Ideal para grupos locales EA, canales de SDR/Satélites en Telegram o Discord (breve, directo, sin parecer spam).
+> **Vídeo recomendado para adjuntar directamente en Telegram/Discord:** `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4` (47 s, 14 MB) o `/mnt/data/cq/launch/clips/cq-3-meteor-es.mp4` (25 s, 3,4 MB) o `/mnt/data/cq/artifacts/social/meteor-n2-4-formandose.gif` (GIF 4,6 MB).
 
 ¡Hola a todos! 73 de EA4JGC.
 

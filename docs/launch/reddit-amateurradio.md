@@ -2,7 +2,7 @@
 
 > **Target window:** Saturday, Jan 16, 2027 (or Sat Jan 9) at **15:30 CET / 09:30 EST** (peak weekend shack-tinkering window)
 > **Tone:** Ham-to-ham, zero AI buzzwords, practical shack focus, signed with callsign & locator.
-> **Media:** Attach a real shack / antenna / RTL-SDR Blog V4 photo or live 2m/70cm/ADS-B waterfall capture.
+> **Media:** Attach `/mnt/data/cq/launch/clips/cq-1-repetidores-en.mp4` (24 s) or `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4` (47 s), or a real shack / RTL-SDR Blog V4 desk photo. Full 4m 43s walkthrough: `https://cqradio.app/assets/video/cq-howto-en.mp4`.
 
 ---
 

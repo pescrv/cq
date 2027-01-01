@@ -22,7 +22,7 @@ Hi HN! I'm Pablo (`EA4JGC`), and I built **CQ** (`v0.1.0-alpha.1`) because runni
 
 CQ replaces that glue with one native Rust binary (`cq-sentinel`, ~3 MB compressed) plus an optional web workstation (`CQ Studio`, demoable without hardware via `--device sim`).
 
-Website & docs: https://cqradio.app
+Website, docs & 4-minute walkthrough: https://cqradio.app (47 s trailer: https://cqradio.app/assets/video/cq-trailer.mp4)
 Release binaries (Linux `.deb`/`.rpm`/`.tar.gz`, macOS arm64, Windows x64): https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1
 
 ### Engineering highlights

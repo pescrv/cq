@@ -2,7 +2,11 @@
 
 > **To:** `admin@rtl-sdr.com` (Carl Laufer / RTL-SDR.com editorial team)
 > **Target window:** **Thursday, Jan 14, 2027** (or Thu Jan 7) between **19:00 and 21:00 CET** (which lands cleanly in New Zealand morning — Carl's local timezone — after HN/r/RTLSDR have smoke-tested the release binaries!).
-> **Attachments / Links:** Attach 1 crisp screenshot (`website/assets/shots/full-default-1x.png`) + link to a 25–30 s real Blog V4 capture clip (hosted on GitHub / YouTube unlisted / X).
+> **Attachments / Links (ready!):**
+> - Attach screenshot: `/home/ubuntu/cq/website/assets/shots/full-default-1x.png`
+> - Direct video links (already live HTTP 200 on `cqradio.app` — or swap for YouTube URLs once uploaded):
+>   - 47 s Trailer: `https://cqradio.app/assets/video/cq-trailer.mp4`
+>   - 4m 43s Walkthrough (EN): `https://cqradio.app/assets/video/cq-howto-en.mp4`
 
 ---
 
@@ -32,7 +36,9 @@ I built CQ to replace the usual chain of `rtl_tcp`, `ffmpeg`, `satdump`, `direwo
 
 Every decoder and hardware driver is clearly tagged in `README.md` and `docs/RF_VERIFICATION.md` by evidence tier (real RF vs. captures/oracles vs. synthetic-only; non-RTL-SDR drivers are explicitly marked scaffolding/untested).
 
-*[INSERT LINK TO 25-SECOND REAL BLOG V4 DEMO CLIP IF RECORDED]*
+**Videos (live on `cqradio.app`):**
+- 47-second overview trailer: https://cqradio.app/assets/video/cq-trailer.mp4
+- 4-minute practical walkthrough (repeaters, Meteor-M2, ADS-B, mobile/Field mode): https://cqradio.app/assets/video/cq-howto-en.mp4
 
 Happy to share raw captures, screenshots, or answer any technical questions if you think this is worth a brief mention on the blog.
 

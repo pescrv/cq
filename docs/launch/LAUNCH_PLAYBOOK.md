@@ -1,7 +1,7 @@
 # CQ Public Launch Strategy & Marketing Playbook (`v0.1.0-alpha.1`)
 
-> **Status:** Ready to execute · **Repo:** `https://github.com/pescrv/cq` (public) · **Web:** `https://cqradio.app` (EN) & `https://cqradio.app/es/` (ES) · **Release:** [`v0.1.0-alpha.1`](https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1)
-> **Prepared:** 2026-12-30 (for January 2027 launch waves)
+> **Status:** Ready to execute (CI green ✅ · Media Kit complete ✅) · **Repo:** `https://github.com/pescrv/cq` (public) · **Web:** `https://cqradio.app` (EN) & `https://cqradio.app/es/` (ES) · **Release:** [`v0.1.0-alpha.1`](https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1)
+> **Updated:** 2027-01-01 (integrated full video media kit + New Year's Day → Jan 2027 launch calendar)
 
 ---
 
@@ -31,44 +31,68 @@ Audit performed on `2026-12-30` caught **6 high-impact leaks** that will cost co
    - *(Manual UI step)* Upload `assets/github-social-preview-1280x640.png` in **GitHub → Settings → General → Social preview** (GitHub API does not expose social preview upload).
 3. ✅ **Add PNG `og:image` for `cqradio.app`:**
    - Generated seamless 1200×630 `website/assets/img/og-card.png` and updated `og:image` / `twitter:image` in `website/index.html` and `website/es/index.html`.
-4. ✅ **Re-enabled `CI` workflow (`ci.yml`)** on public repo `pescrv/cq`.
-5. **Record 2 Real-Hardware Media Assets (10× engagement multiplier):**
-   - **Asset A (25–30 s screen recording / MP4 or GIF):** Plug in physical RTL-SDR Blog V4 → `cq-sentinel doctor` → `cq-sentinel serve` → live ADS-B or FM waterfall in CQ Studio → optional unplug/replug showing 0 drops!
-   - **Asset B (1 real desk/antenna photo):** Physical RTL-SDR Blog V4 + antenna on desk/balcony next to CQ Studio (`r/RTLSDR` and `r/amateurradio` strongly favor real shack photos over sterile marketing graphics).
-6. **Fresh-machine install smoke test:**
-   - Download the actual `.deb` or `.tar.gz` from `v0.1.0-alpha.1` on a clean shell/VM, verify `sha256sum -c SHA256SUMS`, run `cq-sentinel --help`, `cq-sentinel decode --list`, and `cq-sentinel serve --device sim`.
+4. ✅ **Re-enabled `CI` workflow (`ci.yml`) and verified 100% green on `main`** (`cargo-deny` + `fmt, clippy, test`), plus disabled `HIL Nightly` until physical runner is attached.
+5. ✅ **Full Launch Video Media Kit Generated & Live on `cqradio.app`:**
+   - **Main Trailer (47 s, 1080p, 14 MB):** `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4` (`https://cqradio.app/assets/video/cq-trailer.mp4`) · Master HQ (83 MB): `/mnt/data/cq/launch/cq-v0.1.0-alpha.1-tour-1080p.mp4`
+   - **Full How-To Walkthroughs (4m 43s, 1080p, 13 MB web / 30 MB HQ, EN & ES):**
+     - EN: `/home/ubuntu/cq/website/assets/video/cq-howto-en.mp4` (`https://cqradio.app/assets/video/cq-howto-en.mp4`)
+     - ES: `/home/ubuntu/cq/website/assets/video/cq-howto-es.mp4` (`https://cqradio.app/assets/video/cq-howto-es.mp4`)
+   - **5 Thematic Feature Clips (16–25 s, 1080p, 0.8–3.4 MB, EN & ES):** `/mnt/data/cq/launch/clips/cq-{1..5}-{en,es}.mp4`
+     1. `cq-1-repetidores` (24.4 s — local repeaters & NFM, simulated signal noted)
+     2. `cq-2-aviones` (21.0 s — live ADS-B aircraft map, real Dublin recording)
+     3. `cq-3-meteor` (25.5 s — Meteor-M2 weather satellite decoding)
+     4. `cq-4-movil` (20.3 s — `cq-sentinel` + CQ Studio on phone/browser)
+     5. `cq-5-pases` (16.5 s — 48h Meteor pass prediction via CLI & Studio)
+   - **Looping Meteor-M2 GIFs (14.8 s, 4.6 MB, EN & ES):** `/mnt/data/cq/artifacts/social/meteor-n2-4-formandose{,-en}.gif`
+6. *(Optional bonus)* Snap 1 real desk photo of your physical RTL-SDR Blog V4 + antenna for `r/amateurradio` / `r/RTLSDR`, upload `assets/github-social-preview-1280x640.png` in GitHub Settings, and pin Discussion #1.
 
 ---
 
-## 3. Best Day & Time to Launch (Calendar Analysis: Jan 2027)
+## 2b. Channel-to-Video Matrix (Which Video Goes Where)
 
-Today is **Wednesday, Dec 30, 2026**. Timing right around New Year's is make-or-break:
+| Channel | Primary Media Asset | Secondary / Reply Media |
+| :--- | :--- | :--- |
+| **X / Twitter (Launch Hero)** | `cq-trailer.mp4` (47 s, 14 MB) | Reply with `cqradio.app` + link to `cq-howto-en.mp4` |
+| **X / Twitter (Drip Days +2 to +14)** | `cq-2-aviones-en.mp4` → `cq-3-meteor-en.mp4` → `cq-4-movil-en.mp4` → `cq-1-repetidores-en.mp4` → `cq-5-pases-en.mp4` | One clip every 2–3 days keeps momentum compounding |
+| **Show HN** | Link to `https://github.com/pescrv/cq` (trailer already embedded in README!) | Mention `https://cqradio.app` + `cq-howto-en.mp4` in author comment |
+| **`r/RTLSDR`** | Upload `cq-trailer.mp4` natively as Reddit video (or `cq-2-aviones-en.mp4` + `cq-3-meteor-en.mp4`) | Link `cq-howto-en.mp4` in post body / top comment |
+| **`r/SDR`** | Upload `cq-3-meteor-en.mp4` (25.5 s) or `meteor-n2-4-formandose-en.gif` | Link `cq-trailer.mp4` & `cqradio.app` |
+| **`r/amateurradio`** | `cq-1-repetidores-en.mp4` or real desk photo + `cq-howto-en.mp4` link | Mention `cq-5-pases-en.mp4` |
+| **`r/selfhosted` / `r/homelab`** | Upload `cq-4-movil-en.mp4` (20.3 s — radio by antenna, UI on phone!) | Link `cq-trailer.mp4` + `cq-howto-en.mp4` |
+| **`RTL-SDR.com` Pitch Email** | Direct links to `https://cqradio.app/assets/video/cq-trailer.mp4` & `cq-howto-en.mp4` (or YouTube uploads) + attach `full-default-1x.png` | Offer raw Meteor/ADS-B captures |
+| **Foro URE / Telegram EA (ES)** | `cq-trailer.mp4` + `https://cqradio.app/assets/video/cq-howto-es.mp4` + `cq-3-meteor-es.mp4` / `meteor-n2-4-formandose.gif` | Drip `cq-1..5-es.mp4` in EA groups without spamming |
+| **YouTube (Own Channel)** | Upload HQ `cq-v0.1.0-alpha.1-tour-1080p.mp4` (83 MB) + `cq-howto-en-1080p.mp4` + `cq-howto-es-1080p.mp4` (with chapters from `chapters.txt`!) | Shorts: vertical/1080p `cq-2-aviones` & `cq-3-meteor` |
+| **LinkedIn** | Upload `cq-trailer.mp4` natively (14 MB, 47 s) | Link `cqradio.app` + `github.com/pescrv/cq` |
 
-- **NEVER launch Dec 31 – Jan 3:** New Year's Eve, New Year's Day, and holiday travel weekend = minimal traffic on HN, Reddit, and editorial desks.
-- **Avoid Mon Jan 4 for primary launch:** First workday back = overflowing inboxes and low browsing patience. Great day for **Step 0 fixes + smoke test + Discussions welcome post**.
-- **Spain caveat (Jan 5–6):** Tuesday Jan 5 (Cabalgata) and **Wednesday Jan 6 (Día de Reyes, national holiday)** are dead days for Spanish audiences (URE, EA Telegram groups, Spanish LinkedIn).
-- **Two Strong Launch Windows:**
-  - **Option A — Peak Post-Holiday Traffic (RECOMMENDED): Start Tuesday, Jan 12, 2027.**
-    Zero holidays in US, Europe, or Spain; devs and editors are fully back at desks; gives you Jan 1–11 to polish Step 0, capture real Blog V4 media, and optionally ship a tiny `v0.1.0-alpha.2` if needed.
-  - **Option B — Fast Launch Right After New Year's: Start Tuesday, Jan 5, 2027 (International) + Thursday, Jan 7, 2027 (Spain/URE).**
-    Good if you want momentum immediately. International Show HN on Jan 5 still performs well (slightly lower competition than Jan 12!), while delaying URE/Spain to Thu Jan 7 avoids Reyes completely.
+---
 
-### Staggered Wave Schedule (Why Staggering Wins)
-Never blast every platform on the same day. Staggering lets you:
-1. Answer **every single comment** thoughtfully in the first 2 hours (huge ranking signal on HN & Reddit).
-2. Catch and patch any install/README friction from Wave 1 before pitching journalists (`RTL-SDR.com`) in Wave 2.
-3. Build compounding social proof (GitHub stars & real user issues from Wave 1 validate Wave 2 & 3).
+## 3. Best Day & Time to Launch (Calendar Analysis: Jan 1 – Jan 19, 2027)
 
-| Wave | Recommended Date (Opt A / Opt B) | Time (CET / EST) | Channels | Goal |
+Today is **Friday, January 1, 2027 (New Year's Day)**:
+
+- **Today (Fri Jan 1) — What YES / What NO:**
+  - **YES (Optional Soft Warm-up on X, 17:00–20:00 CET / 11:00–14:00 EST):** Upload **`cq-trailer.mp4`** with the 1-line DecSIG-style tweet on X (and upload the 3 videos to YouTube so links are live). People scroll X lazily from the couch on Jan 1 afternoon with almost zero competing launches — AND you still have **5 separate 20 s clips (`cq-1..5`)** to drip for 2 weeks!
+  - **NO today:** Do **NOT** post Show HN, `r/RTLSDR`, `r/rust`, `RTL-SDR.com`, LinkedIn, or Foro URE today — New Year's Day has the lowest workday/forum velocity of the year.
+- **Sat Jan 2 – Sun Jan 3 (Weekend Warm-up):**
+  - Great for uploading YouTube walkthroughs (`cq-howto-en/es`), doing the 2 GitHub UI clicks (Social Preview + Pin Discussion #1), and optionally dropping **`cq-2-aviones-en.mp4`** on X (Sun Jan 3) or testing **`r/amateurradio`** on Sun Jan 3 afternoon (though **Sat Jan 9 / Sat Jan 16** is stronger).
+- **Avoid Mon Jan 4 for primary launch:** First workday back = inbox overload.
+- **Spain caveat (Jan 5–6):** Tue Jan 5 (Cabalgata) and **Wed Jan 6 (Día de Reyes, national holiday)** are dead days for Spanish audiences (URE, EA Telegram, Spanish LinkedIn).
+- **Two Strong Main Launch Windows:**
+  - **Option A — Fast Post-New-Year Launch (Great if you drop X teaser Jan 1–3): Main Wave starts Tue Jan 5, 2027** (Show HN + X clip + `r/rust` Wed Jan 6 + `r/RTLSDR` & `RTL-SDR.com` & URE **Thu Jan 7** right after Reyes + `r/amateurradio` Sat Jan 9 + `r/selfhosted` Sun Jan 10).
+  - **Option B — Peak Non-Holiday Traffic: Main Wave starts Tue Jan 12, 2027** (zero holidays in US/EU/Spain; drip X clips Jan 1–11 to warm up, then fire Show HN Jan 12 → `r/rust` Jan 13 → `r/RTLSDR` + `RTL-SDR.com` + URE Jan 14 → `r/amateurradio` Jan 16 → `r/selfhosted` Jan 17).
+
+### Staggered Wave Schedule (with Video Drip Cadence)
+
+| Wave | Recommended Date (Opt A / Opt B) | Time (CET / EST) | Channels & Video Asset | Goal |
 | :--- | :--- | :--- | :--- | :--- |
-| **Prep (Step 0)** | Jan 2–4 (or Jan 4–11) | Any | GitHub repo, `README.md`, `cqradio.app` OG PNG, real V4 video clip, GitHub Discussions welcome, `SDRStudio` legacy banner | Zero broken links; real visual proof ready |
-| **Wave 1: Systems & Rust** | **Tue Jan 12** *(or Tue Jan 5)* | **14:30 CET** (08:30 EST) | **Show HN** (`show-hn.md`), **X thread + mastodon.radio** (`mastodon-x-threads.md`) | Core technical credibility, stars, Rust/DSP contributors |
-| **Wave 1b: Rust Ecosystem** | **Wed Jan 13** *(or Wed Jan 6)* | **15:00 CET** (09:00 EST) | **`r/rust`** (`reddit-rust-and-selfhosted.md`), **This Week in Rust** PR | Rust systems devs; DSP/USB reviewers |
-| **Wave 2: SDR Core + Press** | **Thu Jan 14** *(or Thu Jan 7)* | **15:30 CET** (09:30 EST) | **`r/RTLSDR`** (`reddit-rtlsdr.md`), **RTL-SDR.com pitch email** (`rtlsdr-com-pitch.md` — send 19:00–21:00 CET = NZ morning!) | Highest-intent SDR users + editorial coverage |
-| **Wave 2b: Spain / EA** | **Thu Jan 14** *(or Thu Jan 7)* | **19:30 CET** | **Foro URE + Telegram/Discord EA** (`ure-ea-es.md`) | Local ham testers, CNAF bandplan feedback |
-| **Wave 3: Weekend Shack** | **Sat Jan 16** *(or Sat Jan 9)* | **15:30 CET** (09:30 EST) | **`r/amateurradio`** (`reddit-amateurradio.md`), **`r/SDR`** cross-angle | Weekend ham radio operators tinkering at the desk |
-| **Wave 3b: Homelab / Pi** | **Sun Jan 17** *(or Sun Jan 10)* | **16:00 CET** (10:00 EST) | **`r/selfhosted`** or **`r/homelab`** (`reddit-rust-and-selfhosted.md`) | Headless Raspberry Pi 24/7 sentinel adopters |
-| **Wave 4: Long Tail & Pro** | **Tue Jan 19+** | **09:00 CET** | **LinkedIn** (`mastodon-x-threads.md`), **SignPath Foundation** application, **YouTube SDR creators** (`outreach-emails.md`), **Awesome-SDR** PRs | Sustained discovery + Windows signing |
+| **Warm-up (Optional)** | **Fri Jan 1** *(17:00–20:00 CET)* | **18:00 CET** (12:00 EST) | **X (Hero single tweet + `cq-trailer.mp4`)** + upload `cq-trailer` & `cq-howto-en/es` to **YouTube** | Couch-scrolling visibility on X; live YouTube URLs ready |
+| **Warm-up 2** | **Sun Jan 3** | **17:00 CET** (11:00 EST) | **X drip #1 (`cq-2-aviones-en.mp4` — real Dublin ADS-B)** | Build pre-HN momentum with real RF proof |
+| **Wave 1: Systems** | **Tue Jan 5** *(or Tue Jan 12)* | **14:30 CET** (08:30 EST) | **Show HN** (`github.com/pescrv/cq`, trailer in README) + **X drip #2 (`cq-3-meteor-en.mp4`)** | Core technical credibility, GitHub stars, Rust/DSP devs |
+| **Wave 1b: Rust** | **Wed Jan 6** *(or Wed Jan 13)* | **15:00 CET** (09:00 EST) | **`r/rust`** + **This Week in Rust** PR | Rust systems devs; DSP/USB reviewers |
+| **Wave 2: SDR + Press** | **Thu Jan 7** *(or Thu Jan 14)* | **15:30 CET** (Reddit) / **19:30 CET** (Email NZ + EA) | **`r/RTLSDR`** (native `cq-trailer.mp4` or `cq-2-aviones-en.mp4`), **`RTL-SDR.com` email** (links to `cq-trailer` + `cq-howto-en`), **Foro URE + Telegram EA** (`cq-trailer` + `cq-howto-es` + `meteor-n2-4-formandose.gif`) | Highest-intent SDR users + editorial coverage + EA testers |
+| **Wave 3: Weekend Shack** | **Sat Jan 9** *(or Sat Jan 16)* | **15:30 CET** (09:30 EST) | **`r/amateurradio`** (`cq-1-repetidores-en.mp4` / shack photo + `cq-howto-en`), **`r/SDR`** (`cq-3-meteor-en.mp4`), **X drip #3 (`cq-4-movil-en.mp4`)** | Weekend ham radio operators tinkering at the desk |
+| **Wave 3b: Homelab** | **Sun Jan 10** *(or Sun Jan 17)* | **16:00 CET** (10:00 EST) | **`r/selfhosted`** / **`r/homelab`** (`cq-4-movil-en.mp4` — radio by antenna, UI on phone!) | Headless remote receiver adopters |
+| **Wave 4: Long Tail & Pro** | **Tue Jan 12 – Tue Jan 19** | **09:00 CET** | **LinkedIn** (`cq-trailer.mp4`), **X drips #4–5 (`cq-1-repetidores-en.mp4`, `cq-5-pases-en.mp4`)**, **SignPath Foundation** app, **YouTube SDR creators** (link `cq-trailer` + `cq-howto-en`) | Sustained discovery + Windows code signing |
 
 ---
 

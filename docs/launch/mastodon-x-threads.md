@@ -28,41 +28,63 @@ Repo & releases: https://github.com/pescrv/cq
 
 ---
 
-## 2. X / Twitter Launch Options
+## 2. X / Twitter Launch & 2-Week Video Drip Plan
 
-> **Target window:**
-> - **Option A (Recommended — "DecSIG-style" single-tweet + raw 35–45 s RF video):** Works even on a quiet weekend (e.g., **Sat Jan 2 / Sun Jan 3**) OR on **Tue Jan 5 / Tue Jan 12** at **14:30–15:00 CET**. On X, a 1-line factual post with a mesmerizing real RF waterfall video gets far higher bookmark/retweet velocity than a multi-tweet promo thread.
-> - **Option B (6-tweet technical thread):** Best paired with Show HN on **Tue Jan 12** (or Tue Jan 5) at **15:00 CET**.
+> **Why drip works:** You now have a **47 s cinema trailer (`cq-trailer.mp4`)** plus **5 standalone 16–25 s feature clips (`cq-1..5`)** in EN & ES. Post the trailer as a crisp 1-line DecSIG-style launch tweet, then drip one feature clip every 2–3 days!
+> **Files ready to upload (all 1920×1080, H.264 + AAC, ≤14 MB):**
+> - Hero Trailer (47 s, 14 MB): `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4`
+> - Thematic Clips (0.8–3.4 MB): `/mnt/data/cq/launch/clips/cq-{1..5}-{en,es}.mp4`
 
-### Option A — Single-Tweet Punch + 40 s Raw RF Video (Recommended)
+### Day 1 Hero Tweet (Ready TODAY Fri Jan 1 at 17:00–20:00 CET, or Tue Jan 5 at 14:30 CET)
+
+**Video to attach:** `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4` (47 s, 14 MB)
 
 **Copy (choose one — zero emojis, zero hype):**
 ```text
-CQ v0.1.0-alpha.1: single-binary Rust SDR engine + web/handheld workstation — 0-drop 4.5h soak, USB hot-replug recovery, ADS-B / Meteor LRPT / FT8 / LoRa (free, open source)
+CQ v0.1.0-alpha.1: single-binary Rust SDR engine + web workstation for RTL-SDR — 3 MB download, zero cloud, zero accounts (free, open source)
 
 https://github.com/pescrv/cq
 ```
-*(Or even shorter & cleaner:)*
+*(Or ultra-minimal DecSIG style:)*
 ```text
-CQ v0.1.0-alpha.1: single-binary Rust SDR engine + web UI for RTL-SDR (free, open source)
+CQ v0.1.0-alpha.1: single-binary Rust SDR receiver & web UI (free, open source)
 
 https://github.com/pescrv/cq
 ```
 
-**40-second raw video storyboard (start frame = full-screen live waterfall, NO logo intro!):**
-1. **0–5 s:** Full-screen live RTL-SDR Blog V4 waterfall + cursor-anchored wheel zoom & 3× Fs minimap drag (stops the scroll immediately).
-2. **5–15 s:** Live ADS-B aircraft appearing on Map + NFM/CTCSS audio/waterfall on local 70cm repeater.
-3. **15–25 s:** Real physical USB unplug & replug of the dongle → `serve` stays alive (`0` dropped blocks) and ADS-B resumes live.
-4. **25–35 s:** Meteor-M2 LRPT 221 composite image with `--tle` coastlines + `Field` mode (phone / ROG Ally Gamepad HUD).
-5. **35–40 s:** Clean terminal cut: `cq-sentinel doctor` + `cqradio.app` URL.
+**Immediate self-reply (only after posting, for people who want walkthrough + docs):**
+```text
+Site, docs & 4-minute walkthrough video (EN/ES): https://cqradio.app
 
-*(Put `https://cqradio.app` + the honest 3-tier verification summary in a single reply underneath if the post takes off.)*
+Everything is tagged by real-RF vs capture vs synthetic verification tier in the README. Standing on the shoulders of SDR++, SatDump, WSJT-X, Dire Wolf, Osmocom, RTL-SDR Blog & rtlsdr-nusb. 73 de EA4JGC
+```
 
 ---
 
-### Option B — Full 6-Tweet Technical Thread
+### Follow-Up Video Drips (Space 1 Clip Every 2–3 Days, 16:00–19:00 CET)
 
-> **Rule:** Put the video clip on **Tweet 1**, keep Tweet 1 punchy and visual.
+1. **Drip #1 (Sun Jan 3) — Aircraft / ADS-B (`cq-2-aviones-en.mp4`, 21 s, 2.0 MB):**
+   - **EN:** `Aircraft broadcast their position on 1090 MHz. A short antenna and an RTL-SDR put them on a map, with altitude, speed and heading. CQ, open source. (Real recording from Dublin.) https://cqradio.app`
+   - **ES:** `Los aviones emiten su posición en 1090 MHz. Con una antena corta y un RTL-SDR los ves en un mapa, con altura, velocidad y rumbo. CQ, código abierto. (Grabación real de Dublín.) https://cqradio.app/es/`
+2. **Drip #2 (Tue Jan 5 — Show HN day!) — Meteor-M2 Weather Satellites (`cq-3-meteor-en.mp4`, 25.5 s, 3.3 MB):**
+   - **EN:** `This picture of Earth came down from a Meteor-M weather satellite and was decoded by CQ. How it works today: record the pass, decode afterwards. A live picture is still to come. https://cqradio.app`
+   - **ES:** `Esta imagen de la Tierra bajó de un satélite meteorológico Meteor-M y la decodificó CQ. Hoy funciona así: grabas el pase y decodificas después. La imagen en directo aún está pendiente. https://cqradio.app/es/`
+3. **Drip #3 (Sat Jan 9) — Mobile / Remote Browser (`cq-4-movil-en.mp4`, 20.3 s, 1.3 MB):**
+   - **EN:** `Radio by the antenna, screen on your phone. cq-sentinel receives, CQ Studio opens in the browser. For remote use, go through a VPN. Alpha, not yet tested on a Raspberry Pi. https://cqradio.app`
+   - **ES:** `La radio junto a la antena, la pantalla en el móvil. cq-sentinel recibe y CQ Studio se abre en el navegador. Para usarlo a distancia, mejor por VPN. Alfa, aún sin probar en una Raspberry Pi. https://cqradio.app/es/`
+4. **Drip #4 (Tue Jan 12) — Local Repeaters (`cq-1-repetidores-en.mp4`, 24.4 s, 2.9 MB):**
+   - **EN:** `What's on your local repeaters? With an RTL-SDR USB stick and CQ: type the frequency, turn audio on, save the channel. Receive only, open source, alpha. (Simulated signal in the clip.) https://cqradio.app`
+   - **ES:** `¿Qué se oye en los repetidores de tu zona? Con un receptor USB RTL-SDR y CQ: escribes la frecuencia, activas el audio y guardas el canal. Solo recepción, código abierto, en alfa. (En el clip, señal simulada.) https://cqradio.app/es/`
+5. **Drip #5 (Thu Jan 14) — Satellite Pass Predictor (`cq-5-pases-en.mp4`, 16.5 s, 0.8 MB):**
+   - **EN:** `When does the weather satellite fly over you? One CQ command, or the Meteor tab in CQ Studio, lists the next passes with time and elevation. https://cqradio.app`
+   - **ES:** `¿Cuándo pasa el satélite meteorológico por encima de ti? Un comando de CQ, o la pestaña Meteor de CQ Studio, te da la lista de pases con hora y altura. https://cqradio.app/es/`
+
+---
+
+### Optional Alternative — Full 6-Tweet Technical Thread (If pairing with Show HN)
+
+> **Video for Tweet 1:** `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4`
+> **Video for Tweet 4:** `/mnt/data/cq/launch/clips/cq-4-movil-en.mp4`
 
 **1/6**
 I got tired of gluing together `rtl_tcp`, `ffmpeg`, `satdump`, `direwolf`, and Python scripts on a Raspberry Pi — only for one USB glitch to kill the whole station.

@@ -46,8 +46,9 @@ I'd love code review, DSP optimization ideas (especially Cortex-A53 / Raspberry 
 
 ## 2. `r/selfhosted` / `r/homelab`
 
-> **Target window:** Sunday, Jan 17, 2027 (or Sun Jan 10) at **16:00 CET / 10:00 EST**
-> **Angle:** Self-hosted headless Raspberry Pi / homelab radio receiver over LAN/Tailscale, ~9 MB RAM, zero cloud, optional MCP for local assistants.
+> **Target window:** Sunday, Jan 10, 2027 (or Sun Jan 17) at **16:00 CET / 10:00 EST**
+> **Angle:** Self-hosted headless receiver over LAN/VPN, ~9 MB RAM, zero cloud, optional MCP for local assistants.
+> **Media to attach:** Upload `/mnt/data/cq/launch/clips/cq-4-movil-en.mp4` (20.3 s, 1.3 MB — "Radio by the antenna, screen on your phone") or `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4` (47 s, 14 MB)!
 
 **Title:** `CQ: Self-hosted, single-binary Rust SDR server + web UI for tracking aircraft, weather satellites, and radio from a $30 USB dongle (~9 MB RAM, zero cloud)`
 

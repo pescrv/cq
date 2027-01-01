@@ -3,7 +3,9 @@
 > **Target window:**
 > - **`r/RTLSDR`**: Thursday, Jan 14, 2027 (or Thu Jan 7) at **15:30 CET / 09:30 EST**
 > - **`r/SDR`**: Saturday, Jan 16, 2027 (or Sat Jan 9) at **15:00 CET / 09:00 EST** (different angle/framing, not a blind copy-paste)
-> **Media to attach:** 1 real photo of your RTL-SDR Blog V4 + antenna, OR the 25–30 s live hardware capture clip (plug-in → `doctor` → live ADS-B / waterfall in CQ Studio).
+> **Media to attach (ready to upload):**
+> - **`r/RTLSDR`:** Upload `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4` (47 s, 14 MB) natively as Reddit video, OR `/mnt/data/cq/launch/clips/cq-2-aviones-en.mp4` (21 s, real Dublin ADS-B recording). Link the full 4m 43s walkthrough (`https://cqradio.app/assets/video/cq-howto-en.mp4`) in the post body!
+> - **`r/SDR`:** Upload `/mnt/data/cq/launch/clips/cq-3-meteor-en.mp4` (25.5 s, 3.3 MB) or `/mnt/data/cq/artifacts/social/meteor-n2-4-formandose-en.gif` (4.6 MB).
 
 ---
 
@@ -23,7 +25,7 @@ So I built **CQ** (`v0.1.0-alpha.1`), now public under `AGPL-3.0-or-later` (`cq-
 - **Website & docs:** https://cqradio.app
 - **Downloads (`.deb`, `.rpm`, Linux/macOS arm64/Windows x64 + `SHA256SUMS`):** https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1
 
-*(Attach real RTL-SDR Blog V4 capture clip / photo here — or note explicitly if showing CQ Studio screenshots from `--device sim`.)*
+- **47 s trailer & 4m 43s walkthrough:** https://cqradio.app/assets/video/cq-trailer.mp4 · https://cqradio.app/assets/video/cq-howto-en.mp4
 
 ### What's inside
 - **One native Rust binary (`cq-sentinel`, ~3 MB compressed):** `doctor`, `spectrum`, `scan`, `tune`, `weak`, `decode`, `sat`, `record` (SigMF v1.0.0), `watch`, `serve`, and optional RX-only `mcp`. Zero Python/ffmpeg/OpenGL dependencies.
