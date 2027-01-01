@@ -22,9 +22,9 @@
   var modePillsWrap = document.querySelector(".mode-pills");
   var modePills = Array.prototype.slice.call(document.querySelectorAll(".mode-pill"));
   var modeCaps = Array.prototype.slice.call(document.querySelectorAll(".morph-cap"));
-  var imgFull = document.querySelector(".morph-img-full");
   var imgSimple = document.querySelector(".morph-img-simple");
   var imgField = document.querySelector(".morph-img-field");
+  var morphNeedle = document.querySelector(".morph-needle");
 
   // Reduced motion or ultra-short viewport: keep exploded/morph stages clean & static.
   // Desktop and mobile both get the interactive scroll-driven 3D scenes.
@@ -34,6 +34,11 @@
 
   function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
   function clampSigned(v) { return v < -1 ? -1 : v > 1 ? 1 : v; }
+  // Flat across the reading zone, easing in only towards the viewport edges.
+  function edgeTilt(v, zone) {
+    var a = Math.abs(v);
+    return a <= zone ? 0 : (v < 0 ? -1 : 1) * ease(clamp((a - zone) / (1 - zone)));
+  }
   function clampRange(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
   function lerp(a, b, t) { return a + (b - a) * t; }
   function ease(t) { return t * t * (3 - 2 * t); }
@@ -48,8 +53,8 @@
   var CAM_OVERVIEW = { x: 0, y: 0, s: 1.0, rx: 48, rz: -30 };
   var STEP_CAMERAS = {
     spectrum:  { x: 2.5,  y: 1.0,  s: 1.18, rx: 22, rz: -10 },
-    bandplan:  { x: 2.0,  y: 13.5, s: 1.24, rx: 19, rz: -7 },
-    inspector: { x: -5.5, y: 1.0,  s: 1.20, rx: 19, rz: -7 },
+    bandplan:  { x: 5.0,  y: 14.0, s: 1.34, rx: 17, rz: -6 },
+    inspector: { x: -2.0, y: 1.0,  s: 1.20, rx: 17, rz: -6 },
     decoders:  { x: 1.0,  y: 1.5,  s: 1.18, rx: 17, rz: -6 }
   };
 
@@ -64,6 +69,28 @@
     camT.s = mobile ? 1 + (base.s - 1) * 0.38 : base.s;
     camT.rx = base.rx;
     camT.rz = base.rz;
+  }
+
+  var camV = { x: 0, y: 0, s: 0, rx: 0, rz: 0 };
+  var CAM_EPS = { x: 0.01, y: 0.01, s: 0.0005, rx: 0.02, rz: 0.02 };
+  var CAM_OMEGA = 7.5;
+
+  function stepCamera(dt) {
+    var moving = false;
+    var decay = Math.exp(-CAM_OMEGA * dt);
+    Object.keys(cam).forEach(function (a) {
+      var d = cam[a] - camT[a];
+      var c = camV[a] + CAM_OMEGA * d;
+      cam[a] = camT[a] + (d + c * dt) * decay;
+      camV[a] = (camV[a] - CAM_OMEGA * c * dt) * decay;
+      if (Math.abs(cam[a] - camT[a]) < CAM_EPS[a] && Math.abs(camV[a]) < CAM_EPS[a] * 4) {
+        cam[a] = camT[a];
+        camV[a] = 0;
+      } else {
+        moving = true;
+      }
+    });
+    return moving;
   }
 
   function writeCamera() {
@@ -160,19 +187,16 @@
       modePillsWrap.style.setProperty("--mode-pos", modePos.toFixed(4));
     }
 
-    // Smooth z-stacked screenshot crossfades (zero dark dip between modes)
-    if (imgFull) {
-      imgFull.style.opacity = (1 - smoothstep(0.0, 0.55, t12)).toFixed(4);
-    }
-    if (imgSimple) {
-      imgSimple.style.opacity = (t01 * (1 - smoothstep(0.50, 0.92, t12))).toFixed(4);
-    }
-    if (imgField) {
-      var fieldOp = smoothstep(0.14, 0.80, t12);
-      imgField.style.opacity = fieldOp.toFixed(4);
-      imgField.style.transform = isStatic
-        ? "none"
-        : "scale(" + (1 + (1 - t12) * 0.045).toFixed(4) + ")";
+    // The amber needle sweeps across the glass and wipes in the next layout, so two
+    // screenshots are never blended into an unreadable double exposure.
+    var wipeSimple = t01;
+    var wipeField = smoothstep(0.3, 0.95, t12);
+    var sweep = wipeField > 0 ? wipeField : wipeSimple;
+    if (imgSimple) imgSimple.style.clipPath = "inset(0 " + ((1 - wipeSimple) * 100).toFixed(3) + "% 0 0)";
+    if (imgField) imgField.style.clipPath = "inset(0 " + ((1 - wipeField) * 100).toFixed(3) + "% 0 0)";
+    if (morphNeedle) {
+      morphNeedle.style.transform = "translate3d(" + (sweep * (w - inset * 2)).toFixed(2) + "px,0,0)";
+      morphNeedle.style.opacity = isStatic ? "0" : clamp(Math.sin(Math.PI * sweep) * 2.4).toFixed(3);
     }
 
     // Subtle 3D titanium smartphone tilt, side-edge extrusion, and specular sheen
@@ -187,11 +211,7 @@
     morphFrame.style.setProperty("--m-sy", clampRange(24 - rx * 1.8, 8, 92).toFixed(2) + "%");
     morphFrame.style.setProperty("--m-hover", isStatic ? "0" : mHoverMix.toFixed(4));
 
-    var idx = t12 > 0.5 ? 2 : (t01 > 0.5 ? 1 : 0);
-    setModeUi(idx);
-    modePills.forEach(function (b, n) {
-      b.classList.toggle("on", Math.abs(modePos - n) < 0.36);
-    });
+    setModeUi(t12 > 0.5 ? 2 : (t01 > 0.5 ? 1 : 0));
   }
 
   // Hero subtle 3D tilt state
@@ -262,8 +282,8 @@
       var srect = storyVisual.getBoundingClientRect();
       var vh = Math.max(1, window.innerHeight);
       var sprog = clampSigned(((srect.top + srect.height * 0.5) - vh * 0.5) / (vh * 0.85));
-      storyTargetSy = sprog * 16;
-      storyTargetSs = 1.018 - Math.abs(sprog) * 0.036;
+      storyTargetSy = sprog * 14;
+      storyTargetSs = 1 - Math.abs(sprog) * 0.03;
       if (!storyHover) {
         storyTargetRx = sprog * 2.2;
         storyTargetRy = 0;
@@ -290,19 +310,9 @@
       var at = (current - OPEN_END) / (1 - OPEN_END);
       setActive(at < 0 ? -1 : Math.min(steps.length - 1, Math.floor(at * steps.length)));
 
-      // Smoothly damp the 3D camera rig in sync with the RAF loop (zero CSS transition fight)
-      cam.x += (camT.x - cam.x) * kCam;
-      cam.y += (camT.y - cam.y) * kCam;
-      cam.s += (camT.s - cam.s) * kCam;
-      cam.rx += (camT.rx - cam.rx) * kCam;
-      cam.rz += (camT.rz - cam.rz) * kCam;
-
-      if (Math.abs(camT.x - cam.x) < 0.01) cam.x = camT.x; else needMore = true;
-      if (Math.abs(camT.y - cam.y) < 0.01) cam.y = camT.y; else needMore = true;
-      if (Math.abs(camT.s - cam.s) < 0.0005) cam.s = camT.s; else needMore = true;
-      if (Math.abs(camT.rx - cam.rx) < 0.02) cam.rx = camT.rx; else needMore = true;
-      if (Math.abs(camT.rz - cam.rz) < 0.02) cam.rz = camT.rz; else needMore = true;
-
+      // Critically damped spring: velocity is continuous, so every step change eases
+      // in as well as out and a fast scroll simply redirects the move mid-flight.
+      if (stepCamera(dt / 1000)) needMore = true;
       writeCamera();
     }
 
@@ -450,8 +460,8 @@
       var nx = (e.clientX - rect.left) / rect.width - 0.5;
       var ny = (e.clientY - rect.top) / rect.height - 0.5;
       storyHover = true;
-      storyTargetRx = -ny * 8.5;
-      storyTargetRy = nx * 10.5;
+      storyTargetRx = -ny * 6;
+      storyTargetRy = nx * 8;
       storyArt.style.setProperty("--mx", ((nx + 0.5) * 100).toFixed(1) + "%");
       storyArt.style.setProperty("--my", ((ny + 0.5) * 100).toFixed(1) + "%");
       storyVisual.classList.add("is-hover");
@@ -478,18 +488,26 @@
   // Progressive copy-to-clipboard for Quick Start terminal cards (supports localized data-copied).
   var copyButtons = Array.prototype.slice.call(document.querySelectorAll(".qs-copy"));
   copyButtons.forEach(function (btn) {
-    var defaultLabel = btn.getAttribute("data-copy-label") || btn.textContent || "Copy";
-    var copiedLabel = btn.getAttribute("data-copied") || "Copied";
+    var idleText = btn.textContent.trim() || "Copy";
+    var doneText = btn.getAttribute("data-copied") || "Copied";
+    var ariaLabel = btn.getAttribute("aria-label") || idleText;
+    var resetTimer = 0;
+    // Both labels share one grid cell, so the pill keeps its width while they swap.
+    btn.innerHTML = '<span class="qs-copy-idle"></span><span class="qs-copy-done">' +
+      '<svg viewBox="0 0 12 12" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 6.5 4.6 9.5 10.5 2.8"/></svg><em></em></span>';
+    btn.querySelector(".qs-copy-idle").textContent = idleText;
+    btn.querySelector("em").textContent = doneText;
     btn.addEventListener("click", function () {
       var text = btn.getAttribute("data-copy") || "";
       if (!text) return;
       var finish = function () {
-        btn.textContent = copiedLabel;
         btn.classList.add("is-copied");
-        window.setTimeout(function () {
-          btn.textContent = defaultLabel;
+        btn.setAttribute("aria-label", doneText);
+        window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(function () {
           btn.classList.remove("is-copied");
-        }, 1600);
+          btn.setAttribute("aria-label", ariaLabel);
+        }, 1800);
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(finish, function () {});
@@ -516,11 +534,11 @@
   var blockWrap = document.querySelector(".download-art");
   var blockImg = blockWrap ? blockWrap.querySelector("img") : null;
   var themesImg = document.querySelector(".themes img");
-  var tiltCards = Array.prototype.slice.call(document.querySelectorAll(".mode-card, .sentinel-card, .qs-card"));
+  var tiltCards = Array.prototype.slice.call(document.querySelectorAll(".qs-card"));
 
   var blockState = { rx: 4, ry: -6, y: 0, s: 1, trx: 4, try: -6, ty: 0, ts: 1, hover: false };
-  var cardStates = tiltCards.map(function (el, idx) {
-    return { el: el, col: idx % 3, rx: 0, ry: 0, y: 0, trx: 0, try: 0, ty: 0, hover: false };
+  var cardStates = tiltCards.map(function (el) {
+    return { el: el, rx: 0, ry: 0, y: 0, trx: 0, try: 0, ty: 0 };
   });
 
   var extraTicking = false;
@@ -583,11 +601,10 @@
     cardStates.forEach(function (c) {
       var cr = c.el.getBoundingClientRect();
       var cprog = clampSigned(((cr.top + cr.height * 0.5) - vh * 0.5) / (vh * 0.9));
-      c.ty = cprog * (10 + c.col * 6);
-      if (!c.hover) {
-        c.trx = cprog * 5.2;
-        c.try = (c.col - 1) * (-cprog * 3.8);
-      }
+      var edge = edgeTilt(cprog, 0.62);
+      c.ty = edge * 18;
+      c.trx = edge * 7;
+      c.try = 0;
       c.rx += (c.trx - c.rx) * k;
       c.ry += (c.try - c.ry) * k;
       c.y += (c.ty - c.y) * k;
@@ -626,29 +643,26 @@
     });
   }
 
+  // Pointer-tracked light on hairline panels (painted by CSS from --gx/--gy).
   if (finePointer.matches) {
-    cardStates.forEach(function (c) {
-      c.el.addEventListener("pointermove", function (e) {
-        if (reduceMotion.matches || window.innerWidth <= 900) return;
-        var r = c.el.getBoundingClientRect();
-        var nx = (e.clientX - r.left) / Math.max(1, r.width) - 0.5;
-        var ny = (e.clientY - r.top) / Math.max(1, r.height) - 0.5;
-        c.hover = true;
-        c.trx = -ny * 10;
-        c.try = nx * 12;
-        c.el.classList.add("is-hover");
-        requestExtra();
-      });
-      c.el.addEventListener("pointerleave", function () {
-        c.hover = false;
-        c.el.classList.remove("is-hover");
-        requestExtra();
-      });
+    Array.prototype.slice.call(document.querySelectorAll(".sentinel-pill, .qs-card")).forEach(function (el) {
+      el.addEventListener("pointermove", function (e) {
+        var r = el.getBoundingClientRect();
+        el.style.setProperty("--gx", (e.clientX - r.left).toFixed(0) + "px");
+        el.style.setProperty("--gy", (e.clientY - r.top).toFixed(0) + "px");
+      }, { passive: true });
     });
   }
 
   window.addEventListener("scroll", requestExtra, { passive: true });
   window.addEventListener("resize", requestExtra);
+
+  // Docs on phones: bring the current guide into view inside the swipeable row.
+  var docChip = document.querySelector('.docs-sidebar h4:first-child + ul a[aria-current="page"]');
+  if (docChip) {
+    var docRow = docChip.parentNode.parentNode;
+    docRow.scrollLeft = docChip.offsetLeft - docRow.offsetLeft - 20;
+  }
 
   setMode();
   requestExtra();
