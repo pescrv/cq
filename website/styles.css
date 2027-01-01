@@ -984,7 +984,7 @@ main {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: clamp(18px, 2.4vw, 32px);
+  gap: clamp(16px, 1.6vw, 24px);
 }
 
 .js .modes-pin {
@@ -992,7 +992,7 @@ main {
   top: 0;
   height: 100vh;
   height: 100svh;
-  padding: calc(var(--bar) + 28px) var(--gut) 28px;
+  padding: calc(var(--bar) + 24px) var(--gut) 18px;
   justify-content: center;
   overflow: clip;
 }
@@ -1082,7 +1082,7 @@ main {
   justify-content: center;
   min-height: 0;
   flex: 1 1 auto;
-  max-height: min(64vh, 600px);
+  max-height: min(74vh, 720px);
 }
 
 .morph-rig {
@@ -1103,10 +1103,9 @@ main {
   --m-ry: 0deg;
   --m-edge-x: 0px;
   --m-edge-y: 0px;
-  --m-sx: 32%;
-  --m-sy: 24%;
   --m-sheen-x: 38%;
   --m-hover: 0;
+  --pu: 0.67px;
   position: relative;
   width: var(--m-w);
   height: var(--m-h);
@@ -1120,154 +1119,101 @@ main {
     0 0 90px rgba(120, 160, 190, calc(0.07 + var(--phone) * 0.05));
 }
 
-/* 3D extruded titanium side-wall that reveals thickness as the smartphone tilts */
+/* Side wall of the phone: only shows while the body is turned. */
 .morph-edge {
   position: absolute;
-  inset: -1px;
+  inset: 0;
   border-radius: inherit;
-  transform: translate3d(var(--m-edge-x), var(--m-edge-y), -8px);
-  background: linear-gradient(
-    155deg,
-    #6d7684 0%,
-    #323842 22%,
-    #1c2026 52%,
-    #5c6573 78%,
-    #252a32 100%
-  );
-  box-shadow:
-    inset 0 0 0 1px rgba(220, 230, 245, 0.24),
-    0 24px 60px rgba(0, 0, 0, 0.85);
+  transform: translate3d(var(--m-edge-x), var(--m-edge-y), -6px);
+  background: linear-gradient(90deg, #4b525d, #1b1f25 12%, #15181d 88%, #565e6a);
   opacity: var(--phone);
   pointer-events: none;
 }
 
-/* Multi-layer machined titanium outer bezel */
+/* Front of the phone: a rounded metal band, then an even black border around the glass. */
 .morph-bezel {
   position: absolute;
   inset: 0;
   border-radius: inherit;
   background: linear-gradient(
-    142deg,
-    #8d96a6 0%,
-    #4c5360 14%,
-    #232830 34%,
-    #67707e 54%,
-    #272c35 74%,
-    #7e8796 90%,
-    #3d434e 100%
+    160deg,
+    #b4bcc8 0%,
+    #6c7582 9%,
+    #454c57 30%,
+    #353b44 55%,
+    #59616d 82%,
+    #98a1ae 100%
   );
   box-shadow:
-    inset 0 1.2px 0.8px rgba(255, 255, 255, 0.44),
-    inset 0 -1.2px 1px rgba(0, 0, 0, 0.78),
-    inset 0 0 0 1.5px rgba(235, 242, 255, 0.15),
-    0 0 0 1px rgba(175, 186, 202, 0.34),
-    0 30px 76px rgba(0, 0, 0, 0.9);
+    inset 0 0 1px 0.5px rgba(255, 255, 255, 0.34),
+    0 0 0 0.5px #000,
+    0 36px 70px -18px rgba(0, 0, 0, 0.9);
   opacity: var(--phone);
   pointer-events: none;
 }
 
+.morph-bezel::before,
 .morph-bezel::after {
   content: "";
   position: absolute;
-  inset: 2.5px;
-  border-radius: calc(var(--m-r) - 2.5px);
-  background: #07090c;
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
-    0 0 0 0.75px rgba(0, 0, 0, 0.86);
+  border-radius: calc(var(--m-r) - 3px);
+  inset: 3px;
 }
 
-/* Machined titanium side hardware buttons */
+/* Antenna breaks in the band. */
+.morph-bezel::before {
+  inset: 0;
+  border-radius: inherit;
+  background:
+    linear-gradient(#14171b, #14171b) 0 13% / 100% 3px no-repeat,
+    linear-gradient(#14171b, #14171b) 0 87% / 100% 3px no-repeat;
+  opacity: 0.6;
+}
+
+.morph-bezel::after {
+  background: #020203;
+  box-shadow:
+    0 0 0 0.75px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 0.75px rgba(255, 255, 255, 0.09);
+}
+
+/* Volume on the left, power on the right, sitting half inside the band. */
 .morph-btn {
   position: absolute;
-  width: 3px;
-  background: linear-gradient(180deg, #9aa4b4 0%, #565e6b 32%, #292e37 68%, #77808f 100%);
+  width: 4px;
+  background: linear-gradient(180deg, #a6afbb 0%, #59616c 7%, #4a515c 90%, #20242a 100%);
   opacity: var(--phone);
   pointer-events: none;
-  box-shadow:
-    0 0 0 0.5px rgba(0, 0, 0, 0.72),
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.45);
+  box-shadow: 0 0 0 0.5px #000;
 }
 
-.morph-btn-action {
-  left: -3px;
-  top: 16.5%;
-  height: 4.2%;
-  border-radius: 2px 0 0 2px;
-  transform: translate3d(calc((1 - var(--phone)) * 3px), 0, -2px);
-}
-
-.morph-btn-vol-up {
-  left: -3px;
-  top: 23.5%;
-  height: 8.6%;
-  border-radius: 2px 0 0 2px;
-  transform: translate3d(calc((1 - var(--phone)) * 3px), 0, -2px);
-}
-
+.morph-btn-vol-up,
 .morph-btn-vol-down {
-  left: -3px;
-  top: 34.2%;
-  height: 8.6%;
+  left: -2.5px;
+  height: 8%;
   border-radius: 2px 0 0 2px;
-  transform: translate3d(calc((1 - var(--phone)) * 3px), 0, -2px);
 }
+
+.morph-btn-vol-up { top: 20%; }
+.morph-btn-vol-down { top: 29.5%; }
 
 .morph-btn-power {
-  right: -3px;
-  top: 26.8%;
-  height: 12.6%;
+  right: -2.5px;
+  top: 24%;
+  height: 11.5%;
   border-radius: 0 2px 2px 0;
-  transform: translate3d(calc((1 - var(--phone)) * -3px), 0, -2px);
 }
 
 /* Inner OLED glass screen */
 .morph-screen {
   position: absolute;
   inset: var(--m-inset);
-  border-radius: calc(var(--m-r) - var(--m-inset) * 0.85);
+  border-radius: calc(var(--m-r) - var(--m-inset));
   overflow: hidden;
   background: #14181d;
   transform: translateZ(1px);
 }
 
-/* Dynamic Island pill + subtle front camera lens optic */
-.morph-island {
-  position: absolute;
-  top: 7px;
-  left: 50%;
-  width: 74px;
-  height: 20px;
-  border-radius: 999px;
-  background: #020305;
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
-    0 2px 6px rgba(0, 0, 0, 0.72);
-  transform: translateX(-50%) scale(calc(0.55 + 0.45 * var(--phone)));
-  opacity: var(--phone);
-  z-index: 6;
-  pointer-events: none;
-}
-
-.morph-lens {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  transform: translateY(-50%);
-  background: radial-gradient(
-    circle at 34% 30%,
-    rgba(155, 198, 255, 0.8) 0%,
-    rgba(62, 102, 180, 0.56) 32%,
-    rgba(18, 30, 56, 0.92) 64%,
-    #03050a 100%
-  );
-  box-shadow:
-    inset 0 0 0 1px rgba(130, 165, 225, 0.28),
-    0 0 4px rgba(90, 140, 220, 0.22);
-}
 
 .morph-img {
   position: absolute;
@@ -1281,10 +1227,67 @@ main {
 
 .morph-img-full { z-index: 1; }
 .morph-img-simple { z-index: 2; }
+.morph-img-field { z-index: 3; }
+
+/* The phone's screen: 390 x 844 units of --pu. Status bar and gesture bar belong to the
+   phone; the 390 x 776 between them is a real capture of CQ Studio at that viewport. */
 .morph-img-field {
-  z-index: 3;
-  padding-top: calc(var(--phone) * 26px);
-  background: #0b0f14;
+  display: flex;
+  flex-direction: column;
+  background: #14181f;
+}
+
+.morph-img-field > img {
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 0;
+  object-fit: cover;
+  object-position: top center;
+}
+
+.ph-status {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: calc(var(--pu) * 44);
+  padding: calc(var(--pu) * 4) calc(var(--pu) * 26) 0 calc(var(--pu) * 32);
+  color: #f4f6f8;
+}
+
+.ph-time {
+  font: 600 calc(var(--pu) * 16)/1 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.ph-status svg {
+  width: calc(var(--pu) * 68);
+  height: auto;
+}
+
+/* Camera hole with a faint lens reflection. */
+.ph-cam {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--pu) * 12);
+  width: calc(var(--pu) * 23);
+  height: calc(var(--pu) * 23);
+  margin-left: calc(var(--pu) * -11.5);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 38% 34%, rgba(190, 215, 255, 0.85) 0 4%, transparent 9%),
+    radial-gradient(circle at 60% 64%, rgba(96, 120, 200, 0.5) 0, transparent 20%),
+    radial-gradient(circle, #10172a 0 24%, #05070c 40%, #000 62%);
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+}
+
+.ph-home {
+  flex: none;
+  height: calc(var(--pu) * 24);
+  background: linear-gradient(#e8ebef, #e8ebef) 50% 46% / calc(var(--pu) * 132) max(2px, calc(var(--pu) * 4.5)) no-repeat;
+  -webkit-mask: radial-gradient(#000, #000);
+  mask: radial-gradient(#000, #000);
 }
 
 .morph-img-simple,
@@ -1304,31 +1307,22 @@ main {
   pointer-events: none;
 }
 
-/* Subtle diagonal glass reflection sheen over the display */
+/* Glass: one soft-edged window reflection across the upper right, kept faint over the UI. */
 .morph-sheen {
   position: absolute;
   inset: 0;
   z-index: 5;
   pointer-events: none;
-  mix-blend-mode: screen;
-  background:
-    linear-gradient(
-      118deg,
-      transparent 18%,
-      rgba(255, 255, 255, 0.03) 34%,
-      rgba(255, 255, 255, 0.14) 44%,
-      rgba(210, 232, 255, 0.06) 51%,
-      transparent 64%
-    ),
-    radial-gradient(
-      72% 54% at var(--m-sx) var(--m-sy),
-      rgba(255, 255, 255, 0.09) 0%,
-      rgba(232, 156, 48, 0.035) 45%,
-      transparent 74%
-    );
-  background-size: 210% 100%, 100% 100%;
-  background-position: var(--m-sheen-x) 0, 0 0;
-  opacity: calc(var(--phone) * 0.92 + var(--m-hover) * 0.24);
+  border-radius: inherit;
+  background: linear-gradient(
+    116deg,
+    transparent calc(var(--m-sheen-x) + 12%),
+    rgba(255, 255, 255, 0.035) calc(var(--m-sheen-x) + 12.6%),
+    rgba(255, 255, 255, 0.07) calc(var(--m-sheen-x) + 40%),
+    transparent calc(var(--m-sheen-x) + 40.6%)
+  );
+  box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.05);
+  opacity: var(--phone);
 }
 
 /* Grounding on pure black: a faint pool of light with a dark contact core. */
@@ -1404,19 +1398,6 @@ main {
   }
   .morph-rig {
     padding-bottom: 18px;
-  }
-  .morph-island {
-    width: 64px;
-    height: 17px;
-    top: 6px;
-  }
-  .morph-lens {
-    width: 8px;
-    height: 8px;
-    right: 5px;
-  }
-  .morph-img-field {
-    padding-top: calc(var(--phone) * 23px);
   }
   .morph-captions {
     text-align: left;
@@ -1536,9 +1517,12 @@ main {
   width: 100%;
 }
 
-/* 6. CQ Sentinel Spotlight */
+/* CQ Sentinel: receiver -> cq-sentinel -> four ways to use it, each with a real session. */
 .sentinel {
+  --wire: #5eead4;
   padding: var(--section) var(--gut) 0;
+  /* Header links land on the heading, not on the padding above it. */
+  scroll-margin-top: calc(44px - var(--section));
   background: #000;
 }
 
@@ -1553,82 +1537,375 @@ main {
   color: var(--dim);
   font-size: clamp(17px, 1.35vw, 21px);
   line-height: 1.48;
+  text-wrap: balance;
+}
+
+.sn-flow {
+  display: grid;
+  --src: 280px;
+  grid-template-columns: var(--src) minmax(28px, 1fr) minmax(250px, 300px) minmax(48px, 1.4fr) minmax(0, 480px);
+  align-items: center;
+  margin-top: clamp(36px, 3.6vw, 56px);
+}
+
+.sn-src {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.sn-src text {
+  fill: var(--dim);
+  font: 500 14px var(--sans);
+}
+
+.sn-wire {
+  height: 2px;
+  /* Starts at the dongle's USB plug: x 261 of 280, y 240 of 320 in the drawing. */
+  margin-left: calc(var(--src) * -0.068);
+  transform: translateY(calc(var(--src) * 0.2857));
+  background: repeating-linear-gradient(90deg, var(--wire) 0 4px, transparent 4px 14px);
+  opacity: 0.75;
+}
+
+.sn-wire-out {
+  display: none;
+}
+
+.sn-hub {
+  position: relative;
+  padding: 18px 22px 22px;
+  border: 1px solid rgba(232, 156, 48, 0.5);
+  border-radius: 20px;
+  background:
+    radial-gradient(120% 70% at 50% 0%, rgba(232, 156, 48, 0.13), transparent 70%),
+    var(--panel);
+  box-shadow: 0 0 80px -12px rgba(232, 156, 48, 0.24);
+}
+
+.sn-hub svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.sn-hub h3 {
+  margin-top: 14px;
+  font: 600 22px/1.2 var(--mono);
+  letter-spacing: -0.03em;
+}
+
+.sn-hub p {
+  margin-top: 6px;
+  color: var(--dim);
+  font-size: 15px;
+  line-height: 1.42;
   text-wrap: pretty;
 }
 
-.sentinel-grid {
+.sn-hub ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--amber);
+  font: 500 12.5px/1.5 var(--mono);
+}
+
+.sn-fan {
+  width: 100%;
+  /* Follows the row's height instead of setting it. */
+  height: 0;
+  min-height: 100%;
+}
+
+.sn-w {
+  vector-effect: non-scaling-stroke;
+  stroke: rgba(255, 255, 255, 0.42);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 10;
+  transition: stroke 0.35s;
+}
+
+.sn-w.on {
+  stroke: var(--amber);
+  stroke-width: 2;
+}
+
+.sn-outs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1px;
-  margin-top: clamp(40px, 4.2vw, 64px);
-  overflow: hidden;
+  grid-auto-rows: 1fr;
+  gap: 10px;
+}
+
+.sn-out {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  width: 100%;
+  min-height: 88px;
+  padding: 12px 18px;
   border: 1px solid var(--line);
-  border-radius: 18px;
-  background: var(--line);
-}
-
-.sentinel-pill {
-  position: relative;
-  padding: clamp(24px, 2.5vw, 38px);
+  border-radius: 14px;
   background: #000;
+  color: var(--dim);
+  font: 400 15px/1.4 var(--sans);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.3s, background 0.3s, color 0.3s;
 }
 
-/* Pointer-tracked light: --gx/--gy are written by app.js on fine pointers only. */
-.sentinel-pill::before,
-.qs-card::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: radial-gradient(420px circle at var(--gx, 50%) var(--gy, 0%), rgba(232, 156, 48, 0.085), transparent 70%);
+.sn-out:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.sn-out strong {
+  display: block;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+}
+
+.sn-out-text > span {
+  display: block;
+  text-wrap: balance;
+}
+
+.sn-out code {
+  color: var(--faint);
+  font-size: 12.5px;
+}
+
+.has-tabs .sn-out.on {
+  border-color: rgba(232, 156, 48, 0.62);
+  background: rgba(232, 156, 48, 0.07);
+}
+
+.has-tabs .sn-out.on svg,
+.has-tabs .sn-out.on code {
+  color: var(--amber);
+}
+
+.sn-panels {
+  display: grid;
+  gap: 28px;
+  margin-top: 28px;
+}
+
+.sn-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 3.5fr) minmax(0, 8.5fr);
+  gap: 20px clamp(24px, 3vw, 48px);
+  align-items: start;
+}
+
+/* Panels share one cell, so switching never moves the page. */
+.has-tabs .sn-panel {
+  grid-area: 1 / 1;
+  visibility: hidden;
   opacity: 0;
-  transition: opacity 0.5s ease;
-  pointer-events: none;
+  transition: opacity 0.3s;
 }
 
-.sentinel-pill:hover::before,
-.qs-card:hover::before {
+.has-tabs .sn-panel.on {
+  visibility: visible;
   opacity: 1;
 }
 
-.sentinel-pill > *,
-.qs-card > * {
-  position: relative;
+.sn-about {
+  padding-top: 18px;
 }
 
-.sentinel-pill-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 10px;
-}
-
-.sentinel-tag {
-  font-size: clamp(19px, 1.5vw, 23px);
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  line-height: 1.3;
-  color: var(--ink);
-}
-
-.sentinel-meta {
-  font-family: var(--mono);
-  font-size: 12.5px;
-  color: var(--amber);
-  white-space: nowrap;
-}
-
-.sentinel-pill p {
-  max-width: 52ch;
+.sn-about p:first-child {
   color: var(--dim);
-  font-size: clamp(16px, 1.16vw, 18px);
-  line-height: 1.55;
+  font-size: 17px;
+  line-height: 1.5;
   text-wrap: pretty;
 }
 
+.sn-about code {
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.sn-about .note {
+  margin-top: 16px;
+}
+
+.sn-panel .sn-term {
+  margin: 0;
+  padding: 18px 22px;
+  overflow-x: auto;
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+
+.sn-term code {
+  display: block;
+  color: #8d97a5;
+  font: 400 13px/1.62 var(--mono);
+  /* Flags and URLs have to read exactly as they are typed. */
+  font-variant-ligatures: none;
+}
+
+.sn-term .ln {
+  display: block;
+  min-height: 1.62em;
+  padding-left: 2ch;
+  text-indent: -2ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sn-term b {
+  color: #d5dbe3;
+  font-weight: 400;
+}
+
+.sn-term .cmd {
+  color: var(--ink);
+}
+
+.sn-term .rem {
+  color: #6f7a88;
+}
+
+.sn-term .ln:not(:first-child).rem,
+.sn-term .ln.gap {
+  margin-top: 0.9em;
+}
+
 .sentinel-note {
-  margin-top: 24px;
+  margin-top: 22px;
+  text-wrap: pretty;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sn-w { animation: sn-run 1.4s linear infinite; }
+  .sn-wire { animation: sn-run-x 1.4s linear infinite; }
+  .sn-led { animation: story-pi-core 2.9s ease-in-out infinite; }
+  .sn-rf path { animation: sn-rf 2.4s ease-in infinite; }
+  .sn-rf path:nth-child(2) { animation-delay: -0.4s; }
+  .sn-rf path:nth-child(3) { animation-delay: -0.8s; }
+
+  @keyframes sn-run { to { stroke-dashoffset: -28; } }
+  @keyframes sn-run-x { to { background-position: 28px 0; } }
+  @keyframes sn-run-y { to { background-position: 0 28px; } }
+  @keyframes sn-rf { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+}
+
+@media (min-width: 901px) and (max-width: 1180px) {
+  .sn-flow {
+    --src: 180px;
+    grid-template-columns: var(--src) 24px 240px 48px minmax(0, 1fr);
+  }
+
+  .sn-out code {
+    display: none;
+  }
+
+  .sn-out {
+    grid-template-columns: 32px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .sentinel-head {
+    grid-template-columns: 1fr;
+  }
+
+  .sn-flow {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    margin-top: 24px;
+  }
+
+  .sn-src {
+    width: 220px;
+  }
+
+  .sn-wire {
+    align-self: auto;
+    width: 2px;
+    height: 30px;
+    margin: 0;
+    transform: none;
+    background: repeating-linear-gradient(180deg, var(--wire) 0 4px, transparent 4px 14px);
+  }
+
+  .sn-wire-out {
+    display: block;
+    --wire: var(--amber);
+  }
+
+  .sn-fan {
+    display: none;
+  }
+
+  .sn-hub {
+    width: 100%;
+    max-width: 420px;
+  }
+
+  .sn-hub svg {
+    max-width: 200px;
+    margin: 0 auto;
+  }
+
+  .sn-outs {
+    width: 100%;
+    grid-auto-rows: auto;
+    gap: 8px;
+  }
+
+  .sn-out {
+    min-height: 72px;
+    padding: 11px 14px;
+    gap: 14px;
+  }
+
+  .sn-panels {
+    margin-top: 20px;
+  }
+
+  .sn-panel {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  /* One column: heights differ too much to share a cell. */
+  .has-tabs .sn-panel {
+    display: none;
+  }
+
+  .has-tabs .sn-panel.on {
+    display: grid;
+  }
+
+  .sn-about {
+    padding-top: 0;
+  }
+
+  .sn-about p:first-child {
+    font-size: 16px;
+  }
+
+  .sn-panel .sn-term {
+    padding: 14px;
+  }
+
+  .sn-term code {
+    font-size: 11.5px;
+  }
+}
+
+@media (max-width: 900px) and (prefers-reduced-motion: no-preference) {
+  .sn-wire { animation-name: sn-run-y; }
 }
 
 /* 7. Crisp 3-Step Quick Start */
@@ -1672,6 +1949,26 @@ main {
   background: #000;
   border: 1px solid var(--line);
   min-width: 0;
+}
+
+/* Pointer-tracked light: --gx/--gy are written by app.js on fine pointers only. */
+.qs-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(420px circle at var(--gx, 50%) var(--gy, 0%), rgba(232, 156, 48, 0.085), transparent 70%);
+  opacity: 0;
+  transition: opacity 0.5s ease;
+  pointer-events: none;
+}
+
+.qs-card:hover::before {
+  opacity: 1;
+}
+
+.qs-card > * {
+  position: relative;
 }
 
 .qs-card:hover {
@@ -2069,7 +2366,6 @@ main {
   }
 
   /* Active pinned 3D scroll-exploded stage on mobile too */
-  header nav a[href$="#sentinel"],
   header nav a[href$="#quickstart"] {
     display: none;
   }
@@ -2180,14 +2476,6 @@ main {
     vertical-align: 0.22em;
   }
 
-  .sentinel-head {
-    grid-template-columns: 1fr;
-  }
-
-  .sentinel-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .quickstart-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2257,6 +2545,11 @@ main {
 @media (max-width: 440px) {
   .bar-inner {
     gap: 14px;
+  }
+
+  /* Still linked from the hero and every footer; the row has no room for five. */
+  header nav a[href^="https://github.com"] {
+    display: none;
   }
 
   .bar-brand span {

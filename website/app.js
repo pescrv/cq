@@ -159,26 +159,27 @@
     var w1 = w0 * (isMobile ? 0.95 : 0.935);
     var h1 = w1 / 1.6;
 
-    // Field smartphone exact proportions matching field-phone.webp (780 x 1688) + safe-area top bar + titanium bezel
-    var inset2 = isMobile ? 6 : 7;
-    var topSafe = isMobile ? 23 : 26;
-    var h2 = isMobile ? Math.min(availH * 0.94, 468) : Math.min(availH * 0.95, 556);
-    var imgAreaH = Math.max(180, h2 - inset2 * 2 - topSafe);
-    var w2 = Math.round(imgAreaH * (780 / 1688) + inset2 * 2);
-    if (isMobile && w2 > availW * 0.72) {
-      w2 = Math.round(availW * 0.72);
-      h2 = Math.round((w2 - inset2 * 2) * (1688 / 780) + inset2 * 2 + topSafe);
+    // Field phone: a 390 x 844 screen with a border 4.2 % of its width on every side.
+    var h2 = availH;
+    var screenW = h2 / (844 / 390 + 0.084);
+    if (screenW * 1.084 > availW * 0.8) {
+      screenW = availW * 0.8 / 1.084;
+      h2 = screenW * (844 / 390 + 0.084);
     }
+    var inset2 = screenW * 0.042;
+    var w2 = screenW + inset2 * 2;
+    var r2 = screenW * 0.135 + inset2;
 
     var w = lerp(lerp(w0, w1, t01), w2, t12);
     var h = lerp(lerp(h0, h1, t01), h2, t12);
-    var r = lerp(lerp(16, 18, t01), isMobile ? 38 : 44, t12);
+    var r = lerp(lerp(16, 18, t01), r2, t12);
     var inset = lerp(1, inset2, t12);
 
     morphFrame.style.setProperty("--m-w", w.toFixed(2) + "px");
     morphFrame.style.setProperty("--m-h", h.toFixed(2) + "px");
     morphFrame.style.setProperty("--m-r", r.toFixed(2) + "px");
     morphFrame.style.setProperty("--m-inset", inset.toFixed(2) + "px");
+    morphFrame.style.setProperty("--pu", (screenW / 390).toFixed(4) + "px");
     morphFrame.style.setProperty("--phone", t12.toFixed(4));
     morphFrame.style.setProperty("--simple", simpleMix.toFixed(4));
 
@@ -204,11 +205,9 @@
     var ry = isStatic ? 0 : mRy;
     morphFrame.style.setProperty("--m-rx", rx.toFixed(3) + "deg");
     morphFrame.style.setProperty("--m-ry", ry.toFixed(3) + "deg");
-    morphFrame.style.setProperty("--m-edge-x", clampRange(-ry * 0.44, -6.5, 6.5).toFixed(2) + "px");
-    morphFrame.style.setProperty("--m-edge-y", clampRange(rx * 0.32, -4, 4).toFixed(2) + "px");
+    morphFrame.style.setProperty("--m-edge-x", clampRange(-ry * 0.3, -4, 4).toFixed(2) + "px");
+    morphFrame.style.setProperty("--m-edge-y", clampRange(rx * 0.25, -2, 2).toFixed(2) + "px");
     morphFrame.style.setProperty("--m-sheen-x", clampRange(42 + ry * 2.2, 5, 95).toFixed(2) + "%");
-    morphFrame.style.setProperty("--m-sx", clampRange(34 + ry * 1.8, 8, 92).toFixed(2) + "%");
-    morphFrame.style.setProperty("--m-sy", clampRange(24 - rx * 1.8, 8, 92).toFixed(2) + "%");
     morphFrame.style.setProperty("--m-hover", isStatic ? "0" : mHoverMix.toFixed(4));
 
     setModeUi(t12 > 0.5 ? 2 : (t01 > 0.5 ? 1 : 0));
@@ -326,11 +325,14 @@
       var hoverGoal = mHover && !isMobile ? 1 : 0;
 
       if (mHover && !isMobile) {
-        mTRx = -mHoverNy * (7 + 10 * t12Now);
-        mTRy = mHoverNx * (9 + 16 * t12Now);
+        mTRx = -mHoverNy * (7 + 3 * t12Now);
+        mTRy = mHoverNx * (9 + 7 * t12Now);
       } else {
-        mTRx = (isMobile ? 2.4 : 4.2) * t12Now;
-        mTRy = (isMobile ? -5.8 : -11.5) * t12Now;
+        // The phone turns while it forms and comes to rest square to the reader, where
+        // its screenshot is drawn pixel for pixel instead of resampled at an angle.
+        var turn = Math.sin(Math.PI * t12Now);
+        mTRx = 4 * turn;
+        mTRy = -16 * turn;
       }
 
       mRx += (mTRx - mRx) * kCam;
@@ -530,7 +532,7 @@
     });
   });
 
-  // --- Interactive scroll-driven 3D motion for #sentinel, #quickstart, #themes, and #download 3D block ---
+  // --- Interactive scroll-driven 3D motion for #quickstart, #themes, and #download 3D block ---
   var blockWrap = document.querySelector(".download-art");
   var blockImg = blockWrap ? blockWrap.querySelector("img") : null;
   var themesImg = document.querySelector(".themes img");
@@ -645,7 +647,7 @@
 
   // Pointer-tracked light on hairline panels (painted by CSS from --gx/--gy).
   if (finePointer.matches) {
-    Array.prototype.slice.call(document.querySelectorAll(".sentinel-pill, .qs-card")).forEach(function (el) {
+    Array.prototype.slice.call(document.querySelectorAll(".qs-card")).forEach(function (el) {
       el.addEventListener("pointermove", function (e) {
         var r = el.getBoundingClientRect();
         el.style.setProperty("--gx", (e.clientX - r.left).toFixed(0) + "px");
@@ -656,6 +658,36 @@
 
   window.addEventListener("scroll", requestExtra, { passive: true });
   window.addEventListener("resize", requestExtra);
+
+  // #sentinel: the four outputs of the diagram are tabs for the sessions below it.
+  var sentinel = document.querySelector(".sentinel");
+  var snTabs = sentinel ? Array.prototype.slice.call(sentinel.querySelectorAll(".sn-out")) : [];
+  var snWires = sentinel ? Array.prototype.slice.call(sentinel.querySelectorAll(".sn-w")) : [];
+  function showSession(i, focus) {
+    snTabs.forEach(function (tab, n) {
+      var on = n === i;
+      tab.classList.toggle("on", on);
+      tab.setAttribute("aria-selected", on ? "true" : "false");
+      tab.tabIndex = on ? 0 : -1;
+      document.getElementById(tab.getAttribute("aria-controls")).classList.toggle("on", on);
+      if (snWires[n]) snWires[n].classList.toggle("on", on);
+    });
+    if (focus) snTabs[i].focus();
+  }
+  if (snTabs.length) {
+    sentinel.classList.add("has-tabs");
+    showSession(0);
+    snTabs.forEach(function (tab, n) {
+      tab.addEventListener("click", function () { showSession(n); });
+      tab.addEventListener("keydown", function (e) {
+        var last = snTabs.length - 1;
+        var to = { ArrowDown: n + 1, ArrowRight: n + 1, ArrowUp: n - 1, ArrowLeft: n - 1, Home: 0, End: last }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        showSession(to > last ? 0 : to < 0 ? last : to, true);
+      });
+    });
+  }
 
   // Docs on phones: bring the current guide into view inside the swipeable row.
   var docChip = document.querySelector('.docs-sidebar h4:first-child + ul a[aria-current="page"]');
