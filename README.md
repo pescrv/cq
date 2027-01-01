@@ -14,7 +14,8 @@
   <a href="#get-started">Get Started</a> ·
   <a href="#verification-status">Verification Status</a> ·
   <a href="https://cqradio.app">Website</a> ·
-  <a href="ROADMAP.md">Roadmap</a>
+  <a href="ROADMAP.md">Roadmap</a> ·
+  <a href="https://github.com/sponsors/pescrv">Sponsor</a>
 </p>
 
 <p align="center">
@@ -216,3 +217,7 @@ CQ builds on open-source radio pioneers: **Alexandre Rouma (`SDR++`)**, **Aang23
 - Names, icons, logos, and official `cqradio.app` release channels are protected by [`TRADEMARK.md`](TRADEMARK.md).
 
 73 de **EA4JGC** (`pescrv`).
+
+## Sponsoring
+
+Core CQ stays **free and AGPL**. If CQ saves you a weekend of glue scripts, consider [**GitHub Sponsors**](https://github.com/sponsors/pescrv) — hardware for real RF testing, macOS notarization, and maintenance time. Tier copy: [`docs/GITHUB_SPONSORS_PROFILE.md`](docs/GITHUB_SPONSORS_PROFILE.md).
