@@ -7,7 +7,12 @@
   <meta name="description" content="Honest SDR hardware support matrix for CQ Sentinel v0.1.0-alpha.1: verified RTL-SDR Blog V4, native USB rtlsdr-nusb, mock-only backends, and post-launch drivers.">
   <link rel="canonical" href="https://cqradio.app/docs/hardware-matrix.html">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/styles.css?v=20270101a">
+  <script src="/app.js?v=20270101a" defer></script>
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="CQ">
   <meta property="og:title" content="Hardware Support Matrix — CQ Docs">
@@ -15,27 +20,37 @@
   <meta property="og:url" content="https://cqradio.app/docs/hardware-matrix.html">
   <meta property="og:image" content="https://cqradio.app/assets/shots/full-default-1x.png">
 </head>
-<body>
-  <header class="site-header">
-    <div class="container">
-      <a class="brand" href="/">
-        <img src="/assets/cq-mark.svg" alt="CQ logo mark" width="28" height="28">
+<body class="docs">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="bar">
+    <div class="bar-inner">
+      <a class="bar-brand" href="/" aria-label="CQ home">
+        <svg viewBox="20 20 90 90" width="26" height="26" aria-hidden="true">
+          <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+          <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+        </svg>
         <span>CQ</span>
-        <span class="brand-domain">cqradio.app</span>
       </a>
-      <nav class="nav" aria-label="Primary">
+      <nav aria-label="Primary">
         <a href="/#story">Story</a>
         <a href="/#studio">Studio</a>
         <a href="/#sentinel">Sentinel</a>
         <a href="/#quickstart">Quick Start</a>
         <a href="/docs/" aria-current="page">Docs</a>
         <a href="https://github.com/pescrv/cq">GitHub</a>
-        <a href="/#download" class="nav-release">v0.1.0-alpha.1</a>
       </nav>
+      <div class="lang-switch" role="navigation" aria-label="Language">
+        <span class="lang-active">EN</span>
+        <span class="lang-sep" aria-hidden="true">|</span>
+        <a href="/es/" hreflang="es" lang="es">ES</a>
+      </div>
+      <a class="bar-release" href="/#download">v0.1.0-alpha.1</a>
     </div>
+    <div class="dial" aria-hidden="true"><i></i></div>
   </header>
 
-  <main class="container docs-layout">
+  <main class="docs-layout" id="main">
     <aside class="docs-sidebar" aria-label="Docs navigation">
       <h4>Guides</h4>
       <ul>
@@ -77,7 +92,7 @@
               <td><strong>RTL-SDR Blog V4 via <code>rtl_tcp</code></strong></td>
               <td><span class="badge badge-ok">Verified</span></td>
               <td><code>rtl_tcp://host:port</code></td>
-              <td>Built-in</td>
+              <td><span class="nb">Built-in</span></td>
               <td>4.5 h <code>serve</code> soak @ 2.048 MSPS (0 drops), live ADS-B (120 frames / 5 s; 406 via <code>serve</code>), spectrum, scan, record. Best UHF sensitivity on Blog V4.</td>
             </tr>
             <tr>
@@ -91,21 +106,21 @@
               <td><strong>Simulator</strong></td>
               <td><span class="badge badge-ok">Works</span></td>
               <td><code>sim</code></td>
-              <td>Built-in</td>
+              <td><span class="nb">Built-in</span></td>
               <td>Always explicitly labeled <code>SIMULATED</code>; fallback for one-shot commands only.</td>
             </tr>
             <tr>
               <td><strong>SigMF v1.0.0 files</strong></td>
               <td><span class="badge badge-ok">Works</span></td>
               <td><code>sigmf://path</code></td>
-              <td>Built-in</td>
+              <td><span class="nb">Built-in</span></td>
               <td>Off-air replay (<code>--loop</code> supported); writes <code>core:datetime</code> and <code>core:hw</code>.</td>
             </tr>
             <tr>
               <td><strong>ADALM-Pluto, SpyServer</strong></td>
               <td><span class="badge badge-warn">Partial</span></td>
               <td><code>pluto://</code>, <code>spyserver://</code></td>
-              <td>Tier 1 / Built-in</td>
+              <td>Tier 1 / <span class="nb">Built-in</span></td>
               <td>Mock-server tests only; no physical hardware run yet.</td>
             </tr>
             <tr>
@@ -130,7 +145,7 @@
       <p>
         A single RTL-SDR has one local oscillator (~2 MHz usable instantaneous bandwidth). Multiple consumers inside the same
         passband share a <code>VfoSlice</code> without retuning; conflicting requests preempt via deterministic
-        <code>HardwareLease</code> priorities (<code>Tx (4) &gt; SatPass (3) &gt; Ui (2) &gt; Mcp (1) &gt; IdleScan (0)</code>).
+        <code>HardwareLease</code> priorities (<code class="long">Tx (4) &gt; SatPass (3) &gt; Ui (2) &gt; Mcp (1) &gt; IdleScan (0)</code>).
       </p>
 
       <h2>What Is Still Pending</h2>
@@ -149,14 +164,21 @@
     </article>
   </main>
 
-  <footer class="site-footer">
-    <div class="container footer-grid">
-      <div><strong>CQ</strong> &middot; <code>cqradio.app</code> &middot; <code>v0.1.0-alpha.1</code> &middot; 73 de <strong>EA4JGC</strong></div>
-      <div class="footer-links">
-        <a href="/docs/quickstart-blog-v4.html">&larr; Quickstart</a>
-        <a href="/docs/mcp-safety.html">Next: MCP Safety &rarr;</a>
-      </div>
+  <footer class="foot">
+    <div class="foot-left">
+      <svg viewBox="20 20 90 90" width="20" height="20" aria-hidden="true">
+        <path fill="#f0f2f5" d="M85.62 101.17A43 43 0 1 1 101.24 42.50L89.11 49.50A29 29 0 1 0 75.20 90.75Z"/>
+        <path fill="#e89c30" d="M67.54 77.44L77.44 67.54L108.55 98.65L98.65 108.55Z"/>
+      </svg>
+      <span>AGPL-3.0-or-later &middot; <code>cq-protocol</code> MIT OR Apache-2.0</span>
     </div>
+    <nav class="foot-links" aria-label="Footer">
+      <a href="/docs/">Docs</a>
+      <a href="/docs/hardware-matrix.html">Verification</a>
+      <a href="https://github.com/pescrv/cq/blob/main/ROADMAP.md">Roadmap</a>
+      <a href="https://github.com/pescrv/cq">GitHub</a>
+      <span class="foot-sig">73 de EA4JGC</span>
+    </nav>
   </footer>
 </body>
 </html>

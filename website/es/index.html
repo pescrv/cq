@@ -14,8 +14,8 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=20261230f">
-  <script src="/app.js?v=20261230f" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20270101a">
+  <script src="/app.js?v=20270101a" defer></script>
 
   <!-- Open Graph -->
   <meta property="og:type" content="website">
@@ -126,7 +126,7 @@
         <h1>Mira la señal.</h1>
         <p>Receptor de radio abierto para aviones, satélites meteorológicos y radioafición &mdash; con cualquier pincho USB SDR económico.</p>
         <div class="hero-actions">
-          <a class="go" href="#download">Descargar v0.1.0-alpha.1</a>
+          <a class="go" href="#download">Descargar <span class="ver">v0.1.0-alpha.1</span></a>
           <a class="go-sub" href="https://github.com/pescrv/cq">GitHub</a>
         </div>
       </div>
@@ -151,81 +151,57 @@
               loading="lazy"
               alt="Una Raspberry Pi compacta conectada a un receptor de radio USB y una antena vertical enviando radio en vivo por la red local a CQ Studio en un portátil, con un satélite meteorológico trazando un arco arriba sobre negro puro."
             >
+            <div class="story-beam" aria-hidden="true"></div>
             <svg class="story-overlay" viewBox="0 0 1344 756" fill="none" aria-hidden="true">
               <defs>
-                <linearGradient id="story-arc-grad" x1="963" y1="200" x2="535" y2="363" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#5eead4" stop-opacity="0.16"/>
-                  <stop offset="28%" stop-color="#5eead4" stop-opacity="0.86"/>
-                  <stop offset="72%" stop-color="#f4ae46" stop-opacity="0.92"/>
-                  <stop offset="100%" stop-color="#e89c30" stop-opacity="0.32"/>
-                </linearGradient>
-                <linearGradient id="story-pulse-grad" x1="963" y1="200" x2="535" y2="363" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#7ef9e8"/>
-                  <stop offset="50%" stop-color="#ffd580"/>
-                  <stop offset="100%" stop-color="#f4a636"/>
-                </linearGradient>
-                <radialGradient id="story-pi-led" cx="50%" cy="50%" r="50%">
+                <radialGradient id="story-pi-led">
                   <stop offset="0%" stop-color="#ffe7b8" stop-opacity="0.95"/>
                   <stop offset="28%" stop-color="#e89c30" stop-opacity="0.56"/>
                   <stop offset="62%" stop-color="#e89c30" stop-opacity="0.16"/>
                   <stop offset="100%" stop-color="#e89c30" stop-opacity="0"/>
                 </radialGradient>
-                <radialGradient id="story-screen-cyan" cx="50%" cy="50%" r="50%">
+                <radialGradient id="story-screen-cyan">
                   <stop offset="0%" stop-color="#5eead4" stop-opacity="0.30"/>
                   <stop offset="44%" stop-color="#38bdf8" stop-opacity="0.14"/>
                   <stop offset="78%" stop-color="#38bdf8" stop-opacity="0.04"/>
                   <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
                 </radialGradient>
-                <radialGradient id="story-ant-tip" cx="50%" cy="50%" r="50%">
+                <radialGradient id="story-ant-tip">
                   <stop offset="0%" stop-color="#fff0cc" stop-opacity="0.92"/>
                   <stop offset="36%" stop-color="#e89c30" stop-opacity="0.46"/>
                   <stop offset="100%" stop-color="#e89c30" stop-opacity="0"/>
                 </radialGradient>
-                <filter id="story-glow" x="-25%" y="-25%" width="150%" height="150%">
-                  <feGaussianBlur stdDeviation="5.5" result="blur"/>
-                  <feMerge>
-                    <feMergeNode in="blur"/>
-                    <feMergeNode in="SourceGraphic"/>
-                  </feMerge>
-                </filter>
-                <filter id="story-glow-soft" x="-30%" y="-30%" width="160%" height="160%">
-                  <feGaussianBlur stdDeviation="11"/>
-                </filter>
+                <!-- Each front is strongest on the beam axis and fades towards its edges. -->
+                <linearGradient id="rf-front" x1="0" y1="-120" x2="0" y2="120" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#8ffbec" stop-opacity="0"/>
+                  <stop offset="26%" stop-color="#c9f5dc" stop-opacity="0.72"/>
+                  <stop offset="50%" stop-color="#ffe9c4"/>
+                  <stop offset="74%" stop-color="#f8bf6a" stop-opacity="0.72"/>
+                  <stop offset="100%" stop-color="#f4ae46" stop-opacity="0"/>
+                </linearGradient>
+                <!-- Everything except the laptop lid, so the beam passes behind it. -->
+                <clipPath id="rf-behind-lid">
+                  <path clip-rule="evenodd" d="M0 0 H1344 V756 H0Z M735 294 L1082 309 L1096 325 L1060 620 L690 565 L717 310Z"/>
+                </clipPath>
               </defs>
 
               <ellipse class="story-screen-glow" cx="888" cy="428" rx="235" ry="150" transform="rotate(3.5 888 428)" fill="url(#story-screen-cyan)"/>
 
-              <g class="story-rf-beam" transform="translate(963 200) rotate(159.15)">
-                <defs>
-                  <linearGradient id="rf-cone-grad" x1="0" y1="0" x2="458" y2="0" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stop-color="#7ef9e8" stop-opacity="0.14"/>
-                    <stop offset="45%" stop-color="#5eead4" stop-opacity="0.06"/>
-                    <stop offset="85%" stop-color="#f4ae46" stop-opacity="0.08"/>
-                    <stop offset="100%" stop-color="#f4ae46" stop-opacity="0.0"/>
-                  </linearGradient>
-                  <linearGradient id="rf-wave-grad" x1="0" y1="-1" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#5eead4" stop-opacity="0"/>
-                    <stop offset="22%" stop-color="#7ef9e8" stop-opacity="0.82"/>
-                    <stop offset="50%" stop-color="#fff3d6" stop-opacity="0.98"/>
-                    <stop offset="78%" stop-color="#f4ae46" stop-opacity="0.82"/>
-                    <stop offset="100%" stop-color="#f4ae46" stop-opacity="0"/>
-                  </linearGradient>
-                </defs>
-                <path d="M 0 0 L 448 -118 A 463 463 0 0 1 448 118 Z" fill="url(#rf-cone-grad)"/>
-                <g class="story-wave-arcs" filter="url(#story-glow)">
-                  <path class="rf-wave rf-wave-1" d="M 434 -114 A 449 449 0 0 1 434 114" stroke="url(#rf-wave-grad)" stroke-width="2.1" stroke-linecap="round"/>
-                  <path class="rf-wave rf-wave-2" d="M 434 -114 A 449 449 0 0 1 434 114" stroke="url(#rf-wave-grad)" stroke-width="1.9" stroke-linecap="round"/>
-                  <path class="rf-wave rf-wave-3" d="M 434 -114 A 449 449 0 0 1 434 114" stroke="url(#rf-wave-grad)" stroke-width="1.8" stroke-linecap="round"/>
-                  <path class="rf-wave rf-wave-4" d="M 434 -114 A 449 449 0 0 1 434 114" stroke="url(#rf-wave-grad)" stroke-width="1.8" stroke-linecap="round"/>
-                  <path class="rf-wave rf-wave-5" d="M 434 -114 A 449 449 0 0 1 434 114" stroke="url(#rf-wave-grad)" stroke-width="1.7" stroke-linecap="round"/>
-                  <path class="rf-wave rf-wave-6" d="M 434 -114 A 449 449 0 0 1 434 114" stroke="url(#rf-wave-grad)" stroke-width="1.6" stroke-linecap="round"/>
+              <g clip-path="url(#rf-behind-lid)">
+                <g transform="translate(963 200) rotate(159.15)">
+                  <path class="rf-wave rf-wave-1" d="M432.7 -120 A449 449 0 0 1 432.7 120"/>
+                  <path class="rf-wave rf-wave-2" d="M432.7 -120 A449 449 0 0 1 432.7 120"/>
+                  <path class="rf-wave rf-wave-3" d="M432.7 -120 A449 449 0 0 1 432.7 120"/>
+                  <path class="rf-wave rf-wave-4" d="M432.7 -120 A449 449 0 0 1 432.7 120"/>
+                  <path class="rf-wave rf-wave-5" d="M432.7 -120 A449 449 0 0 1 432.7 120"/>
+                  <path class="rf-wave rf-wave-6" d="M432.7 -120 A449 449 0 0 1 432.7 120"/>
                 </g>
               </g>
 
-              <circle class="story-sat-origin" cx="963" cy="200" r="4.5" fill="#7ef9e8" filter="url(#story-glow)"/>
+              <circle class="story-sat-origin" cx="963" cy="203" r="3.4" fill="#a9fff3"/>
 
-              <circle class="story-ant-halo" cx="535" cy="363" r="24" fill="url(#story-ant-tip)"/>
-              <circle class="story-ant-ring" cx="535" cy="363" r="10" stroke="#f4ae46" stroke-width="1.5"/>
+              <circle class="story-ant-halo" cx="535" cy="364" r="24" fill="url(#story-ant-tip)"/>
+              <circle class="story-ant-ring" cx="535" cy="364" r="11" stroke="#f4ae46" stroke-width="1.25"/>
 
               <circle class="story-pi-halo" cx="266" cy="617" r="30" fill="url(#story-pi-led)"/>
               <circle class="story-pi-core" cx="266" cy="617" r="3.4" fill="#ffe7b8"/>
@@ -295,7 +271,7 @@
             <p>Cambia de vista cuando quieras &mdash; todas conectadas a la misma radio en vivo.</p>
           </div>
           <div class="mode-pills" role="tablist" aria-label="Modos de vista de CQ Studio">
-            <span class="mode-pill-thumb" aria-hidden="true"></span>
+            <span class="mode-pill-thumb" aria-hidden="true"><span>Completa</span><span>Simple</span><span>Campo</span></span>
             <button type="button" class="mode-pill on" data-mode="0" role="tab" aria-selected="true">Completa</button>
             <button type="button" class="mode-pill" data-mode="1" role="tab" aria-selected="false">Simple</button>
             <button type="button" class="mode-pill" data-mode="2" role="tab" aria-selected="false">Campo</button>
@@ -316,6 +292,7 @@
                 <img class="morph-img morph-img-full on" data-mode-img="0" src="/assets/shots/full-default-1x.webp" width="1440" height="900" loading="lazy" alt="Modo completo de escritorio de CQ Studio con espectro en vivo, cascada, barra de salto rápido y todos los controles de radio">
                 <img class="morph-img morph-img-simple" data-mode-img="1" src="/assets/shots/simple-radio.webp" width="1440" height="900" loading="lazy" alt="Modo simple de CQ Studio con un espectro limpio, gran indicador de frecuencia y memorias en un clic">
                 <img class="morph-img morph-img-field" data-mode-img="2" src="/assets/shots/field-phone.webp" width="780" height="1688" loading="lazy" alt="Modo campo de CQ Studio en un teléfono inteligente mostrando espectro en vivo, cascada, botones táctiles grandes y navegación inferior">
+                <span class="morph-needle" aria-hidden="true"></span>
                 <div class="morph-sheen" aria-hidden="true"></div>
               </div>
             </div>
@@ -365,7 +342,7 @@
         </dl>
         <p class="note macro-note">
           Espectro con zoom 4,8&times;, plan de bandas ITU y cascada en vivo.
-          <a href="/docs/hardware-matrix.html">Matriz de hardware y verificación &rarr;</a>
+          <a href="/docs/hardware-matrix.html">Matriz de hardware y verificación&nbsp;&rarr;</a>
         </p>
       </div>
     </section>
@@ -388,7 +365,6 @@
           alt="Dos paneles de cristal flotantes de CQ Studio mostrando el tema oscuro predeterminado detrás del cálido tema de radio ámbar clásico."
         >
       </picture>
-      <p class="note themes-note">Cambia al instante o carga tu propio tema CSS.</p>
     </section>
 
     <!-- 7. CQ Sentinel -->
@@ -437,7 +413,7 @@
 
       <p class="note sentinel-note">
         Estrictamente de solo recepción por diseño &mdash; nada puede transmitir por accidente.
-        <a href="/docs/mcp-safety.html">Lee la guía de seguridad &rarr;</a>
+        <a href="/docs/mcp-safety.html">Lee la guía de seguridad&nbsp;&rarr;</a>
       </p>
     </section>
 
@@ -449,7 +425,7 @@
           <h2 id="quickstart-h">En el aire en tres pasos.</h2>
           <p class="quickstart-sub">Instala un pequeño paquete, arranca el receptor y abre CQ Studio o decodifica señales en vivo.</p>
           <p class="note quickstart-doc-link">
-            <a href="/docs/quickstart-blog-v4.html">Guía de configuración USB (Linux, macOS, Windows) &rarr;</a>
+            <a href="/docs/quickstart-blog-v4.html">Guía de configuración USB (Linux, macOS, Windows)&nbsp;&rarr;</a>
           </p>
         </div>
 
@@ -460,7 +436,7 @@
               <h3>Instalar</h3>
               <button class="qs-copy" type="button" data-copy="sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb" data-copied="Copiado" aria-label="Copiar comando de instalación">Copiar</button>
             </div>
-            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb</code></pre>
+            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> sudo dpkg -i <span>cq-sentinel_0.1.0-alpha.1_amd64.deb</span></code></pre>
             <p class="qs-alt">Descarga el paquete para tu sistema más abajo, o compila desde el código fuente con <code>cargo build --release -p cq-sentinel</code>.</p>
           </li>
 
@@ -470,7 +446,7 @@
               <h3>Arranca el receptor</h3>
               <button class="qs-copy" type="button" data-copy="cq-sentinel serve --port 5259 --freq 145.5M" data-copied="Copiado" aria-label="Copiar comando del servidor">Copiar</button>
             </div>
-            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> cq-sentinel serve --port 5259 --freq 145.5M</code></pre>
+            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> <span>cq-sentinel serve</span> <span>--port 5259</span> <span>--freq 145.5M</span></code></pre>
             <p class="qs-alt">Inicia el servidor local de radio. ¿Aún no tienes receptor conectado? Añade <code>--device sim</code> para probar con señales de ejemplo.</p>
           </li>
 
@@ -480,7 +456,7 @@
               <h3>Observa o decodifica</h3>
               <button class="qs-copy" type="button" data-copy="cq-sentinel decode --decoder adsb --freq 1090M" data-copied="Copiado" aria-label="Copiar comando de decodificación">Copiar</button>
             </div>
-            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> cq-sentinel decode --decoder adsb --freq 1090M</code></pre>
+            <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> <span>cq-sentinel decode</span> <span>--decoder adsb</span> <span>--freq 1090M</span></code></pre>
             <p class="qs-alt">Decodifica aviones en vivo desde tu terminal. Conecta CQ Studio a <code>ws://127.0.0.1:5259</code> para ver el espectro, o ejecuta <code>cq-sentinel mcp</code> para asistentes de IA.</p>
           </li>
         </ol>
@@ -504,10 +480,10 @@
         <div class="download-copy">
           <h2 id="download-h">Una descarga.<br>Listo para escuchar.</h2>
           <div class="download-cta">
-            <a class="go go-lg" href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Descargar v0.1.0-alpha.1</a>
+            <a class="go go-lg" href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Descargar <span class="ver">v0.1.0-alpha.1</span></a>
           </div>
           <p class="dl-links">Vista previa pública alfa, gratuita y de código abierto &mdash; solo recepción, sin cuentas, sin nube.</p>
-          <pre class="cmd-line" tabindex="0"><code><span class="cmd-prompt">$</span> cargo build --release -p cq-sentinel</code></pre>
+          <pre class="cmd-line" tabindex="0"><code><span class="cmd-prompt">$</span> cargo build <span>--release</span> <span>-p cq-sentinel</span></code></pre>
           <p class="dl-links">
             <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1">Linux</a>
             <span aria-hidden="true">&middot;</span>
