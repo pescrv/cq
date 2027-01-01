@@ -3126,3 +3126,7 @@ tr:last-child td {
 .trailer h2 { margin: 0 0 28px; text-align: center; }
 .trailer video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #000; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 12px; }
 @media (max-width: 900px) { .trailer { padding: 56px 16px; } }
+.chapters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+.chapters button { min-height: 44px; padding: 0 18px; font: inherit; font-size: 0.9rem; color: #f2f1ed; background: transparent; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 999px; cursor: pointer; }
+.chapters button:hover, .chapters button:focus-visible { border-color: #e89c30; }
+.howto video + .chapters { margin-bottom: 0; }
