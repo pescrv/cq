@@ -380,6 +380,20 @@ export const EN = {
   "status.clip": "CLIP",
   "status.drops": "DROP",
   "status.rtt": "RTT",
+  "update.title": "About CQ Studio",
+  "update.installed": "Installed version: {version}",
+  "update.check": "Check for updates",
+  "update.checking": "Checking…",
+  "update.upToDate": "You have the latest version.",
+  "update.available": "Version {version} is available.",
+  "update.noInstaller": "Version {version} exists, but has no installer for this computer.",
+  "update.notes": "Release notes",
+  "update.download": "Download",
+  "update.retry": "Try again",
+  "update.error.network": "Could not reach GitHub. Check the network connection.",
+  "update.error.rateLimit": "GitHub is limiting requests from this network. Try again later.",
+  "update.error.badResponse": "GitHub sent an unexpected answer.",
+  "update.error.open": "Could not open the browser.",
 };
 
 export type Key = keyof typeof EN;
@@ -761,6 +775,20 @@ export const ES: Record<Key, string> = {
   "status.clip": "CLIP",
   "status.drops": "DROP",
   "status.rtt": "RTT",
+  "update.title": "Acerca de CQ Studio",
+  "update.installed": "Versión instalada: {version}",
+  "update.check": "Buscar actualizaciones",
+  "update.checking": "Comprobando…",
+  "update.upToDate": "Tienes la última versión.",
+  "update.available": "Está disponible la versión {version}.",
+  "update.noInstaller": "Existe la versión {version}, pero no tiene instalador para este equipo.",
+  "update.notes": "Notas de la versión",
+  "update.download": "Descargar",
+  "update.retry": "Reintentar",
+  "update.error.network": "No se ha podido conectar con GitHub. Revisa la conexión de red.",
+  "update.error.rateLimit": "GitHub está limitando las peticiones desde esta red. Prueba más tarde.",
+  "update.error.badResponse": "GitHub ha devuelto una respuesta inesperada.",
+  "update.error.open": "No se ha podido abrir el navegador.",
 };
 
 export const DICTIONARIES: Record<Lang, Record<Key, string>> = { en: EN, es: ES };

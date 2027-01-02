@@ -34,6 +34,7 @@ The app bundles `cq-sentinel` (as `cq-studio-sentinel`) and needs no configurati
 - Without a dongle it offers to try again, to connect to an `rtl_tcp` server, or to run the simulator, marked **`SIMULATED`**. The simulator is never picked for you.
 - Closing the app stops the engine it started. One it attached to keeps running.
 - `CQ_STUDIO_DEVICE=<uri>` opens that device instead.
+- **Settings → About CQ Studio** shows the installed version and *Check for updates*. Only then does the host list the public GitHub releases (generic `User-Agent`, no other data) and, if a newer SemVer has a `cq-studio-<version>-<target>.<ext>` installer for this computer, link to its notes and download in the system browser. A stable version is not offered prereleases. Nothing is downloaded or installed by the app. Logic and URL checks: [`src-tauri/src/update.rs`](src-tauri/src/update.rs).
 
 The installers are **not signed**. macOS: after copying the app, run `xattr -dr com.apple.quarantine "/Applications/CQ Studio.app"`. Windows: SmartScreen asks (*More info → Run anyway*), and an RTL-SDR needs the WinUSB driver ([Zadig](https://zadig.akeo.ie/)). Linux: the `.deb` installs the udev rules and blacklists the DVB driver (replug the dongle); with the AppImage, install [`packaging/linux`](../../packaging/linux)'s rules yourself.
 
