@@ -12,7 +12,7 @@ interface DesktopSourceModalProps {
   onClose: () => void;
 }
 
-/** The engine did not start: look again, use an `rtl_tcp` server, or ask for the simulator. */
+/** The engine did not start: look again, or use an `rtl_tcp` server. */
 export default function DesktopSourceModal({ problem, onStart, onClose }: DesktopSourceModalProps) {
   const [address, setAddress] = useState(() => window.localStorage.getItem(ADDRESS_KEY) ?? "");
   const uri = rtlTcpUri(address);
@@ -51,12 +51,6 @@ export default function DesktopSourceModal({ problem, onStart, onClose }: Deskto
           {tr("app.connect")}
         </button>
       </form>
-      <div className="settings-section">
-        <p>{tr("desktop.simHint")}</p>
-        <button type="button" className="btn" onClick={() => onStart("sim")}>
-          {tr("desktop.useSim")}
-        </button>
-      </div>
     </SettingsModal>
   );
 }

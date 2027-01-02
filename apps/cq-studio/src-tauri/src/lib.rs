@@ -3,8 +3,8 @@
 //! [`start_engine`] attaches to a running `cq-sentinel serve` or starts the bundled one,
 //! loopback-only and RX-only. Without a device it passes no `--device`, so that `serve`
 //! autodetects an RTL-SDR and fails when there is none: the simulator is only ever used
-//! when the user picks it. The engine the app started is stopped when the app exits;
-//! one it attached to is left running.
+//! when `CQ_STUDIO_DEVICE=sim` asks for it. The engine the app started is stopped when
+//! the app exits; one it attached to is left running.
 
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};

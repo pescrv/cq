@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { gridToLatLon, isValidQth, latLonToGrid, type Qth } from "../lib/qth";
-import { tr, type Key } from "../lib/i18n";
+import { tr } from "../lib/i18n";
 
 interface QthSettingsProps {
   qth: Qth | null;
@@ -18,7 +18,6 @@ export default function QthSettings({ qth, onChange }: QthSettingsProps) {
   const [lat, setLat] = useState("");
   const [lon, setLon] = useState("");
   const [grid, setGrid] = useState("");
-  const [error, setError] = useState<Key | "">("");
 
   useEffect(() => {
     setLat(qth ? String(qth.lat) : "");
@@ -44,22 +43,7 @@ export default function QthSettings({ qth, onChange }: QthSettingsProps) {
   const commit = (e?: FormEvent) => {
     e?.preventDefault();
     const next = parse(lat, lon);
-    if (next && (next.lat !== qth?.lat || next.lon !== qth?.lon)) {
-      setError("");
-      onChange(next);
-    }
-  };
-
-  const locate = () => {
-    setError("");
-    if (!window.isSecureContext) return setError("qth.needsHttps");
-    if (!navigator.geolocation) return setError("qth.notAvailable");
-    navigator.geolocation.getCurrentPosition(
-      ({ coords }) =>
-        onChange({ lat: Number(coords.latitude.toFixed(5)), lon: Number(coords.longitude.toFixed(5)) }),
-      (err) => setError(err.code === err.PERMISSION_DENIED ? "qth.denied" : "qth.unavailable"),
-      { timeout: 10_000 },
-    );
+    if (next && (next.lat !== qth?.lat || next.lon !== qth?.lon)) onChange(next);
   };
 
   return (
@@ -81,25 +65,9 @@ export default function QthSettings({ qth, onChange }: QthSettingsProps) {
         <button type="submit" hidden />
       </form>
       <div className="settings-row">
-        <button type="button" className="btn btn-xs" onClick={locate}>
-          {tr("qth.useBrowser")}
-        </button>
-        <button
-          type="button"
-          className="btn btn-xs"
-          disabled={!qth}
-          onClick={() => {
-            setError("");
-            onChange(null);
-          }}
-        >
+        <button type="button" className="btn btn-xs" disabled={!qth} onClick={() => onChange(null)}>
           {tr("qth.clear")}
         </button>
-        {error && (
-          <span className="text-danger" role="alert">
-            {tr(error)}
-          </span>
-        )}
       </div>
     </section>
   );

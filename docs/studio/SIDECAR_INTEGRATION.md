@@ -57,7 +57,7 @@ The host's `start_engine` command (`apps/cq-studio/src-tauri/src/lib.rs`):
    cq-studio-sentinel serve --host 127.0.0.1 --port 5259 --rigctl-host 127.0.0.1 --rigctl-port 4532 --json
    ```
    A busy port 5259 becomes `--port 0` (whatever holds it is not trusted), a busy 4532 becomes `--no-rigctl`.
-3. Takes the `--json` ready line, or the `error` line, which the UI shows with its choices: retry, `rtl_tcp://`, or the simulator (`--device sim`, only when picked).
+3. Takes the `--json` ready line, or the `error` line, which the UI shows with its choices: retry or `rtl_tcp://`. The UI does not offer the simulator; `CQ_STUDIO_DEVICE=sim` in the app's environment starts it.
 
 The webview's own origin is accepted by `serve`. A token is only needed if `CQ_SERVE_TOKEN` is set; see [Access control](../guides/remote-pi-thin-stream.md#access-control).
 
