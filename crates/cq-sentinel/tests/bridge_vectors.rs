@@ -269,6 +269,27 @@ fn binary_frame_hex_vectors_match_spec() {
     ));
 }
 
+#[test]
+fn sfft_u8_hex_vector_matches_spec() {
+    let sfft_u8 = SfftFrame {
+        center_freq_hz: 145_500_000.0,
+        sample_rate_hz: 2_048_000.0,
+        min_db: -110.0,
+        max_db: -10.0,
+        bins: vec![-120.0, -60.0, -10.0, 5.0],
+    };
+    let sfft_u8_expected = hex_to_bytes(
+        "53 46 46 54 04 00 00 80 00 00 00 c0 4e 58 a1 41 \
+         00 00 00 00 00 40 3f 41 00 00 dc c2 00 00 20 c1 \
+         00 80 ff ff",
+    );
+    let sfft_u8_wire = sfft_u8.encode_u8().expect("encode SFFT u8");
+    assert_eq!(sfft_u8_wire.len(), 36);
+    assert_eq!(sfft_u8_wire, sfft_u8_expected);
+    let decoded_u8 = SfftFrame::decode_strict(&sfft_u8_wire).expect("decode SFFT u8");
+    assert_eq!(decoded_u8.bins.len(), 4);
+}
+
 // ---------------------------------------------------------------------------
 // 2. Thin-Stream envelope hex vectors & budget limits (§3)
 // ---------------------------------------------------------------------------
@@ -718,6 +739,7 @@ fn serve_thin_stream_wraps_every_frame_and_omits_rigctl_when_disabled() {
         "rigctlPort must be omitted when --no-rigctl"
     );
     assert_eq!(ready["thinStream"], true);
+    assert_eq!(ready["spectrumFps"], 20);
     assert_eq!(ready["simulated"], true);
 
     let (mut ws, mut reader) = ws_connect(ws_port);
@@ -744,7 +766,7 @@ fn serve_thin_stream_wraps_every_frame_and_omits_rigctl_when_disabled() {
         prev_seq = Some(pkt.header.sequence);
     }
 
-    // SYNC also emits Thin-Stream wrapped SFFT + SMTR
+    // SYNC also emits Thin-Stream wrapped SFFT u8 (1072 B) + SMTR (36 B)
     send_ws_masked(&mut ws, 0x2, b"SYNC");
     for tag in [BinaryFrameTag::Fft, BinaryFrameTag::Meter] {
         let (op, raw) = read_ws_frame(&mut reader);
@@ -752,6 +774,11 @@ fn serve_thin_stream_wraps_every_frame_and_omits_rigctl_when_disabled() {
         let pkt = ThinStreamPacket::decode(&raw).expect("SYNC ThinStreamPacket");
         assert_eq!(pkt.header.tag, tag);
         assert_eq!(&pkt.payload[..4], &tag.as_bytes());
+        if tag == BinaryFrameTag::Fft {
+            assert_eq!(raw.len(), 16 + 32 + 1024);
+            let decoded = SfftFrame::decode_strict(&pkt.payload).expect("valid SFFT u8");
+            assert_eq!(decoded.bins.len(), 1024);
+        }
     }
 
     let _ = std::fs::remove_file(&session_file);

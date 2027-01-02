@@ -14,7 +14,8 @@ use thiserror::Error;
 
 pub use frames::{
     IqPoint, SaudFrame, SconFrame, SfftFrame, SimgFrame, SmtrFrame, WireFrame, SAUD_HEADER_LEN,
-    SCON_HEADER_LEN, SFFT_HEADER_LEN, SIMG_HEADER_LEN, SMTR_PACKET_LEN,
+    SCON_HEADER_LEN, SFFT_BIN_COUNT_MASK, SFFT_FLAG_U8, SFFT_HEADER_LEN, SIMG_HEADER_LEN,
+    SMTR_PACKET_LEN,
 };
 pub use mcp::{
     curated_mcp_resources, curated_mcp_tools, enforce_response_budget, BudgetedJson, JobId,
@@ -33,11 +34,11 @@ pub use rpc::{
     HistoryQueryParams, RadioSetBandwidthParams, RadioSetDeemphasisParams, RadioSetDspParams,
     RadioSetModeParams, RadioSetSquelchParams, RadioState, RecorderControlParams, RecorderState,
     ReplayConfigureParams, ReplayDumpLastParams, ReplayDumpResult, ReplayState,
-    RigctlSetEnabledParams, RigctlState, SatellitePassesParams, SigmfAnnotation, SigmfLoadParams,
-    SigmfState, SourceQueryParams, SourceSelectParams, SourceSetParams, SweepStartParams,
-    TunerSetFrequencyParams, TxBackend, TxConfigureParams, TxModMode, TxSendCwParams,
-    TxSetArmedParams, TxSetPttParams, TxState, VfoCreateParams, VfoRemoveParams, VfoSelectParams,
-    VfoSetBandwidthParams, VfoSetOffsetParams, VfoSummary, WindowWatchParams,
+    RigctlSetEnabledParams, RigctlState, SatellitePassesParams, SfftEncoding, SigmfAnnotation,
+    SigmfLoadParams, SigmfState, SourceQueryParams, SourceSelectParams, SourceSetParams,
+    SweepStartParams, TunerSetFrequencyParams, TxBackend, TxConfigureParams, TxModMode,
+    TxSendCwParams, TxSetArmedParams, TxSetPttParams, TxState, VfoCreateParams, VfoRemoveParams,
+    VfoSelectParams, VfoSetBandwidthParams, VfoSetOffsetParams, VfoSummary, WindowWatchParams,
 };
 pub use thin_stream::{
     ThinStreamAudioCodec, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket,

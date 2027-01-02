@@ -683,3 +683,114 @@ fn sigterm_and_ctrl_c_finalize_recordings_and_remove_the_session_file() {
         assert_eq!(meta["global"]["core:datatype"], "cu8", "{meta}");
     }
 }
+
+#[test]
+fn spectrum_push_u8_delivers_frames_without_sync_and_coexists_with_audio() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("cq-serve-push-{nanos}"));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cq-sentinel"))
+        .args([
+            "serve",
+            "--device",
+            "sim",
+            "--thin-stream",
+            "--spectrum-fps",
+            "30",
+            "--port",
+            "0",
+            "--no-rigctl",
+            "--json",
+        ])
+        .arg("--session")
+        .arg(dir.join("session.json"))
+        .env("CQ_SENTINEL_DATA_DIR", dir.join("data"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().expect("stdout"))
+        .read_line(&mut line)
+        .expect("ready line");
+    let ready: Value = serde_json::from_str(&line).expect("ready json");
+    assert_eq!(ready["thinStream"], true);
+    assert_eq!(ready["spectrumFps"], 30);
+    assert_eq!(ready["simulated"], true);
+
+    let ws_port = ready["wsPort"].as_u64().expect("wsPort") as u16;
+    let server = Server {
+        child,
+        ws_port,
+        rigctl_port: 0,
+        dir,
+    };
+
+    let mut c = Client::connect(&server);
+    let state = c.rpc("engine.getState", Value::Null).expect("state");
+    assert_eq!(state["live"]["spectrumPushSupported"], true);
+    assert_eq!(state["live"]["spectrumFps"], 30);
+    assert_eq!(state["live"]["thinStream"], true);
+    assert_eq!(state["live"]["sfftEncoding"], "u8");
+
+    // Enable opt-in spectrum push + audio simultaneously without sending any SYNC.
+    let fe = c
+        .rpc("frontend.configure", json!({"spectrumPush": true}))
+        .expect("enable push");
+    assert_eq!(fe["spectrumPush"], true);
+    assert_eq!(fe["sfftEncoding"], "u8");
+    c.rpc("audio.configure", json!({"enabled": true}))
+        .expect("enable audio");
+
+    let deadline = Instant::now() + Duration::from_millis(1_100);
+    let (mut sfft_count, mut smtr_count, mut saud_count) = (0usize, 0usize, 0usize);
+    while Instant::now() < deadline {
+        let (op, body) = c.read();
+        if op != 2 {
+            continue;
+        }
+        if body.starts_with(b"SFFT") {
+            assert_eq!(body.len(), 16 + 32 + 1024, "expected thin-stream SFFT u8");
+            sfft_count += 1;
+        } else if body.starts_with(b"SMTR") {
+            smtr_count += 1;
+        } else if body.starts_with(b"SAUD") {
+            saud_count += 1;
+        }
+    }
+    assert!(
+        sfft_count >= 15,
+        "expected >=15 SFFT u8 frames, got {sfft_count}"
+    );
+    assert!(
+        smtr_count >= 15,
+        "expected >=15 SMTR frames, got {smtr_count}"
+    );
+    assert!(
+        saud_count >= 10,
+        "expected >=10 SAUD frames, got {saud_count}"
+    );
+
+    // Turning off spectrumPush stops SFFT/SMTR frames immediately.
+    let fe_off = c
+        .rpc("frontend.configure", json!({"spectrumPush": false}))
+        .expect("disable push");
+    assert_eq!(fe_off["spectrumPush"], false);
+    c.rpc("audio.configure", json!({"enabled": false}))
+        .expect("disable audio");
+    // Drain anything already in flight and verify ping returns cleanly with no flood.
+    c.send(9, b"ok");
+    let mut saw_pong = false;
+    for _ in 0..8 {
+        let (op, _) = c.read();
+        if op == 0xA {
+            saw_pong = true;
+            break;
+        }
+    }
+    assert!(saw_pong, "expected pong after disabling push");
+}

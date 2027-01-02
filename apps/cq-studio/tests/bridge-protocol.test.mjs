@@ -121,6 +121,47 @@ describe("canonical binary frame vectors", () => {
     assert.deepEqual(decodeBridgeBinaryFrame(withLeadingPadding(VECTORS.SFFT)), frame);
   });
 
+  it("decodes canonical SFFT u8 vector (raw and Thin-Stream wrapped) and rejects malformed u8", () => {
+    const sfftU8 = hexToBytes(
+      "53 46 46 54 04 00 00 80 00 00 00 c0 4e 58 a1 41" +
+        "00 00 00 00 00 40 3f 41 00 00 dc c2 00 00 20 c1" +
+        "00 80 ff ff",
+    );
+    assert.equal(sfftU8.byteLength, 36);
+    const decoded = decodeSfft(sfftU8);
+    assert.equal(decoded.magic, "SFFT");
+    assert.equal(decoded.encoding, "u8");
+    assert.equal(decoded.binCount, 4);
+    assert.equal(decoded.centerFreqHz, 145_500_000.0);
+    assert.equal(decoded.sampleRateHz, 2_048_000.0);
+    assert.equal(decoded.minDb, -110.0);
+    assert.equal(decoded.maxDb, -10.0);
+    assert.ok(Math.abs(decoded.bins[0] - -110.0) < 1e-4);
+    assert.ok(Math.abs(decoded.bins[1] - (-110.0 + (128 * 100.0) / 255.0)) < 1e-4);
+    assert.ok(Math.abs(decoded.bins[2] - -10.0) < 1e-4);
+    assert.ok(Math.abs(decoded.bins[3] - -10.0) < 1e-4);
+
+    const wrapped = wrapThinStream("SFFT", 42, sfftU8);
+    const unwrapped = decodeBridgeBinaryFrame(wrapped);
+    assert.deepEqual(unwrapped, decoded);
+    assert.deepEqual(decodeBridgeBinaryFrame(withLeadingPadding(sfftU8)), decoded);
+
+    // Reject truncated u8 payload.
+    assert.throws(() => decodeSfft(sfftU8.subarray(0, sfftU8.byteLength - 1)), /truncated/);
+
+    // Reject binCount == 0 with u8 flag.
+    const zeroBins = sfftU8.slice(0, 32);
+    new DataView(zeroBins.buffer).setUint32(4, 0x8000_0000, true);
+    assert.throws(() => decodeSfft(zeroBins), /binCount/);
+
+    // Reject maxDb <= minDb.
+    const badRange = sfftU8.slice();
+    const badView = new DataView(badRange.buffer);
+    badView.setFloat32(24, -10.0, true);
+    badView.setFloat32(28, -20.0, true);
+    assert.throws(() => decodeSfft(badRange), /maxDb > minDb/);
+  });
+
   it("decodes SAUD vector with exact field parity", () => {
     assert.equal(VECTORS.SAUD.byteLength, 28);
     const frame = decodeSaud(VECTORS.SAUD);

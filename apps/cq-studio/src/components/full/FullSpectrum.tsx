@@ -47,11 +47,19 @@ import {
   type WaterfallPreferences,
 } from "../../lib/waterfallPresets";
 import type { FullLayout } from "./FullRadio";
+import {
+  DEFAULT_SPECTRUM_SMOOTHING,
+  SPECTRUM_SMOOTHING_PRESETS,
+  SpectrumSmoother,
+  type SpectrumSmoothingPresetId,
+} from "../../lib/spectrumSmoothing";
+import type { SpectrumStore } from "../../lib/spectrumStore";
 import SpectrumMinimap from "./SpectrumMinimap";
 import "./full.css";
 
 export interface FullSpectrumProps {
   sfft: SFFT | null;
+  store?: SpectrumStore;
   connectionState: ConnectionState;
   frameCount: number;
   simulated: boolean;
@@ -81,6 +89,8 @@ const VFO_SNAP_HZ = 100;
 const PAN_THROTTLE_MS = 35;
 /** Maximum time an optimistic LO shift stays active after pan stops if server clamps/rejects. */
 const PENDING_LO_SETTLE_MS = 550;
+/** Maximum waterfall rows drained per `rAF` tick when resuming from background. */
+const MAX_PENDING_WF_ROWS = 4;
 /** How much of the persistence image is left after each new frame. */
 const PHOSPHOR_FADE = "rgba(0, 0, 0, 0.18)";
 const FONT = "10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
@@ -116,6 +126,7 @@ function repaint(b: Buffers, minDb: number, maxDb: number, lut: Uint8Array) {
 /** Spectrum, waterfall, and bottom panoramic minimap with grab-pan, cursor-anchored wheel zoom, and overlays. */
 export default function FullSpectrum({
   sfft,
+  store,
   connectionState,
   frameCount,
   simulated,
@@ -138,6 +149,19 @@ export default function FullSpectrum({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const buffersRef = useRef<Buffers | null>(null);
+  const smootherRef = useRef(new SpectrumSmoother());
+  const smoothedCacheRef = useRef<{
+    frame: SFFT | null;
+    preset: SpectrumSmoothingPresetId;
+    bins: Float32Array | null;
+  }>({ frame: null, preset: DEFAULT_SPECTRUM_SMOOTHING, bins: null });
+  const pendingRowsRef = useRef<SFFT[]>([]);
+  const rafIdRef = useRef<number | null>(null);
+  const dirtyRef = useRef(true);
+  const drawRef = useRef<() => void>(() => {});
+  const isFrozenRef = useRef(false);
+  const liveSfftRef = useRef<SFFT | null>(sfft);
+  liveSfftRef.current = store?.getLatestSfft() ?? sfft;
 
   const [size, setSize] = useState({ width: 960, height: 340 });
   const [cursor, setCursor] = useState<{ freqHz: number; db: number | null } | null>(null);
@@ -153,6 +177,7 @@ export default function FullSpectrum({
 
   const connected = connectionState === "connected";
   const shown = frozen ?? sfft;
+  isFrozenRef.current = frozen !== null;
   const range: DbRange = autoRange ?? getWaterfallRangePreset(prefs.rangePreset);
   const validatedDb = validateDbRange(range.minDb, range.maxDb) ?? { minDb: -110, maxDb: -10 };
   const lut = getWaterfallLut(prefs.colormap);
@@ -251,6 +276,9 @@ export default function FullSpectrum({
   useEffect(() => {
     if (connected) return;
     buffersRef.current = null;
+    smootherRef.current.reset();
+    smoothedCacheRef.current = { frame: null, preset: DEFAULT_SPECTRUM_SMOOTHING, bins: null };
+    pendingRowsRef.current.length = 0;
     clearRows();
     clearPendingLo();
     setFrozen(null);
@@ -259,7 +287,39 @@ export default function FullSpectrum({
     setMarkers([]);
   }, [connected, clearPendingLo]);
 
+  const scheduleDraw = useCallback(() => {
+    dirtyRef.current = true;
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      if (!dirtyRef.current) return;
+      dirtyRef.current = false;
+      drawRef.current();
+    });
+  }, []);
+
+  useEffect(() => () => {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
+    if (!store) return;
+    return store.subscribeSfft((frame) => {
+      liveSfftRef.current = frame;
+      if (isFrozenRef.current) return;
+      const queue = pendingRowsRef.current;
+      queue.push(frame);
+      if (queue.length > MAX_PENDING_WF_ROWS) {
+        queue.splice(0, queue.length - MAX_PENDING_WF_ROWS);
+      }
+      scheduleDraw();
+    });
+  }, [store, scheduleDraw]);
+
+  drawRef.current = () => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
@@ -285,14 +345,27 @@ export default function FullSpectrum({
     }
     ctx.stroke();
 
-    if (!shown || !(shown.sampleRateHz > 0) || !Number.isFinite(shown.centerFreqHz) || shown.bins.length === 0) return;
+    const activeSfft = frozen ?? (store && sfft ? liveSfftRef.current : sfft);
+    if (
+      !activeSfft ||
+      !(activeSfft.sampleRateHz > 0) ||
+      !Number.isFinite(activeSfft.centerFreqHz) ||
+      activeSfft.bins.length === 0
+    ) {
+      return;
+    }
 
     const { minDb, maxDb } = validatedDb;
-    const bins = shown.bins;
-    const binHz = shown.sampleRateHz / bins.length;
-    const firstHz = shown.centerFreqHz - shown.sampleRateHz / 2;
-    const capHiHz = firstHz + shown.sampleRateHz;
+    const rawBins = activeSfft.bins;
+    const binHz = activeSfft.sampleRateHz / rawBins.length;
+    const firstHz = activeSfft.centerFreqHz - activeSfft.sampleRateHz / 2;
+    const capHiHz = firstHz + activeSfft.sampleRateHz;
+    const activeView = clampView(zoomView, activeSfft.sampleRateHz, rawBins.length);
+    const activeCenterHz = pendingLoHz ?? activeSfft.centerFreqHz;
+    const { loHz, hiHz } = viewRange(activeCenterHz, activeSfft.sampleRateHz, activeView);
     const span = hiHz - loHz;
+    viewRef.current = activeView;
+    effectiveCenterRef.current = activeCenterHz;
 
     const b = (buffersRef.current ??= {
       wf: document.createElement("canvas"),
@@ -307,43 +380,85 @@ export default function FullSpectrum({
       phosphorKey: [],
     });
 
-    const fresh = !frozen && b.last !== shown;
-    if (fresh) {
-      // A remount gets the frame that is already on top of the history.
-      if (rowAt(0)?.bins !== bins) pushRow(bins, performance.now());
-      b.last = shown;
+    const queue = pendingRowsRef.current;
+    const toPush = queue.length > 0 ? queue.splice(0, MAX_PENDING_WF_ROWS) : [];
+    if (!frozen && toPush.length === 0 && b.last !== activeSfft) {
+      toPush.push(activeSfft);
     }
+    const fresh = !frozen && toPush.length > 0;
 
     // The waterfall buffer holds one pixel per bin, so zooming only picks a slice of it.
     const rows = Math.max(1, Math.floor(wfH));
     const wfCtx = b.wf.getContext("2d");
     if (wfCtx) {
-      if (b.wf.width !== bins.length || b.wf.height !== rows || b.lut !== lut || b.minDb !== minDb || b.maxDb !== maxDb) {
-        b.wf.width = bins.length;
+      if (
+        b.wf.width !== rawBins.length ||
+        b.wf.height !== rows ||
+        b.lut !== lut ||
+        b.minDb !== minDb ||
+        b.maxDb !== maxDb
+      ) {
+        for (const item of toPush) {
+          if (rowAt(0)?.bins !== item.bins) pushRow(item.bins, performance.now());
+          b.last = item;
+        }
+        b.wf.width = rawBins.length;
         b.wf.height = rows;
-        b.row = wfCtx.createImageData(bins.length, 1);
+        b.row = wfCtx.createImageData(rawBins.length, 1);
         b.lut = lut;
         b.minDb = minDb;
         b.maxDb = maxDb;
         repaint(b, minDb, maxDb, lut);
       } else if (fresh && b.row) {
-        wfCtx.drawImage(b.wf, 0, 0, bins.length, rows - 1, 0, 1, bins.length, rows - 1);
-        colorRow(bins, b.row.data, bins.length, minDb, maxDb, lut);
-        wfCtx.putImageData(b.row, 0, 0);
+        for (const item of toPush) {
+          if (item.bins.length !== rawBins.length) continue;
+          if (rowAt(0)?.bins !== item.bins) pushRow(item.bins, performance.now());
+          wfCtx.drawImage(b.wf, 0, 0, rawBins.length, rows - 1, 0, 1, rawBins.length, rows - 1);
+          colorRow(item.bins, b.row.data, rawBins.length, minDb, maxDb, lut);
+          wfCtx.putImageData(b.row, 0, 0);
+          b.last = item;
+        }
       }
     }
 
-    // Peak hold, in bins, for as long as the capture stays where it is.
+    // Peak hold, in raw bins, for as long as the capture stays where it is.
     if (!layout.peak) b.peak = null;
-    else if (!b.peak || b.peak.length !== bins.length || b.peakKey[0] !== shown.centerFreqHz || b.peakKey[1] !== shown.sampleRateHz) {
-      b.peak = Float32Array.from(bins);
-      b.peakKey = [shown.centerFreqHz, shown.sampleRateHz];
+    else if (
+      !b.peak ||
+      b.peak.length !== rawBins.length ||
+      b.peakKey[0] !== activeSfft.centerFreqHz ||
+      b.peakKey[1] !== activeSfft.sampleRateHz
+    ) {
+      b.peak = Float32Array.from(rawBins);
+      b.peakKey = [activeSfft.centerFreqHz, activeSfft.sampleRateHz];
     } else if (fresh) {
-      for (let i = 0; i < bins.length; i += 1) if (bins[i] > b.peak[i] || !Number.isFinite(b.peak[i])) b.peak[i] = bins[i];
+      for (const item of toPush) {
+        if (item.bins.length !== rawBins.length) continue;
+        for (let i = 0; i < rawBins.length; i += 1) {
+          if (item.bins[i] > b.peak[i] || !Number.isFinite(b.peak[i])) b.peak[i] = item.bins[i];
+        }
+      }
+    }
+
+    // Smooth the top trace with EMA only when a new frame arrives (or the preset changes);
+    // UI-only redraws reuse the cached buffer and waterfall/peak hold stay raw.
+    const activePreset = prefs.smoothing ?? DEFAULT_SPECTRUM_SMOOTHING;
+    let bins: Float32Array;
+    if (frozen) {
+      bins = rawBins;
+    } else {
+      const cache = smoothedCacheRef.current;
+      if (cache.frame !== activeSfft || cache.preset !== activePreset || !cache.bins) {
+        const nextBins = smootherRef.current.update(activeSfft, activePreset);
+        cache.frame = activeSfft;
+        cache.preset = activePreset;
+        cache.bins = nextBins;
+      }
+      bins = cache.bins;
     }
 
     const firstBin = Math.max(0, Math.floor((loHz - firstHz) / binHz));
-    const lastBin = Math.min(bins.length - 1, Math.ceil((hiHz - firstHz) / binHz));
+    const lastBin = Math.min(rawBins.length - 1, Math.ceil((hiHz - firstHz) / binHz));
     const hasBinsInView = lastBin >= firstBin;
     const trace = (target: CanvasRenderingContext2D, data: Float32Array) => {
       for (let i = firstBin; i <= lastBin; i += 1) {
@@ -507,7 +622,11 @@ export default function FullSpectrum({
     ctx.textBaseline = "middle";
     ctx.fillText("dBFS", 0, 0);
     ctx.restore();
-  }, [shown, frozen, size, validatedDb.minDb, validatedDb.maxDb, lut, loHz, hiHz, layout.peak, layout.phosphor, markers, cursor, connected, isPanning]);
+  };
+
+  useEffect(() => {
+    scheduleDraw();
+  }, [shown, frozen, size, validatedDb.minDb, validatedDb.maxDb, lut, prefs.smoothing, loHz, hiHz, layout.peak, layout.phosphor, markers, cursor, connected, isPanning, scheduleDraw]);
 
   // Smooth wheel interaction:
   // - Plain vertical wheel ALWAYS zooms smoothly anchored at cursor X (no Ctrl/Cmd needed).
@@ -865,6 +984,18 @@ export default function FullSpectrum({
             </option>
           ))}
         </select>
+        <select
+          className="select-mono spectrum-select"
+          aria-label="Smoothing"
+          value={prefs.smoothing ?? DEFAULT_SPECTRUM_SMOOTHING}
+          onChange={(e) => updatePrefs({ smoothing: e.target.value as SpectrumSmoothingPresetId })}
+        >
+          {SPECTRUM_SMOOTHING_PRESETS.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.label}
+            </option>
+          ))}
+        </select>
         {toggle(tr("full.peak"), layout.peak, () => onLayout({ peak: !layout.peak }))}
         {toggle(tr("full.phosphor"), layout.phosphor, () => onLayout({ phosphor: !layout.phosphor }))}
         {toggle(tr("full.caliper"), measuring, () => {
@@ -876,7 +1007,8 @@ export default function FullSpectrum({
           className="btn btn-xs"
           disabled={!connected || !sfft}
           onClick={() => {
-            const next = sfft ? computeAutoDbRange(sfft.bins) : null;
+            const current = store?.getLatestSfft() ?? sfft;
+            const next = current ? computeAutoDbRange(current.bins) : null;
             if (!next) return;
             setAutoRange(next);
             onAutoRange(next);
@@ -884,7 +1016,19 @@ export default function FullSpectrum({
         >
           {tr("spectrum.autoDb")}
         </button>
-        {toggle(tr(frozen ? "spectrum.resume" : "spectrum.freeze"), frozen !== null, () => setFrozen(frozen ? null : sfft), !connected || !shown)}
+        {toggle(
+          tr(frozen ? "spectrum.resume" : "spectrum.freeze"),
+          frozen !== null,
+          () => {
+            if (frozen) {
+              setFrozen(null);
+            } else {
+              pendingRowsRef.current.length = 0;
+              setFrozen(store?.getLatestSfft() ?? sfft);
+            }
+          },
+          !connected || !shown,
+        )}
       </div>
 
       <div
@@ -969,6 +1113,7 @@ export default function FullSpectrum({
 
       <SpectrumMinimap
         sfft={shown}
+        store={store}
         connected={connected}
         viewLoHz={loHz}
         viewHiHz={hiHz}

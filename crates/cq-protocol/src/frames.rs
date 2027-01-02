@@ -13,6 +13,10 @@ use crate::ProtocolError;
 
 /// Header size for `SFFT` spectrum frames.
 pub const SFFT_HEADER_LEN: usize = 32;
+/// Bit 31 of `SFFT`'s `bin_count_and_flags` word indicates quantized `u8` bins.
+pub const SFFT_FLAG_U8: u32 = 0x8000_0000;
+/// Mask for the bin count stored in bits `0..30` of `SFFT`'s `bin_count_and_flags` word.
+pub const SFFT_BIN_COUNT_MASK: u32 = 0x7FFF_FFFF;
 /// Header size for `SAUD` PCM audio frames.
 pub const SAUD_HEADER_LEN: usize = 16;
 /// Fixed packet size for `SMTR` RF meter telemetry frames.
@@ -70,6 +74,49 @@ impl SfftFrame {
         Ok(out)
     }
 
+    /// Encode an `SFFT` frame using quantized `u8` bins (bit 31 set in `bin_count_and_flags`).
+    pub fn encode_u8(&self) -> Result<Vec<u8>, ProtocolError> {
+        if self.bins.is_empty() {
+            return Err(ProtocolError::EmptyPayload("SFFT"));
+        }
+        if self.bins.len() > SFFT_BIN_COUNT_MASK as usize {
+            return Err(ProtocolError::InvalidField {
+                tag: "SFFT",
+                field: "bin_count",
+            });
+        }
+        if !self.min_db.is_finite() || !self.max_db.is_finite() || self.max_db <= self.min_db {
+            return Err(ProtocolError::InvalidField {
+                tag: "SFFT",
+                field: "max_db",
+            });
+        }
+        let bin_count_and_flags = (self.bins.len() as u32) | SFFT_FLAG_U8;
+        let total_len =
+            SFFT_HEADER_LEN
+                .checked_add(self.bins.len())
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SFFT",
+                    field: "bin_count",
+                })?;
+        let span = self.max_db - self.min_db;
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(b"SFFT");
+        out.extend_from_slice(&bin_count_and_flags.to_le_bytes());
+        out.extend_from_slice(&self.center_freq_hz.to_le_bytes());
+        out.extend_from_slice(&self.sample_rate_hz.to_le_bytes());
+        out.extend_from_slice(&self.min_db.to_le_bytes());
+        out.extend_from_slice(&self.max_db.to_le_bytes());
+        for &db in &self.bins {
+            let q = if db.is_finite() {
+                (((db - self.min_db) / span).clamp(0.0, 1.0) * 255.0).round() as u8
+            } else {
+                0u8
+            };
+            out.push(q);
+        }
+        Ok(out)
+    }
     /// Validate that metadata and all FFT bins are finite and physically sane.
     pub fn validate(&self) -> Result<(), ProtocolError> {
         if self.bins.is_empty() {
@@ -111,7 +158,11 @@ impl SfftFrame {
     /// Decode an `SFFT` frame strictly: rejects trailing bytes and validates finite fields.
     pub fn decode_strict(bytes: &[u8]) -> Result<Self, ProtocolError> {
         let frame = Self::decode(bytes)?;
-        let expected_payload =
+        let raw_count = u32::from_le_bytes(slice4(bytes, 4));
+        let is_u8 = (raw_count & SFFT_FLAG_U8) != 0;
+        let expected_payload = if is_u8 {
+            frame.bins.len()
+        } else {
             frame
                 .bins
                 .len()
@@ -119,7 +170,8 @@ impl SfftFrame {
                 .ok_or(ProtocolError::InvalidField {
                     tag: "SFFT",
                     field: "bin_count",
-                })?;
+                })?
+        };
         let actual_payload = bytes.len() - SFFT_HEADER_LEN;
         if actual_payload != expected_payload {
             return Err(ProtocolError::LengthMismatch {
@@ -139,16 +191,22 @@ impl SfftFrame {
             });
         }
         check_magic(bytes, *b"SFFT")?;
-        let bin_count = u32::from_le_bytes(slice4(bytes, 4)) as usize;
+        let raw_count = u32::from_le_bytes(slice4(bytes, 4));
+        let is_u8 = (raw_count & SFFT_FLAG_U8) != 0;
+        let bin_count = (raw_count & SFFT_BIN_COUNT_MASK) as usize;
         if bin_count == 0 {
             return Err(ProtocolError::EmptyPayload("SFFT"));
         }
-        let payload_len = bin_count
-            .checked_mul(4)
-            .ok_or(ProtocolError::InvalidField {
-                tag: "SFFT",
-                field: "bin_count",
-            })?;
+        let payload_len = if is_u8 {
+            bin_count
+        } else {
+            bin_count
+                .checked_mul(4)
+                .ok_or(ProtocolError::InvalidField {
+                    tag: "SFFT",
+                    field: "bin_count",
+                })?
+        };
         let actual_payload = bytes.len() - SFFT_HEADER_LEN;
         if actual_payload < payload_len {
             return Err(ProtocolError::LengthMismatch {
@@ -161,9 +219,23 @@ impl SfftFrame {
         let min_db = f32::from_le_bytes(slice4(bytes, 24));
         let max_db = f32::from_le_bytes(slice4(bytes, 28));
         let mut bins = Vec::with_capacity(bin_count);
-        for i in 0..bin_count {
-            let off = SFFT_HEADER_LEN + i * 4;
-            bins.push(f32::from_le_bytes(slice4(bytes, off)));
+        if is_u8 {
+            if !min_db.is_finite() || !max_db.is_finite() || max_db <= min_db {
+                return Err(ProtocolError::InvalidField {
+                    tag: "SFFT",
+                    field: "max_db",
+                });
+            }
+            let scale = (max_db - min_db) / 255.0;
+            for i in 0..bin_count {
+                let byte = bytes[SFFT_HEADER_LEN + i];
+                bins.push(min_db + f32::from(byte) * scale);
+            }
+        } else {
+            for i in 0..bin_count {
+                let off = SFFT_HEADER_LEN + i * 4;
+                bins.push(f32::from_le_bytes(slice4(bytes, off)));
+            }
         }
         Ok(Self {
             center_freq_hz,
@@ -1753,6 +1825,108 @@ mod tests {
                 declared: 2,
                 actual: 1,
             })
+        );
+    }
+
+    #[test]
+    fn sfft_u8_round_trip_saturation_and_canonical_vector() {
+        let frame = SfftFrame {
+            center_freq_hz: 145_500_000.0,
+            sample_rate_hz: 2_048_000.0,
+            min_db: -110.0,
+            max_db: -10.0,
+            bins: vec![-120.0, -60.0, -10.0, 5.0],
+        };
+        let bytes = frame.encode_u8().expect("encode sfft u8");
+        assert_eq!(bytes.len(), SFFT_HEADER_LEN + 4);
+        assert_eq!(&bytes[0..4], b"SFFT");
+        assert_eq!(u32::from_le_bytes(slice4(&bytes, 4)), SFFT_FLAG_U8 | 4);
+        // Quantized bytes: -120 -> 0 (sat), -60 -> 128 (0.5 * 255 rounded), -10 -> 255, 5 -> 255 (sat)
+        assert_eq!(&bytes[SFFT_HEADER_LEN..], &[0, 128, 255, 255]);
+
+        let decoded = SfftFrame::decode(&bytes).expect("decode sfft u8");
+        let strict = SfftFrame::decode_strict(&bytes).expect("decode_strict sfft u8");
+        assert_eq!(decoded, strict);
+        assert_eq!(decoded.bins.len(), 4);
+        assert!((decoded.bins[0] - (-110.0)).abs() < 1e-4);
+        assert!((decoded.bins[2] - (-10.0)).abs() < 1e-4);
+        assert!((decoded.bins[3] - (-10.0)).abs() < 1e-4);
+
+        let max_err = (frame.max_db - frame.min_db) / 510.0 + 1e-4;
+        assert!((decoded.bins[1] - (-60.0)).abs() <= max_err);
+
+        // Non-finite bin saturates to 0.
+        let non_finite = SfftFrame {
+            bins: vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY],
+            ..frame.clone()
+        };
+        let nf_bytes = non_finite.encode_u8().expect("encode non-finite u8");
+        assert_eq!(&nf_bytes[SFFT_HEADER_LEN..], &[0, 0, 0]);
+
+        // Reject invalid encode_u8 bounds.
+        let bad_bounds = SfftFrame {
+            min_db: -10.0,
+            max_db: -10.0,
+            ..frame.clone()
+        };
+        assert_eq!(
+            bad_bounds.encode_u8(),
+            Err(ProtocolError::InvalidField {
+                tag: "SFFT",
+                field: "max_db",
+            })
+        );
+
+        // Reject bin_count == 0 with u8 flag.
+        let mut zero_u8 = vec![0u8; SFFT_HEADER_LEN];
+        zero_u8[0..4].copy_from_slice(b"SFFT");
+        zero_u8[4..8].copy_from_slice(&SFFT_FLAG_U8.to_le_bytes());
+        assert_eq!(
+            SfftFrame::decode(&zero_u8),
+            Err(ProtocolError::EmptyPayload("SFFT"))
+        );
+
+        // Reject invalid min/max on decode.
+        let mut bad_range = bytes.clone();
+        bad_range[24..28].copy_from_slice(&(-10.0_f32).to_le_bytes());
+        bad_range[28..32].copy_from_slice(&(-20.0_f32).to_le_bytes());
+        assert_eq!(
+            SfftFrame::decode(&bad_range),
+            Err(ProtocolError::InvalidField {
+                tag: "SFFT",
+                field: "max_db",
+            })
+        );
+
+        // Reject truncated u8 payload.
+        assert_eq!(
+            SfftFrame::decode(&bytes[..bytes.len() - 1]),
+            Err(ProtocolError::LengthMismatch {
+                declared: 4,
+                actual: 3,
+            })
+        );
+
+        // Reject trailing byte in decode_strict.
+        let mut with_extra = bytes.clone();
+        with_extra.push(0xAA);
+        assert_eq!(
+            SfftFrame::decode_strict(&with_extra),
+            Err(ProtocolError::LengthMismatch {
+                declared: 4,
+                actual: 5,
+            })
+        );
+
+        // Canonical 4-bin hex vector shared with JS tests.
+        let mut hex = String::with_capacity(bytes.len() * 2);
+        for b in &bytes {
+            use std::fmt::Write;
+            let _ = write!(hex, "{b:02x}");
+        }
+        assert_eq!(
+            hex,
+            "5346465404000080000000c04e58a1410000000000403f410000dcc2000020c10080ffff"
         );
     }
 }

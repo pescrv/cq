@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::frames::{SFFT_HEADER_LEN, SMTR_PACKET_LEN};
-use crate::{BinaryFrameHeader, BinaryFrameTag, ProtocolError};
+use crate::{BinaryFrameHeader, BinaryFrameTag, ProtocolError, FRAME_HEADER_LEN};
 
 /// Lower bound of the Thin-Stream target budget (80 KB/s).
 pub const THIN_STREAM_MIN_BYTES_PER_SEC: u32 = 80 * 1024;
@@ -50,6 +50,19 @@ impl ThinStreamConfig {
         let audio_bps = (u32::from(self.audio_bitrate_kbps).saturating_mul(1000)) / 8;
         let meter_bps = 20u32.saturating_mul(SMTR_PACKET_LEN as u32);
         fft_bps.saturating_add(audio_bps).saturating_add(meter_bps)
+    }
+
+    /// Estimated steady-state wire bytes/sec using quantized `u8` `SFFT` bins, including the
+    /// 16-byte `BinaryFrameHeader` envelope on both `SFFT` and `SMTR`.
+    pub fn estimated_bytes_per_sec_u8(&self) -> u32 {
+        let sfft_wire = (FRAME_HEADER_LEN as u32)
+            .saturating_add(SFFT_HEADER_LEN as u32)
+            .saturating_add(u32::from(self.fft_bins));
+        let smtr_wire = (FRAME_HEADER_LEN as u32).saturating_add(SMTR_PACKET_LEN as u32);
+        let spectrum_bps =
+            u32::from(self.fft_fps).saturating_mul(sfft_wire.saturating_add(smtr_wire));
+        let audio_bps = (u32::from(self.audio_bitrate_kbps).saturating_mul(1000)) / 8;
+        spectrum_bps.saturating_add(audio_bps)
     }
 
     /// Returns true if the estimated throughput does not exceed
@@ -399,5 +412,35 @@ mod tests {
         };
         assert!(!extreme.is_within_budget());
         assert!(extreme.estimated_bytes_per_sec() > THIN_STREAM_MAX_BYTES_PER_SEC);
+    }
+
+    #[test]
+    fn estimated_bytes_per_sec_u8_reduces_spectrum_and_scales_linearly() {
+        let cfg30 = ThinStreamConfig {
+            fft_fps: 30,
+            fft_bins: 1024,
+            audio_bitrate_kbps: 0,
+            allow_raw_iq_on_lan: false,
+        };
+        let f32_bps = cfg30.estimated_bytes_per_sec();
+        let u8_bps = cfg30.estimated_bytes_per_sec_u8();
+        // 30 * ((16 + 32 + 1024) + (16 + 20)) = 30 * 1108 = 33_240
+        assert_eq!(u8_bps, 33_240);
+        assert!(u8_bps * 3 < f32_bps);
+
+        let cfg60 = ThinStreamConfig {
+            fft_fps: 60,
+            ..cfg30.clone()
+        };
+        assert_eq!(cfg60.estimated_bytes_per_sec_u8(), u8_bps * 2);
+
+        let cfg_double_bins = ThinStreamConfig {
+            fft_bins: 2048,
+            ..cfg30
+        };
+        assert_eq!(
+            cfg_double_bins.estimated_bytes_per_sec_u8(),
+            u8_bps + 30 * 1024
+        );
     }
 }

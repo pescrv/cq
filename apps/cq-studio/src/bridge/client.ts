@@ -95,7 +95,10 @@ export function decodeThinStreamPacket(buffer: ArrayBuffer | Uint8Array): ThinSt
   return { tag, version, flags, sequence, payloadLen, payload };
 }
 
-/** Decode an `SFFT` frame (32 B header + `binCount * f32` LE). */
+const SFFT_FLAG_U8 = 0x8000_0000;
+const SFFT_BIN_COUNT_MASK = 0x7fff_ffff;
+
+/** Decode an `SFFT` frame (32 B header + `binCount * f32` LE or quantized `binCount * u8`). */
 export function decodeSfft(bytes: Uint8Array): SFFT {
   if (bytes.byteLength < 32) {
     throw new Error(`SFFT header truncated: ${bytes.byteLength} B`);
@@ -104,11 +107,13 @@ export function decodeSfft(bytes: Uint8Array): SFFT {
   if (readMagic(view, 0) !== "SFFT") {
     throw new Error("Expected SFFT magic");
   }
-  const binCount = view.getUint32(4, true);
+  const rawCount = view.getUint32(4, true);
+  const isU8 = (rawCount & SFFT_FLAG_U8) !== 0;
+  const binCount = rawCount & SFFT_BIN_COUNT_MASK;
   if (binCount === 0) {
     throw new Error("SFFT binCount must be > 0");
   }
-  const needed = 32 + binCount * 4;
+  const needed = 32 + (isU8 ? binCount : binCount * 4);
   if (bytes.byteLength < needed) {
     throw new Error(`SFFT payload truncated: need ${needed} B, got ${bytes.byteLength} B`);
   }
@@ -123,10 +128,20 @@ export function decodeSfft(bytes: Uint8Array): SFFT {
     throw new Error("SFFT dB range metadata must be finite");
   }
   const bins = new Float32Array(binCount);
+  if (isU8) {
+    if (maxDb <= minDb) {
+      throw new Error("SFFT u8 requires maxDb > minDb");
+    }
+    const scale = (maxDb - minDb) / 255;
+    for (let i = 0; i < binCount; i += 1) {
+      bins[i] = minDb + view.getUint8(32 + i) * scale;
+    }
+    return { magic: "SFFT", binCount, centerFreqHz, sampleRateHz, minDb, maxDb, bins, encoding: "u8" };
+  }
   for (let i = 0; i < binCount; i += 1) {
     bins[i] = view.getFloat32(32 + i * 4, true);
   }
-  return { magic: "SFFT", binCount, centerFreqHz, sampleRateHz, minDb, maxDb, bins };
+  return { magic: "SFFT", binCount, centerFreqHz, sampleRateHz, minDb, maxDb, bins, encoding: "f32" };
 }
 
 /** Decode an `SAUD` frame (16 B header + `frames * channels * i16` LE). */
@@ -651,6 +666,8 @@ export class CqBridgeClient {
     fftSize?: number;
     fftWindow?: "rectangular" | "blackman" | "nuttall";
     fftRate?: number;
+    spectrumPush?: boolean;
+    sfftEncoding?: "f32" | "u8";
   }): Promise<unknown> {
     return this.call("frontend.configure", params);
   }

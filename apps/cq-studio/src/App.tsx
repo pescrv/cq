@@ -83,6 +83,7 @@ import {
   seekGuardHz,
   seekHops,
 } from "./lib/seek";
+import { spectrumStore } from "./lib/spectrumStore";
 import { SYNC_INTERVAL_MS, shouldSendSync } from "./lib/syncLoop";
 import { DEFAULT_TUNING_STEP_HZ, formatStepLabel } from "./lib/tuningSteps";
 import {
@@ -205,6 +206,9 @@ export default function App() {
   const [frameCount, setFrameCount] = useState(0);
   const [thinStream, setThinStream] = useState(false);
   const [waterfallFrozen, setWaterfallFrozen] = useState(false);
+  const [spectrumPushActive, setSpectrumPushActive] = useState(false);
+  const lastUiSfftRef = useRef<SFFT | null>(null);
+  const lastUiSmtrRef = useRef<SMTR | null>(null);
   const [stepHz, setStepHz] = useState(DEFAULT_TUNING_STEP_HZ);
   const [bookmarkFormOpen, setBookmarkFormOpen] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
@@ -245,7 +249,21 @@ export default function App() {
       lastSampleMsRef.current = now;
       setBytesPerSec(bytes / elapsedSec);
       setUptimeMs(Math.max(0, Date.now() - startMs));
+      setFrameCount(spectrumStore.getFrameCount());
     }, 1000);
+
+    const uiSnapshotTimer = window.setInterval(() => {
+      const nextSfft = spectrumStore.getLatestSfft();
+      if (nextSfft !== lastUiSfftRef.current) {
+        lastUiSfftRef.current = nextSfft;
+        setLastSfft(nextSfft);
+      }
+      const nextSmtr = spectrumStore.getLatestSmtr();
+      if (nextSmtr !== lastUiSmtrRef.current) {
+        lastUiSmtrRef.current = nextSmtr;
+        setLastSmtr(nextSmtr);
+      }
+    }, 200);
 
     const pingTimer = window.setInterval(() => {
       const client = clientRef.current;
@@ -257,6 +275,7 @@ export default function App() {
 
     return () => {
       window.clearInterval(rateTimer);
+      window.clearInterval(uiSnapshotTimer);
       window.clearInterval(pingTimer);
     };
   }, [connState, measurePing]);
@@ -382,12 +401,17 @@ export default function App() {
           }
           if (state === "disconnected") {
             bytesWindowRef.current = 0;
+            spectrumStore.reset();
+            lastUiSfftRef.current = null;
+            lastUiSmtrRef.current = null;
             setBytesPerSec(0);
             setPingRttMs(null);
             setEngineState(null);
             setLastSfft(null);
             setLastSmtr(null);
             setLastScon(null);
+            setFrameCount(0);
+            setSpectrumPushActive(false);
             audio.reset();
           }
         },
@@ -397,14 +421,22 @@ export default function App() {
         },
         onFrame: (frame: BridgeBinaryFrame) => {
           if (clientRef.current !== client) return;
-          setFrameCount((n) => n + 1);
+          spectrumStore.incrementFrameCount();
           switch (frame.magic) {
             case "SFFT":
-              setLastSfft(frame);
+              spectrumStore.pushSfft(frame);
               averagerRef.current.push(frame);
+              if (lastUiSfftRef.current === null) {
+                lastUiSfftRef.current = frame;
+                setLastSfft(frame);
+              }
               break;
             case "SMTR":
-              setLastSmtr(frame);
+              spectrumStore.pushSmtr(frame);
+              if (lastUiSmtrRef.current === null) {
+                lastUiSmtrRef.current = frame;
+                setLastSmtr(frame);
+              }
               break;
             case "SCON":
               setLastScon(frame);
@@ -716,12 +748,40 @@ export default function App() {
   isSimulatedRef.current = isSimulated;
   const isReplay = isReplayEngineState(engineState);
 
+  const spectrumPushSupported = Boolean(engineState?.live?.spectrumPushSupported);
+
+  useEffect(() => {
+    const client = clientRef.current;
+    if (!isConnected || !client || !spectrumPushSupported) {
+      setSpectrumPushActive(false);
+      return;
+    }
+    const wantPush = isSourceRunning && !waterfallFrozen;
+    let cancelled = false;
+    void client
+      .configureFrontend({ spectrumPush: wantPush })
+      .then(() => {
+        if (!cancelled && clientRef.current === client) {
+          setSpectrumPushActive(wantPush);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && clientRef.current === client) {
+          setSpectrumPushActive(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected, spectrumPushSupported, isSourceRunning, waterfallFrozen]);
+
   useEffect(() => {
     if (
       !shouldSendSync({
         connected: isConnected,
         running: isSourceRunning,
         frozen: waterfallFrozen,
+        serverPushActive: spectrumPushActive,
       })
     ) {
       return;
@@ -734,7 +794,7 @@ export default function App() {
     }, SYNC_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
-  }, [isConnected, isSourceRunning, waterfallFrozen]);
+  }, [isConnected, isSourceRunning, waterfallFrozen, spectrumPushActive]);
 
   useEffect(() => {
     if (!isConnected) return;
@@ -1063,9 +1123,12 @@ export default function App() {
               break;
             }
           }
-          if (!clicked && lastSfft) {
-            const next = computeAutoDbRange(lastSfft.bins);
-            if (next) runRpc((c) => c.setFftRange(next.minDb, next.maxDb), false);
+          if (!clicked) {
+            const latest = spectrumStore.getLatestSfft() ?? lastSfft;
+            if (latest) {
+              const next = computeAutoDbRange(latest.bins);
+              if (next) runRpc((c) => c.setFftRange(next.minDb, next.maxDb), false);
+            }
           }
           break;
         }
@@ -1305,6 +1368,7 @@ export default function App() {
     full ? (
       <FullRadio
         sfft={inRadio && isSourceRunning ? lastSfft : null}
+        store={spectrumStore}
         stopped={isConnected && !isSourceRunning}
         connectionState={connState}
         frameCount={frameCount}
@@ -1329,6 +1393,7 @@ export default function App() {
       <SpectrumWaterfall
         // Field shows what the receiver is on, also while a decoder has it.
         sfft={(inRadio || field) && isSourceRunning ? lastSfft : null}
+        store={spectrumStore}
         stopped={isConnected && !isSourceRunning}
         onStart={!field && isConnected && !isSourceRunning && !recovering ? handleStartSource : undefined}
         offlineContent={!field && offline ? offlineCard : undefined}

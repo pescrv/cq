@@ -33,10 +33,18 @@ describe("shouldSendSync", () => {
     );
   });
 
-  it("blocks sending when disconnected, stopped, or frozen", () => {
+  it("blocks sending when disconnected, stopped, frozen, or serverPushActive is true", () => {
     assert.equal(shouldSendSync({ connected: false, running: true, frozen: false }), false);
     assert.equal(shouldSendSync({ connected: true, running: false, frozen: false }), false);
     assert.equal(shouldSendSync({ connected: true, running: true, frozen: true }), false);
+    assert.equal(
+      shouldSendSync({ connected: true, running: true, frozen: false, serverPushActive: true }),
+      false,
+    );
+    assert.equal(
+      shouldSendSync({ connected: true, running: true, frozen: false, serverPushActive: false }),
+      true,
+    );
   });
 
   it("blocks sending when bufferedAmount reaches or exceeds maxBufferedBytes", () => {
