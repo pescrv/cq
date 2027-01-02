@@ -63,7 +63,7 @@ Copy [`tauri-sidecar-capabilities.example.json`](./tauri-sidecar-capabilities.ex
 
 To guarantee that the standalone CLI binary and the sidecar bundled inside CQ Studio **never drift**:
 
-1. Build `cq-sentinel` **once** per target (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`).
+1. Build `cq-sentinel` **once** per target (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`). The static Linux (musl) binaries are staged under the `-gnu` name of the Tauri host triple.
 2. Copy/stage that exact artifact into `src-tauri/binaries/cq-sentinel-<target-triple>[.exe]`.
 3. Verify its SHA-256 matches `SHA256SUMS` before invoking `tauri-apps/tauri-action`.
 4. Never compile a second copy inside the Tauri build step.
@@ -160,7 +160,7 @@ Requests use `{ "id": <u64>, "method": "<name>", "params"?: { ... } }` (camelCas
 
 ```json
 {
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "pid": 4182,
   "wsUrl": "ws://127.0.0.1:5259",
   "wsPort": 5259,

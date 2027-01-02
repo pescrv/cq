@@ -20,8 +20,8 @@ interface Env {
 }
 
 const ARTIFACT_FILES: Record<string, string> = {
-  "linux-x64": "cq-sentinel-x86_64-unknown-linux-gnu.tar.gz",
-  "linux-arm64": "cq-sentinel-aarch64-unknown-linux-gnu.tar.gz",
+  "linux-x64": "cq-sentinel-x86_64-unknown-linux-musl.tar.gz",
+  "linux-arm64": "cq-sentinel-aarch64-unknown-linux-musl.tar.gz",
   "macos-arm64": "cq-sentinel-aarch64-apple-darwin.tar.gz",
   "macos-x64": "cq-sentinel-x86_64-apple-darwin.tar.gz",
   "win-x64": "cq-sentinel-x86_64-pc-windows-msvc.zip",

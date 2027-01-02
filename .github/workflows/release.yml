@@ -32,18 +32,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
+          # Linux builds are static (musl): they do not depend on the host's glibc.
+          - target: x86_64-unknown-linux-musl
             os: ubuntu-24.04
             archive_ext: tar.gz
             bin_ext: ""
             nfpm_arch: amd64
             build_packages: true
-          - target: aarch64-unknown-linux-gnu
+            build_rpm: true
+          - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
             archive_ext: tar.gz
             bin_ext: ""
             nfpm_arch: arm64
             build_packages: true
+            build_rpm: true
+          # 32-bit Raspberry Pi OS / OSMC. nfpm calls armhf "arm7".
+          - target: armv7-unknown-linux-musleabihf
+            os: ubuntu-24.04
+            archive_ext: tar.gz
+            bin_ext: ""
+            nfpm_arch: arm7
+            build_packages: true
+            build_rpm: false
           - target: aarch64-apple-darwin
             os: macos-15
             archive_ext: tar.gz
@@ -71,8 +82,17 @@ jobs:
         id: version
         shell: bash
         run: |
+          CRATE_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
           RAW_TAG="${{ inputs.tag || github.ref_name }}"
+          # A manual run on a branch is a dry run: name it after the crate.
+          if [ -z "${{ inputs.tag }}" ] && [ "${{ github.ref_type }}" != "tag" ]; then
+            RAW_TAG="v${CRATE_VERSION}"
+          fi
           VERSION="${RAW_TAG#v}"
+          if [ "$VERSION" != "$CRATE_VERSION" ]; then
+            echo "::error::Tag ${RAW_TAG} does not match Cargo.toml version ${CRATE_VERSION}"
+            exit 1
+          fi
           echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -93,10 +113,34 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libusb-1.0-0-dev
 
+      # No C code in the dependency tree, so rust-lld links every musl target,
+      # the 32-bit ARM one included, without a cross toolchain.
+      - name: Link musl targets with rust-lld
+        if: contains(matrix.target, 'musl')
+        shell: bash
+        run: |
+          TRIPLE="$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')"
+          echo "CARGO_TARGET_${TRIPLE}_LINKER=rust-lld" >> "$GITHUB_ENV"
+
       - name: Build cq-sentinel release binary
         shell: bash
         run: |
           cargo build --release --locked -p cq-sentinel --target "${{ matrix.target }}"
+
+      - name: Verify the Linux binary is static
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          BIN_FILE="target/${{ matrix.target }}/release/${BIN_NAME}"
+          if readelf --program-headers --dynamic "$BIN_FILE" | grep -E 'INTERP|\(NEEDED\)'; then
+            echo "::error::${BIN_FILE} is not statically linked"
+            exit 1
+          fi
+          # The armv7 binary is cross-built; the x86_64 runner cannot run it.
+          case "${{ matrix.target }}" in
+            armv7-*) ;;
+            *) "$BIN_FILE" --version ;;
+          esac
 
       # Single-hash sidecar guarantee: stage the exact compiled binary once per
       # target so standalone archives, .deb/.rpm packages, and future CQ Studio
@@ -206,10 +250,11 @@ jobs:
         shell: bash
         run: |
           NFPM_VER="2.41.3"
-          case "${{ matrix.nfpm_arch }}" in
-            amd64) ARCH="x86_64" ;;
-            arm64) ARCH="arm64" ;;
-            *) echo "unsupported arch: ${{ matrix.nfpm_arch }}" && exit 1 ;;
+          # nfpm runs on the runner, whatever architecture it packages.
+          case "$(uname -m)" in
+            x86_64) ARCH="x86_64" ;;
+            aarch64) ARCH="arm64" ;;
+            *) echo "unsupported runner: $(uname -m)" && exit 1 ;;
           esac
           curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VER}/nfpm_${NFPM_VER}_Linux_${ARCH}.tar.gz" \
             | tar -xz -C /usr/local/bin nfpm
@@ -220,14 +265,19 @@ jobs:
         shell: bash
         env:
           NFPM_ARCH: ${{ matrix.nfpm_arch }}
+          BUILD_RPM: ${{ matrix.build_rpm }}
           NFPM_VERSION: ${{ steps.version.outputs.version }}
           CQ_BIN_PATH: ${{ steps.stage.outputs.stage_dir }}/${{ env.BIN_NAME }}
         run: |
           envsubst < packaging/linux/nfpm.yaml > /tmp/nfpm.yaml
+          DEB_ARCH="$NFPM_ARCH"
+          if [ "$NFPM_ARCH" = "arm7" ]; then DEB_ARCH="armhf"; fi
           nfpm package --config /tmp/nfpm.yaml --packager deb \
-            --target "out/${BIN_NAME}_${NFPM_VERSION}_${NFPM_ARCH}.deb"
-          nfpm package --config /tmp/nfpm.yaml --packager rpm \
-            --target "out/${BIN_NAME}-${NFPM_VERSION}.${NFPM_ARCH}.rpm"
+            --target "out/${BIN_NAME}_${NFPM_VERSION}_${DEB_ARCH}.deb"
+          if [ "$BUILD_RPM" = "true" ]; then
+            nfpm package --config /tmp/nfpm.yaml --packager rpm \
+              --target "out/${BIN_NAME}-${NFPM_VERSION}.${NFPM_ARCH}.rpm"
+          fi
 
       - name: Upload target artifacts
         uses: actions/upload-artifact@v4

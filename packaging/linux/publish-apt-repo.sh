@@ -18,7 +18,7 @@ DEB_DIR=""
 OUT_DIR="apt-repo"
 SUITE="stable"
 COMPONENT="main"
-ARCHITECTURES="amd64 arm64"
+ARCHITECTURES="amd64 arm64 armhf"
 
 while [ $# -gt 0 ]; do
   case "$1" in

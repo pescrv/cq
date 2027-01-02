@@ -400,7 +400,7 @@ Defined by `SessionInfo` in [`crates/cq-sentinel/src/mcp.rs`](../../crates/cq-se
 
 | Field | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `version` | `string` | Yes | Crate version from `CARGO_PKG_VERSION` (currently `"0.0.1"`) |
+| `version` | `string` | Yes | Crate version from `CARGO_PKG_VERSION` (currently `"0.1.0-alpha.2"`) |
 | `pid` | `u32` | Yes | OS process ID of the `cq-sentinel serve` process |
 | `wsUrl` | `string` | Yes | WebSocket URL, e.g. `"ws://127.0.0.1:5259"` |
 | `wsPort` | `u16` | Yes | Bound TCP port for WebSocket bridge |
@@ -412,7 +412,7 @@ Defined by `SessionInfo` in [`crates/cq-sentinel/src/mcp.rs`](../../crates/cq-se
 
 ```json
 {
-  "version": "0.0.1",
+  "version": "0.1.0-alpha.2",
   "pid": 4182,
   "wsUrl": "ws://127.0.0.1:5259",
   "wsPort": 5259,

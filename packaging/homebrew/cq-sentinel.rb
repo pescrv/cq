@@ -24,12 +24,12 @@ class CqSentinel < Formula
 
   on_linux do
     on_arm do
-      url "https://github.com/pescrv/cq/releases/download/v#{version}/cq-sentinel-#{version}-aarch64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/pescrv/cq/releases/download/v#{version}/cq-sentinel-#{version}-aarch64-unknown-linux-musl.tar.gz"
       sha256 "__SHA256_LINUX_ARM64__"
     end
 
     on_intel do
-      url "https://github.com/pescrv/cq/releases/download/v#{version}/cq-sentinel-#{version}-x86_64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/pescrv/cq/releases/download/v#{version}/cq-sentinel-#{version}-x86_64-unknown-linux-musl.tar.gz"
       sha256 "__SHA256_LINUX_X86_64__"
     end
   end

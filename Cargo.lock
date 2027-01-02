@@ -211,7 +211,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "cq-decoders"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cq-protocol",
  "serde",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "cq-dsp"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "num-complex",
  "pulp",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "cq-engine"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cq-decoders",
  "cq-dsp",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "cq-hw"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cq-dsp",
  "cq-protocol",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "cq-protocol"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "cq-sentinel"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "cq-decoders",
