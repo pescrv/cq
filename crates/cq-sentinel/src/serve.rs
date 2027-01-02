@@ -33,9 +33,9 @@ use cq_protocol::{
     BridgeRpcResponse, DecodersListResult, FftWindow, FrontendConfigureParams,
     HardwareControlOption, HardwareControlSchema, HardwareSourceSchema, ItuRegion, LeasePriority,
     McpSafetyMode, RadioState, RecorderState, ReplayDumpResult, ReplayState, RigctlCommand,
-    RigctlResponse, RigctlState, SaudFrame, SconFrame, SfftFrame, SigmfAnnotation, SigmfState,
-    SmtrFrame, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket, TxBackend, TxModMode, TxState,
-    VfoSummary,
+    RigctlResponse, RigctlState, SaudFrame, SconFrame, SfftEncoding, SfftFrame, SigmfAnnotation,
+    SigmfState, SmtrFrame, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket, TxBackend,
+    TxModMode, TxState, VfoSummary,
 };
 use serde_json::{json, Value};
 
@@ -90,6 +90,60 @@ pub const DEFAULT_SERVE_SAMPLE_RATE_HZ: u32 = 2_048_000;
 /// Offset of the FM carrier in [`SimDevice::multi_carrier_preset`].
 const SIM_NFM_OFFSET_HZ: i32 = 12_500;
 
+/// Default spectrum FPS when `--spectrum-fps` is omitted and `--thin-stream` is enabled.
+const DEFAULT_THIN_STREAM_SPECTRUM_FPS: u32 = 20;
+/// Default spectrum FPS when `--spectrum-fps` is omitted and `--thin-stream` is disabled.
+const DEFAULT_SPECTRUM_FPS: u32 = 30;
+
+/// Atomic snapshot of spectrum stream parameters shared between `ServeState` and client push threads
+/// so `push_live_data` never contends on `Mutex<ServeState>`.
+struct SpectrumStreamParams {
+    fft_min_bits: AtomicU32,
+    fft_max_bits: AtomicU32,
+    fft_rate_hz: AtomicU32,
+    thin_limit_bps: AtomicU32,
+}
+
+impl SpectrumStreamParams {
+    fn new(min_db: f32, max_db: f32, rate_hz: u32, limit_bps: u32) -> Self {
+        Self {
+            fft_min_bits: AtomicU32::new(min_db.to_bits()),
+            fft_max_bits: AtomicU32::new(max_db.to_bits()),
+            fft_rate_hz: AtomicU32::new(rate_hz.clamp(1, 120)),
+            thin_limit_bps: AtomicU32::new(limit_bps),
+        }
+    }
+
+    fn range(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.fft_min_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.fft_max_bits.load(Ordering::Relaxed)),
+        )
+    }
+
+    fn set_range(&self, min_db: f32, max_db: f32) {
+        self.fft_min_bits.store(min_db.to_bits(), Ordering::Relaxed);
+        self.fft_max_bits.store(max_db.to_bits(), Ordering::Relaxed);
+    }
+
+    fn rate_hz(&self) -> u32 {
+        self.fft_rate_hz.load(Ordering::Relaxed).clamp(1, 120)
+    }
+
+    fn set_rate_hz(&self, rate_hz: u32) {
+        self.fft_rate_hz
+            .store(rate_hz.clamp(1, 120), Ordering::Relaxed);
+    }
+
+    fn limit_bps(&self) -> u32 {
+        self.thin_limit_bps.load(Ordering::Relaxed)
+    }
+
+    fn set_limit_bps(&self, limit_bps: u32) {
+        self.thin_limit_bps.store(limit_bps, Ordering::Relaxed);
+    }
+}
+
 /// Configuration for `cq-sentinel serve`.
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)] // independent command-line switches
@@ -100,6 +154,7 @@ pub struct ServeConfig {
     pub rigctl_port: u16,
     pub enable_rigctl: bool,
     pub thin_stream: bool,
+    pub spectrum_fps: Option<u32>,
     pub session_path: Option<PathBuf>,
     pub json_ready: bool,
     pub device: Option<String>,
@@ -211,6 +266,7 @@ struct LoadedRecording {
 }
 
 /// Shared mutable backend state exposed over WebSocket RPC and `rigctl` TCP.
+#[allow(clippy::struct_excessive_bools)]
 pub struct ServeState {
     /// Replayed recordings start again when they end.
     loop_recordings: bool,
@@ -240,7 +296,9 @@ pub struct ServeState {
     pub tx: TxState,
     pub tx_pipeline: TxPipeline,
     pub thin_stream: ThinStreamConfig,
+    pub thin_stream_enabled: bool,
     pub thin_stream_budget: ThinStreamBudget,
+    stream_params: Arc<SpectrumStreamParams>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub thin_stream_window_start: Instant,
     pub audio_streaming: bool,
@@ -434,10 +492,18 @@ impl ServeState {
             .map(|(lease, _)| lease.lease_id);
 
         let thin_stream = ThinStreamConfig {
+            fft_fps: DEFAULT_SPECTRUM_FPS as u8,
             audio_bitrate_kbps: SAUD_BITRATE_KBPS,
             ..ThinStreamConfig::default()
         };
-        let budget = ThinStreamBudget::new(thin_stream.estimated_bytes_per_sec());
+        let limit_bps = thin_stream.estimated_bytes_per_sec();
+        let budget = ThinStreamBudget::new(limit_bps);
+        let stream_params = Arc::new(SpectrumStreamParams::new(
+            -110.0,
+            -10.0,
+            DEFAULT_SPECTRUM_FPS,
+            limit_bps,
+        ));
 
         let sources = vec![KnownSource {
             id: dev_id.clone(),
@@ -476,7 +542,9 @@ impl ServeState {
                 invert_iq: Some(false),
                 fft_size: Some(1024),
                 fft_window: Some(FftWindow::Blackman),
-                fft_rate: Some(50),
+                fft_rate: Some(DEFAULT_SPECTRUM_FPS),
+                spectrum_push: None,
+                sfft_encoding: None,
             },
             decoders: Decoders::new(),
             replay: ReplayState {
@@ -525,7 +593,9 @@ impl ServeState {
             },
             tx_pipeline: TxPipeline::new(ItuRegion::ItuR1Es),
             thin_stream,
+            thin_stream_enabled: false,
             thin_stream_budget: budget,
+            stream_params,
             thin_stream_window_start: Instant::now(),
             audio_streaming: false,
             audio_vfo: Some("Radio".to_string()),
@@ -597,11 +667,34 @@ impl ServeState {
     }
 
     fn apply_spectrum(&self) {
+        let rate_hz = self.frontend.fft_rate.unwrap_or(DEFAULT_SPECTRUM_FPS);
+        self.stream_params.set_rate_hz(rate_hz);
         self.live.set_spectrum(SpectrumSettings {
             fft_size: usize::from(self.thin_stream.fft_bins.clamp(64, 4096)),
             window: fft_window_to_window_type(self.frontend.fft_window),
-            max_rate_hz: self.frontend.fft_rate.unwrap_or(50),
+            max_rate_hz: rate_hz,
         });
+    }
+
+    pub fn recalculate_thin_stream_budget(&mut self) {
+        let bins = self.frontend.fft_size.unwrap_or(1024).clamp(64, 4096);
+        let default_fps = if self.thin_stream_enabled {
+            DEFAULT_THIN_STREAM_SPECTRUM_FPS
+        } else {
+            DEFAULT_SPECTRUM_FPS
+        };
+        let rate = self.frontend.fft_rate.unwrap_or(default_fps).clamp(1, 120);
+        self.thin_stream.fft_bins = bins as u16;
+        self.thin_stream.fft_fps = rate as u8;
+        let limit = if self.thin_stream_enabled {
+            self.thin_stream.estimated_bytes_per_sec_u8()
+        } else {
+            self.thin_stream.estimated_bytes_per_sec()
+        }
+        .min(cq_protocol::THIN_STREAM_MAX_BYTES_PER_SEC);
+        self.thin_stream_budget.limit_bytes_per_sec = limit;
+        self.stream_params.set_limit_bps(limit);
+        self.stream_params.set_rate_hz(rate);
     }
 
     fn mode(&self) -> LiveMode {
@@ -1109,6 +1202,10 @@ impl ServeState {
         json!({
             "sweep": self.sweep_brief(),
             "simulated": self.is_simulated(),
+            "spectrumPushSupported": true,
+            "spectrumFps": self.frontend.fft_rate.unwrap_or(DEFAULT_SPECTRUM_FPS),
+            "thinStream": self.thin_stream_enabled,
+            "sfftEncoding": if self.thin_stream_enabled { "u8" } else { "f32" },
             "driver": status.device.driver,
             "deviceLabel": status.device.label,
             "measuredSampleRate": counters.measured_rate_hz,
@@ -1768,20 +1865,21 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
             if p.invert_iq == Some(true) {
                 return BridgeRpcResponse::failure(id, "frontend IQ inversion is not implemented");
             }
+            let mut budget_dirty = false;
             if let Some(size) = p.fft_size {
                 let clamped = size.clamp(64, 4096);
                 state.frontend.fft_size = Some(clamped);
-                state.thin_stream.fft_bins = clamped as u16;
-                state.thin_stream_budget.limit_bytes_per_sec = state
-                    .thin_stream
-                    .estimated_bytes_per_sec()
-                    .min(cq_protocol::THIN_STREAM_MAX_BYTES_PER_SEC);
+                budget_dirty = true;
             }
             if let Some(window) = p.fft_window {
                 state.frontend.fft_window = Some(window);
             }
             if let Some(rate) = p.fft_rate {
                 state.frontend.fft_rate = Some(rate.clamp(1, 120));
+                budget_dirty = true;
+            }
+            if budget_dirty {
+                state.recalculate_thin_stream_budget();
             }
             state.apply_spectrum();
             respond(id, state.frontend.clone())
@@ -2318,6 +2416,7 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
             }
             state.fft_min = p.min;
             state.fft_max = p.max;
+            state.stream_params.set_range(p.min, p.max);
             BridgeRpcResponse::success(id, json!({ "min": p.min, "max": p.max }))
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
         }
@@ -2610,6 +2709,11 @@ enum FollowUp {
     Burst,
     /// `audio.configure`: start or stop pushing `SAUD` to this client.
     Audio(bool),
+    /// `frontend.configure`: update per-connection spectrum push / encoding.
+    Frontend {
+        spectrum_push: Option<bool>,
+        sfft_encoding: Option<SfftEncoding>,
+    },
     /// Send the kept picture.
     Picture,
 }
@@ -2655,6 +2759,10 @@ fn handle_ws_text(
     let follow_up = match &rpc.call {
         BridgeRpcCall::SourceStart => FollowUp::Burst,
         BridgeRpcCall::AudioConfigure(p) => FollowUp::Audio(p.enabled),
+        BridgeRpcCall::FrontendConfigure(p) => FollowUp::Frontend {
+            spectrum_push: p.spectrum_push,
+            sfft_encoding: p.sfft_encoding,
+        },
         BridgeRpcCall::HistoryPicture => FollowUp::Picture,
         _ => FollowUp::None,
     };
@@ -2695,6 +2803,7 @@ struct ClientLink {
     socket: Mutex<TcpStream>,
     thin: Option<Mutex<ClientThinStream>>,
     live: LiveHandle,
+    stream_params: Arc<SpectrumStreamParams>,
     hub: Arc<EventHub>,
     events: Arc<Outbox>,
     frame_seq: AtomicU32,
@@ -2704,6 +2813,8 @@ struct ClientLink {
     /// Reconnections already reported to this client.
     recoveries_seen: AtomicU64,
     audio: AtomicBool,
+    spectrum_push: AtomicBool,
+    sfft_u8: AtomicBool,
     closed: AtomicBool,
 }
 
@@ -2845,14 +2956,29 @@ impl ClientLink {
             *last = Some(frame.seq);
         }
         let snr_db = self.live.channel_status().map_or(0.0, |c| c.snr_db);
+        self.send_spectrum_frame(&frame, (min_db, max_db), snr_db, constellation)
+    }
+
+    fn send_spectrum_frame(
+        &self,
+        frame: &LiveFrame,
+        (min_db, max_db): (f32, f32),
+        snr_db: f32,
+        constellation: bool,
+    ) -> bool {
         let meter = SmtrFrame {
             peak_mag: frame.peak_mag,
             rms_dbfs: frame.rms_dbfs,
             clip_ratio: frame.clip_ratio,
             vfo_snr_db: snr_db,
         };
-        let spectrum = sfft_frame(&frame, min_db, max_db);
-        let mut ok = self.send_frame(BinaryFrameTag::Fft, spectrum.encode().unwrap_or_default())
+        let spectrum = sfft_frame(frame, min_db, max_db);
+        let encoded_sfft = if self.sfft_u8.load(Ordering::Relaxed) {
+            spectrum.encode_u8().unwrap_or_default()
+        } else {
+            spectrum.encode().unwrap_or_default()
+        };
+        let mut ok = self.send_frame(BinaryFrameTag::Fft, encoded_sfft)
             && self.send_frame(BinaryFrameTag::Meter, meter.encode().to_vec());
         if ok && constellation && !frame.constellation.is_empty() {
             let points = frame
@@ -2872,30 +2998,92 @@ impl ClientLink {
         }
         ok
     }
+
+    /// Non-blocking live spectrum push for `push_live_data`.
+    fn push_spectrum_if_ready(&self) -> bool {
+        let after = self.last_frame.lock().ok().and_then(|seq| *seq);
+        let frame = match self.live.latest_frame(after, Duration::ZERO) {
+            Ok(frame) => frame,
+            Err(
+                LiveError::Timeout
+                | LiveError::Stopped
+                | LiveError::Closed
+                | LiveError::Rejected(_),
+            ) => return true,
+            Err(LiveError::Source(_)) => return self.send_new_source_error(),
+        };
+        if after == Some(frame.seq) {
+            return true;
+        }
+        if let Ok(mut last) = self.last_frame.lock() {
+            *last = Some(frame.seq);
+        }
+        if let Some(Ok(mut thin)) = self.thin.as_ref().map(Mutex::lock) {
+            thin.sync_limit(self.stream_params.limit_bps());
+        }
+        let range = self.stream_params.range();
+        let snr_db = self.live.channel_status().map_or(0.0, |c| c.snr_db);
+        self.send_spectrum_frame(&frame, range, snr_db, false)
+    }
 }
 
-/// Push audio and source errors to one client until its connection closes.
+/// Push audio, spectrum (when opted in), and source errors to one client until its connection closes.
 ///
 /// The subscription queue is bounded: while this thread is blocked on a slow socket the
 /// pipeline discards that client's oldest audio and everybody else is unaffected.
 fn push_live_data(link: &ClientLink) {
     let mut subscription = None;
+    let mut next_spectrum_at = Instant::now();
     link.events.set_waker(thread::current());
     while !link.closed.load(Ordering::SeqCst) {
         if !link.send_new_source_error() || !link.send_events() {
             return;
         }
-        if !link.audio.load(Ordering::SeqCst) {
+        let audio_on = link.audio.load(Ordering::SeqCst);
+        let push_on = link.spectrum_push.load(Ordering::SeqCst);
+        if !audio_on && !push_on {
             subscription = None;
             thread::park_timeout(Duration::from_millis(100));
+            next_spectrum_at = Instant::now();
             continue;
         }
-        let audio =
-            subscription.get_or_insert_with(|| link.live.subscribe_audio(CLIENT_AUDIO_CHUNKS));
-        if let Some(chunk) = audio.recv_timeout(Duration::from_millis(100)) {
-            let frame = saud_frame(&chunk).encode().unwrap_or_default();
-            if link.audio.load(Ordering::SeqCst) && !link.send_frame(BinaryFrameTag::Audio, frame) {
-                return;
+
+        let period = Duration::from_secs_f64(1.0 / f64::from(link.stream_params.rate_hz()));
+        if audio_on {
+            let audio =
+                subscription.get_or_insert_with(|| link.live.subscribe_audio(CLIENT_AUDIO_CHUNKS));
+            let wait = if push_on {
+                next_spectrum_at
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(15))
+            } else {
+                Duration::from_millis(100)
+            };
+            if let Some(chunk) = audio.recv_timeout(wait) {
+                let frame = saud_frame(&chunk).encode().unwrap_or_default();
+                if link.audio.load(Ordering::SeqCst)
+                    && !link.send_frame(BinaryFrameTag::Audio, frame)
+                {
+                    return;
+                }
+            }
+        } else {
+            subscription = None;
+        }
+
+        if push_on {
+            let now = Instant::now();
+            if now >= next_spectrum_at {
+                if !link.push_spectrum_if_ready() {
+                    return;
+                }
+                next_spectrum_at = Instant::now() + period;
+            }
+            if !audio_on {
+                let sleep_for = next_spectrum_at.saturating_duration_since(Instant::now());
+                if !sleep_for.is_zero() {
+                    thread::park_timeout(sleep_for);
+                }
             }
         }
     }
@@ -2941,6 +3129,7 @@ fn handle_ws_client_with_timeouts(
             socket: Mutex::new(stream),
             thin: thin_stream.then(|| Mutex::new(ClientThinStream::new(limit))),
             live: st.live.handle(),
+            stream_params: Arc::clone(&st.stream_params),
             hub: Arc::clone(&st.decoders.hub),
             events: st.decoders.hub.register(),
             frame_seq: AtomicU32::new(0),
@@ -2948,6 +3137,8 @@ fn handle_ws_client_with_timeouts(
             errors_seen: AtomicU64::new(st.live.status().error_count),
             recoveries_seen: AtomicU64::new(st.live.status().recoveries),
             audio: AtomicBool::new(false),
+            spectrum_push: AtomicBool::new(false),
+            sfft_u8: AtomicBool::new(thin_stream),
             closed: AtomicBool::new(false),
         });
         (link, WsClientGuard { state })
@@ -3023,10 +3214,40 @@ fn serve_ws_requests(
     while let Ok(msg) = ws::read_frame(reader) {
         let ok = match msg {
             WsMessage::Text(text) => match handle_ws_text(state, &text) {
-                Ok((resp, follow_up)) => {
+                Ok((mut resp, follow_up)) => {
                     // Audio stops before and starts after the reply that announces it.
                     if follow_up == FollowUp::Audio(false) {
                         set_client_audio(state, link, false);
+                    }
+                    if let FollowUp::Frontend {
+                        spectrum_push,
+                        sfft_encoding,
+                    } = follow_up
+                    {
+                        if let Some(enabled) = spectrum_push {
+                            link.spectrum_push.store(enabled, Ordering::SeqCst);
+                        }
+                        if let Some(enc) = sfft_encoding {
+                            link.sfft_u8
+                                .store(enc == SfftEncoding::U8, Ordering::Relaxed);
+                        }
+                        if let Some(Value::Object(map)) = resp.result.as_mut() {
+                            map.insert(
+                                "spectrumPush".to_string(),
+                                Value::Bool(link.spectrum_push.load(Ordering::SeqCst)),
+                            );
+                            map.insert(
+                                "sfftEncoding".to_string(),
+                                Value::String(
+                                    if link.sfft_u8.load(Ordering::Relaxed) {
+                                        "u8"
+                                    } else {
+                                        "f32"
+                                    }
+                                    .to_string(),
+                                ),
+                            );
+                        }
                     }
                     link.send_text(&resp)
                         && match follow_up {
@@ -3040,7 +3261,16 @@ fn serve_ws_requests(
                                 pusher.unpark();
                                 true
                             }
-                            FollowUp::Audio(false) | FollowUp::None => true,
+                            FollowUp::Frontend {
+                                spectrum_push: Some(true),
+                                ..
+                            } => {
+                                pusher.unpark();
+                                true
+                            }
+                            FollowUp::Audio(false) | FollowUp::Frontend { .. } | FollowUp::None => {
+                                true
+                            }
                         }
                 }
                 Err(resp) => {
@@ -3364,6 +3594,18 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
     state.source_params = initial_source_params(&uri);
     state.loop_recordings = cfg.loop_recordings;
     state.station = cfg.station;
+    state.thin_stream_enabled = cfg.thin_stream;
+    let effective_spectrum_fps = cfg
+        .spectrum_fps
+        .unwrap_or(if cfg.thin_stream {
+            DEFAULT_THIN_STREAM_SPECTRUM_FPS
+        } else {
+            DEFAULT_SPECTRUM_FPS
+        })
+        .clamp(1, 120);
+    state.frontend.fft_rate = Some(effective_spectrum_fps);
+    state.recalculate_thin_stream_budget();
+    state.apply_spectrum();
     if let Some(dir) = state.data_dir.clone() {
         state.decoders.hub.persist_history_in(dir);
     }
@@ -3391,6 +3633,7 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
         ws_port: bound_ws_port,
         rigctl_port: bound_rigctl_port,
         thin_stream: cfg.thin_stream,
+        spectrum_fps: Some(effective_spectrum_fps),
         safety_mode: McpSafetyMode::RxOnly,
     };
     if let Err(err) = write_session_file(&session_path, &session_info) {
@@ -4732,6 +4975,7 @@ mod tests {
             rigctl_port: 0,
             enable_rigctl: true,
             thin_stream: false,
+            spectrum_fps: None,
             session_path: Some(session_path.clone()),
             json_ready: false,
             device: Some("sim".to_string()),
@@ -4790,6 +5034,7 @@ mod tests {
             rigctl_port: 0,
             enable_rigctl: false,
             thin_stream: false,
+            spectrum_fps: None,
             session_path: Some(session_path.clone()),
             json_ready: false,
             device: None,
@@ -4829,6 +5074,7 @@ mod tests {
             rigctl_port: 0,
             enable_rigctl: true,
             thin_stream: true,
+            spectrum_fps: None,
             session_path: Some(session_path.clone()),
             json_ready: false,
             device: Some("sim".to_string()),
@@ -4948,6 +5194,7 @@ mod tests {
             ws_port: port,
             rigctl_port: Some(4532),
             thin_stream: false,
+            spectrum_fps: None,
             safety_mode: McpSafetyMode::RxOnly,
         };
 
@@ -5099,6 +5346,7 @@ mod tests {
             rigctl_port: 0,
             enable_rigctl: true,
             thin_stream: false,
+            spectrum_fps: None,
             session_path: Some(session_path.clone()),
             json_ready: false,
             device: Some("sim".to_string()),
@@ -5595,8 +5843,8 @@ mod tests {
             0,
             false,
         )));
-        // One SYNC reply: SFFT (32 + 1024 * 4) and SMTR (20), each in a 16-byte envelope.
-        state.lock().unwrap().thin_stream_budget = ThinStreamBudget::new(4128 + 20 + 2 * 16);
+        // One SYNC reply in thin-stream mode: SFFT u8 (32 + 1024 * 1) and SMTR (20), each in a 16-byte envelope.
+        state.lock().unwrap().thin_stream_budget = ThinStreamBudget::new(1056 + 20 + 2 * 16);
         let (port, server_thread) = serve_clients(&state, 2, true);
 
         let (mut a_tx, mut a_rx) = ws_test_connect(port);
@@ -5635,6 +5883,41 @@ mod tests {
         ws_test_send_masked(&mut b_tx, 0x8, &[]);
         server_thread.join().expect("server thread exited cleanly");
         assert_eq!(state.lock().unwrap().clients, 0);
+    }
+
+    #[test]
+    fn frontend_configure_recalculates_thin_stream_budget_on_fft_rate_change() {
+        let mut st = ServeState::new(0, "127.0.0.1".to_string(), 0, false);
+        st.thin_stream_enabled = true;
+        st.frontend.fft_size = Some(1024);
+        st.frontend.fft_rate = Some(30);
+        st.recalculate_thin_stream_budget();
+        let limit_30 = st.thin_stream_budget.limit_bytes_per_sec;
+        assert_eq!(st.thin_stream.fft_fps, 30);
+        assert_eq!(limit_30, st.thin_stream.estimated_bytes_per_sec_u8());
+
+        let resp = handle_bridge_rpc(
+            &mut st,
+            BridgeRpcRequest {
+                id: 1,
+                call: BridgeRpcCall::FrontendConfigure(FrontendConfigureParams {
+                    fft_rate: Some(60),
+                    ..FrontendConfigureParams::default()
+                }),
+            },
+        );
+        assert!(resp.ok);
+        assert_eq!(st.thin_stream.fft_fps, 60);
+        assert_eq!(st.stream_params.rate_hz(), 60);
+        assert_eq!(
+            st.thin_stream_budget.limit_bytes_per_sec,
+            st.thin_stream.estimated_bytes_per_sec_u8()
+        );
+        assert!(st.thin_stream_budget.limit_bytes_per_sec > limit_30);
+        assert_eq!(
+            st.stream_params.limit_bps(),
+            st.thin_stream_budget.limit_bytes_per_sec
+        );
     }
 
     #[test]

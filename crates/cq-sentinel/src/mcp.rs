@@ -48,6 +48,8 @@ pub struct SessionInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rigctl_port: Option<u16>,
     pub thin_stream: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrum_fps: Option<u32>,
     pub safety_mode: McpSafetyMode,
 }
 
@@ -3067,6 +3069,7 @@ mod tests {
             ws_port: 5259,
             rigctl_port: Some(4532),
             thin_stream: false,
+            spectrum_fps: None,
             safety_mode: McpSafetyMode::RxOnly,
         }
     }

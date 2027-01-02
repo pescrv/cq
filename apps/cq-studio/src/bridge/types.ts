@@ -5,7 +5,7 @@
 
 export type BinaryFrameMagic = "SFFT" | "SAUD" | "SMTR" | "SCON" | "SIMG";
 
-/** SFFT — Spectrum FFT line (32 B header + bin_count * f32). */
+/** SFFT — Spectrum FFT line (32 B header + `binCount` * `f32` or quantized `u8`). */
 export interface SFFT {
   magic: "SFFT";
   binCount: number;
@@ -14,6 +14,7 @@ export interface SFFT {
   minDb: number;
   maxDb: number;
   bins: Float32Array;
+  encoding?: "f32" | "u8";
 }
 
 /** SAUD — Interleaved PCM16 audio (16 B header + frames * channels * i16). */
@@ -89,6 +90,7 @@ export interface SessionInfo {
   wsPort: number;
   rigctlPort?: number;
   thinStream: boolean;
+  spectrumFps?: number;
   safetyMode: McpSafetyMode;
   simulated?: boolean;
 }
@@ -236,6 +238,14 @@ export interface BridgeLiveState {
   simulated?: boolean;
   driver?: string;
   deviceLabel?: string;
+  /** Server supports opt-in continuous `SFFT` + `SMTR` push via `frontend.configure`. */
+  spectrumPushSupported?: boolean;
+  /** Effective server spectrum push cadence in FPS. */
+  spectrumFps?: number;
+  /** Whether the server wraps binary frames in Thin-Stream envelopes. */
+  thinStream?: boolean;
+  /** Default server `SFFT` encoding (`"u8"` in thin-stream mode, `"f32"` otherwise). */
+  sfftEncoding?: "f32" | "u8";
   /** Counts of what was lost since the server started. Older servers send none. */
   dspDroppedBlocks?: number;
   decoderDroppedBlocks?: number;

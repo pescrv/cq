@@ -315,6 +315,13 @@ pub enum FftWindow {
     Nuttall,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SfftEncoding {
+    F32,
+    U8,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendConfigureParams {
@@ -330,6 +337,10 @@ pub struct FrontendConfigureParams {
     pub fft_window: Option<FftWindow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fft_rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrum_push: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sfft_encoding: Option<SfftEncoding>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -971,6 +982,8 @@ mod tests {
                     fft_size: Some(4096),
                     fft_window: Some(FftWindow::Nuttall),
                     fft_rate: Some(20),
+                    spectrum_push: None,
+                    sfft_encoding: None,
                 }),
             ),
             (
@@ -1268,15 +1281,24 @@ mod tests {
         let fe = FrontendConfigureParams {
             invert_iq: Some(true),
             fft_window: Some(FftWindow::Blackman),
+            spectrum_push: Some(true),
+            sfft_encoding: Some(SfftEncoding::U8),
             ..FrontendConfigureParams::default()
         };
         let fe_json = serde_json::to_string(&fe).expect("serialize frontend");
         assert!(fe_json.contains("\"invertIQ\":true"));
         assert!(fe_json.contains("\"fftWindow\":\"blackman\""));
+        assert!(fe_json.contains("\"spectrumPush\":true"));
+        assert!(fe_json.contains("\"sfftEncoding\":\"u8\""));
         assert_eq!(
             serde_json::from_str::<FrontendConfigureParams>(&fe_json).expect("parse frontend"),
             fe
         );
+        let legacy: FrontendConfigureParams =
+            serde_json::from_str(r#"{"fftSize":1024}"#).expect("parse legacy frontend");
+        assert_eq!(legacy.fft_size, Some(1024));
+        assert_eq!(legacy.spectrum_push, None);
+        assert_eq!(legacy.sfft_encoding, None);
 
         let tx_cfg = TxConfigureParams {
             backend: Some(TxBackend::Hackrf),

@@ -1,3 +1,9 @@
+import {
+  DEFAULT_SPECTRUM_SMOOTHING,
+  isValidSmoothingPresetId,
+  type SpectrumSmoothingPresetId,
+} from "./spectrumSmoothing";
+
 export type WaterfallColormapId = "turbo" | "inferno" | "viridis" | "classic" | "grayscale";
 export type WaterfallRangePresetId = "wide" | "standard" | "strong" | "weak";
 
@@ -19,6 +25,7 @@ export interface WaterfallRangePreset extends DbRange {
 export interface WaterfallPreferences {
   colormap: WaterfallColormapId;
   rangePreset: WaterfallRangePresetId;
+  smoothing?: SpectrumSmoothingPresetId;
 }
 
 export interface StorageLike {
@@ -35,6 +42,7 @@ export const DEFAULT_WATERFALL_RANGE_PRESET: WaterfallRangePresetId = "standard"
 export const DEFAULT_WATERFALL_PREFS: WaterfallPreferences = {
   colormap: DEFAULT_WATERFALL_COLORMAP,
   rangePreset: DEFAULT_WATERFALL_RANGE_PRESET,
+  smoothing: DEFAULT_SPECTRUM_SMOOTHING,
 };
 
 export const WATERFALL_COLORMAPS: readonly WaterfallColormapMeta[] = [
@@ -220,6 +228,9 @@ export function loadWaterfallPrefs(
       rangePreset: isValidRangePresetId(obj.rangePreset)
         ? obj.rangePreset
         : DEFAULT_WATERFALL_RANGE_PRESET,
+      smoothing: isValidSmoothingPresetId(obj.smoothing)
+        ? obj.smoothing
+        : DEFAULT_SPECTRUM_SMOOTHING,
     };
   } catch {
     return { ...DEFAULT_WATERFALL_PREFS };
@@ -245,6 +256,9 @@ export function saveWaterfallPrefs(
       rangePreset: isValidRangePresetId(prefs.rangePreset)
         ? prefs.rangePreset
         : DEFAULT_WATERFALL_RANGE_PRESET,
+      smoothing: isValidSmoothingPresetId(prefs.smoothing)
+        ? prefs.smoothing
+        : DEFAULT_SPECTRUM_SMOOTHING,
     };
     target.setItem(key, JSON.stringify(sanitized));
     return true;

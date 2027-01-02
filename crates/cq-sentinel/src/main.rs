@@ -474,9 +474,12 @@ enum Commands {
         /// `longitude`, or `locator`) is used; the options above override it.
         #[arg(long)]
         config: Option<PathBuf>,
-        /// Wrap binary frames in `ThinStreamPacket` envelopes.
+        /// Wrap binary frames in `ThinStreamPacket` envelopes and emit `u8`-quantized `SFFT`.
         #[arg(long)]
         thin_stream: bool,
+        /// Target spectrum update rate in FPS (`1..=120`; defaults to 20 with `--thin-stream`, 30 otherwise).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=120))]
+        spectrum_fps: Option<u32>,
         /// SDR backend URI; defaults to a plugged-in RTL-SDR (`rtlsdr://[index][?gain=..&ppm=..&bias_tee=..]` (native USB, no extra libraries), `rtl_tcp://host:port`, `pluto://host:port`, `spyserver://host:port`, `sigmf://path`, or `sim` for synthetic test data).
         #[arg(long)]
         device: Option<String>,
@@ -749,6 +752,7 @@ fn main() -> ExitCode {
             rigctl_port,
             no_rigctl,
             thin_stream,
+            spectrum_fps,
             lat,
             lon,
             locator,
@@ -787,6 +791,7 @@ fn main() -> ExitCode {
             rigctl_port,
             enable_rigctl: !no_rigctl,
             thin_stream,
+            spectrum_fps,
             session_path: session,
             json_ready: json,
             device,

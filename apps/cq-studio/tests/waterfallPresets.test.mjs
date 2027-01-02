@@ -149,7 +149,7 @@ describe("waterfall dynamic-range presets & validateDbRange", () => {
 describe("waterfall preferences persistence (safe localStorage)", () => {
   it("round-trips valid preferences using storage adapter", () => {
     const storage = createMemoryStorage();
-    const prefs = { colormap: "viridis", rangePreset: "weak" };
+    const prefs = { colormap: "viridis", rangePreset: "weak", smoothing: "off" };
     assert.equal(saveWaterfallPrefs(prefs, storage), true);
     assert.deepEqual(loadWaterfallPrefs(storage), prefs);
     assert.equal(
@@ -177,6 +177,7 @@ describe("waterfall preferences persistence (safe localStorage)", () => {
     assert.deepEqual(loadWaterfallPrefs(partial), {
       colormap: "classic",
       rangePreset: DEFAULT_WATERFALL_RANGE_PRESET,
+      smoothing: "off",
     });
   });
 
@@ -191,6 +192,7 @@ describe("waterfall preferences persistence (safe localStorage)", () => {
     assert.deepEqual(loadWaterfallPrefs(storage, "custom.wf.key"), {
       colormap: DEFAULT_WATERFALL_COLORMAP,
       rangePreset: "strong",
+      smoothing: "off",
     });
   });
 

@@ -22,6 +22,8 @@ import {
 } from "../../lib/spectrumView";
 
 export const MINIMAP_HEIGHT = 42;
+import type { SpectrumStore } from "../../lib/spectrumStore";
+
 const PANO_BINS = 512;
 const DRAG_PX = 4;
 const MIN_LENS_VISUAL_PX = 14;
@@ -29,6 +31,7 @@ const TICK_FONT = "9px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, mo
 
 export interface SpectrumMinimapProps {
   sfft: SFFT | null;
+  store?: SpectrumStore;
   connected: boolean;
   viewLoHz: number;
   viewHiHz: number;
@@ -71,6 +74,7 @@ interface DragState {
 /** Interactive bottom panoramic overview minimap with draggable & resizable viewport lens. */
 export default function SpectrumMinimap({
   sfft,
+  store,
   connected,
   viewLoHz,
   viewHiHz,
@@ -100,8 +104,8 @@ export default function SpectrumMinimap({
   const [draggingMode, setDraggingMode] = useState<DragState["mode"] | null>(null);
 
   const plotW = Math.max(64, width - PAD - RIGHT_PAD);
-  const active = Boolean(connected && sfft && sfft.sampleRateHz > 0 && sfft.bins.length > 0);
-  const sampleRateHz = sfft?.sampleRateHz ?? 1;
+  const active = Boolean(connected && (sfft || store?.getLatestSfft()) && ((sfft ?? store?.getLatestSfft())?.sampleRateHz ?? 0) > 0 && ((sfft ?? store?.getLatestSfft())?.bins.length ?? 0) > 0);
+  const sampleRateHz = (sfft ?? store?.getLatestSfft())?.sampleRateHz ?? 1;
 
   // Reset panoramic cache & anchor when disconnected.
   useEffect(() => {

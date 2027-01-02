@@ -37,14 +37,14 @@ Cross-language parity tests live in [`crates/cq-sentinel/tests/bridge_vectors.rs
 | Offset | Size | Type | Field | Notes |
 | ---: | ---: | :--- | :--- | :--- |
 | `0` | 4 | `[u8; 4]` | `magic` | ASCII `"SFFT"` (`53 46 46 54`) |
-| `4` | 4 | `u32` | `bin_count` | Must be `> 0` |
+| `4` | 4 | `u32` | `bin_count_and_flags` | Bit 31 (`0x8000_0000`) = `SFFT_FLAG_U8` (`0` → `f32`, `1` → quantized `u8`). Bits `0..30` (`0x7FFF_FFFF`) = `bin_count` (`> 0`). |
 | `8` | 8 | `f64` | `center_freq_hz` | RF LO center frequency in Hz |
 | `16` | 8 | `f64` | `sample_rate_hz` | Sample rate in Hz |
-| `24` | 4 | `f32` | `min_db` | Display floor in dBFS |
-| `28` | 4 | `f32` | `max_db` | Display ceiling in dBFS |
-| `32` | `4*N` | `f32[N]` | `bins` | FFT magnitude bins in dBFS |
+| `24` | 4 | `f32` | `min_db` | Display / quantization floor in dBFS |
+| `28` | 4 | `f32` | `max_db` | Display / quantization ceiling in dBFS |
+| `32` | `4*N` or `1*N` | `f32[N]` or `u8[N]` | `bins` | FFT magnitude bins in dBFS (or quantized `u8`: `db = min_db + byte * (max_db - min_db) / 255`) |
 
-**Test vector** (matches `frames::tests::sfft_round_trip_matches_bridge_layout`):
+**Test vector** (`f32`, matches `frames::tests::sfft_round_trip_matches_bridge_layout`):
 - `center_freq_hz = 145500000.0`, `sample_rate_hz = 2048000.0`, `min_db = -120.0`, `max_db = -10.0`
 - `bins = [-95.5, -80.25, -42.0, -90.0]` (`bin_count = 4`, total **48 bytes**)
 
@@ -53,6 +53,21 @@ Cross-language parity tests live in [`crates/cq-sentinel/tests/bridge_vectors.rs
 0010: 00 00 00 00 00 40 3f 41 00 00 f0 c2 00 00 20 c1  .....@?A...... .
 0020: 00 00 bf c2 00 80 a0 c2 00 00 28 c2 00 00 b4 c2  ..........(.....
 ```
+
+**Test vector** (`u8`, used by default with `--thin-stream`, matches `frames::tests::sfft_u8_round_trip_saturation_and_canonical_vector`):
+- `center_freq_hz = 145500000.0`, `sample_rate_hz = 2048000.0`, `min_db = -110.0`, `max_db = -10.0`
+- `bins = [-120.0, -60.0, -10.0, 5.0]` → quantized `[0, 128, 255, 255]` (`bin_count = 4`, flag `0x8000_0000`, total **36 bytes**)
+
+```text
+0000: 53 46 46 54 04 00 00 80 00 00 00 c0 4e 58 a1 41  SFFT........NX.A
+0010: 00 00 00 00 00 40 3f 41 00 00 dc c2 00 00 20 c1  .....@?A...... .
+0020: 00 80 ff ff                                      ....
+```
+
+**Opt-in spectrum push RPC (`frontend.configure`)**:
+- `spectrumPush?: boolean` — enables/disables continuous server-pushed `SFFT` + `SMTR` frames for this WebSocket connection (default `false`; clients that omit it keep legacy `SYNC` polling).
+- `sfftEncoding?: "f32" | "u8"` — overrides the `SFFT` bin encoding for this connection (default `"u8"` under `--thin-stream`, `"f32"` otherwise).
+- `engine.getState.live` advertises `spectrumPushSupported`, `spectrumFps`, `thinStream`, and `sfftEncoding`.
 
 ### 2.2 `SAUD` — Interleaved PCM16 Audio (16 B header + `frames * channels * 2` B)
 

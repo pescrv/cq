@@ -16,6 +16,7 @@ export interface ShouldSendSyncInput {
   connected: boolean;
   running: boolean;
   frozen: boolean;
+  serverPushActive?: boolean;
   bufferedAmount?: number;
   maxBufferedBytes?: number;
 }
@@ -27,10 +28,11 @@ export function shouldSendSync({
   connected,
   running,
   frozen,
+  serverPushActive = false,
   bufferedAmount = 0,
   maxBufferedBytes = DEFAULT_MAX_SYNC_BUFFERED_BYTES,
 }: ShouldSendSyncInput): boolean {
-  if (!connected || !running || frozen) {
+  if (!connected || !running || frozen || serverPushActive) {
     return false;
   }
   if (!Number.isFinite(maxBufferedBytes) || maxBufferedBytes <= 0) {

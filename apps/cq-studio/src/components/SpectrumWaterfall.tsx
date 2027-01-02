@@ -42,12 +42,22 @@ import {
 import { tr } from "../lib/i18n";
 import { clearRows, colorRow, pushRow, rowAt } from "../lib/waterfallHistory";
 
+import {
+  DEFAULT_SPECTRUM_SMOOTHING,
+  SPECTRUM_SMOOTHING_PRESETS,
+  SpectrumSmoother,
+  type SpectrumSmoothingPresetId,
+} from "../lib/spectrumSmoothing";
+import type { SpectrumStore } from "../lib/spectrumStore";
+
 const DRAG_MIN_PX = 4;
 const PAN_THROTTLE_MS = 35;
 const PENDING_LO_SETTLE_MS = 550;
+const MAX_PENDING_WF_ROWS = 4;
 
 export interface SpectrumWaterfallProps {
   sfft: SFFT | null;
+  store?: SpectrumStore;
   connectionState: ConnectionState;
   frameCount: number;
   simulated?: boolean;
@@ -95,6 +105,7 @@ function repaintWf(b: WfBuffers, minDb: number, maxDb: number, lut: Uint8Array) 
  */
 export default function SpectrumWaterfall({
   sfft,
+  store,
   connectionState,
   frameCount,
   simulated = false,
@@ -112,6 +123,14 @@ export default function SpectrumWaterfall({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wfBufRef = useRef<WfBuffers | null>(null);
+  const smootherRef = useRef(new SpectrumSmoother());
+  const pendingRowsRef = useRef<SFFT[]>([]);
+  const rafIdRef = useRef<number | null>(null);
+  const dirtyRef = useRef(true);
+  const drawRef = useRef<() => void>(() => {});
+  const isFrozenRef = useRef(false);
+  const liveSfftRef = useRef<SFFT | null>(sfft);
+  liveSfftRef.current = store?.getLatestSfft() ?? sfft;
 
   const [size, setSize] = useState({ width: 960, height: 340 });
   const [cursor, setCursor] = useState<{ freqHz: number; db: number | null } | null>(null);
@@ -124,6 +143,7 @@ export default function SpectrumWaterfall({
 
   const isConnected = connectionState === "connected";
   const displaySfft = isFrozen && frozenSfft ? frozenSfft : sfft;
+  isFrozenRef.current = isFrozen;
   const [autoRange, setAutoRange] = useState<DbRange | null>(null);
   const activeRange: DbRange = autoRange ?? getWaterfallRangePreset(prefs.rangePreset);
   const activeLut = getWaterfallLut(prefs.colormap);
@@ -193,7 +213,8 @@ export default function SpectrumWaterfall({
   const handleToggleFreeze = () => {
     setIsFrozen((prev) => {
       if (!prev) {
-        setFrozenSfft(sfft);
+        setFrozenSfft(store?.getLatestSfft() ?? sfft);
+        pendingRowsRef.current.length = 0;
         return true;
       }
       setFrozenSfft(null);
@@ -202,7 +223,8 @@ export default function SpectrumWaterfall({
   };
 
   const handleAutoRange = () => {
-    const range = sfft ? computeAutoDbRange(sfft.bins) : null;
+    const current = store?.getLatestSfft() ?? sfft;
+    const range = current ? computeAutoDbRange(current.bins) : null;
     if (!range) return;
     setAutoRange(range);
     onAutoRange?.(range);
@@ -211,6 +233,14 @@ export default function SpectrumWaterfall({
   const handleColormapChange = (colormap: WaterfallColormapId) => {
     setPrefs((prev) => {
       const next: WaterfallPreferences = { ...prev, colormap };
+      saveWaterfallPrefs(next);
+      return next;
+    });
+  };
+
+  const handleSmoothingChange = (smoothing: SpectrumSmoothingPresetId) => {
+    setPrefs((prev) => {
+      const next: WaterfallPreferences = { ...prev, smoothing };
       saveWaterfallPrefs(next);
       return next;
     });
@@ -250,6 +280,8 @@ export default function SpectrumWaterfall({
   useEffect(() => {
     if (!isConnected) {
       wfBufRef.current = null;
+      smootherRef.current.reset();
+      pendingRowsRef.current.length = 0;
       clearRows();
       clearPendingLo();
       setIsFrozen(false);
@@ -259,8 +291,41 @@ export default function SpectrumWaterfall({
     }
   }, [isConnected, clearPendingLo]);
 
-  // Render live SFFT frame into offscreen rolling waterfall buffer + main HiDPI canvas
+  const scheduleDraw = useCallback(() => {
+    dirtyRef.current = true;
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      if (!dirtyRef.current) return;
+      dirtyRef.current = false;
+      drawRef.current();
+    });
+  }, []);
+
+  useEffect(() => () => {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+  }, []);
+
+  // Subscribe directly to spectrumStore so 30-60 FPS frames never trigger React re-renders.
   useEffect(() => {
+    if (!store) return;
+    return store.subscribeSfft((frame) => {
+      liveSfftRef.current = frame;
+      if (isFrozenRef.current) return;
+      const queue = pendingRowsRef.current;
+      queue.push(frame);
+      if (queue.length > MAX_PENDING_WF_ROWS) {
+        queue.splice(0, queue.length - MAX_PENDING_WF_ROWS);
+      }
+      scheduleDraw();
+    });
+  }, [store, scheduleDraw]);
+
+  // Build canvas draw callback invoked inside requestAnimationFrame.
+  drawRef.current = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -293,32 +358,36 @@ export default function SpectrumWaterfall({
       ctx.stroke();
     }
 
+    const activeSfft = isFrozen && frozenSfft ? frozenSfft : (store && sfft ? liveSfftRef.current : sfft);
     if (
-      !displaySfft ||
-      !Number.isFinite(displaySfft.centerFreqHz) ||
-      !Number.isFinite(displaySfft.sampleRateHz) ||
-      displaySfft.sampleRateHz <= 0 ||
-      !Number.isFinite(displaySfft.minDb) ||
-      !Number.isFinite(displaySfft.maxDb) ||
-      displaySfft.bins.length === 0
+      !activeSfft ||
+      !Number.isFinite(activeSfft.centerFreqHz) ||
+      !Number.isFinite(activeSfft.sampleRateHz) ||
+      activeSfft.sampleRateHz <= 0 ||
+      !Number.isFinite(activeSfft.minDb) ||
+      !Number.isFinite(activeSfft.maxDb) ||
+      activeSfft.bins.length === 0
     ) {
       return;
     }
 
     const validatedRange =
       validateDbRange(activeRange.minDb, activeRange.maxDb) ??
-      validateDbRange(displaySfft.minDb, displaySfft.maxDb) ?? {
-        minDb: displaySfft.minDb,
-        maxDb: Math.max(displaySfft.minDb + 1, displaySfft.maxDb),
+      validateDbRange(activeSfft.minDb, activeSfft.maxDb) ?? {
+        minDb: activeSfft.minDb,
+        maxDb: Math.max(activeSfft.minDb + 1, activeSfft.maxDb),
       };
     const dbMin = validatedRange.minDb;
     const dbMax = validatedRange.maxDb;
     const dbSpan = dbMax - dbMin;
-    const bins = displaySfft.bins;
-    const binHz = displaySfft.sampleRateHz / bins.length;
-    const capLo = displaySfft.centerFreqHz - displaySfft.sampleRateHz / 2;
-    const capHi = capLo + displaySfft.sampleRateHz;
-    const span = hiHz - loHz;
+    const rawBins = activeSfft.bins;
+    const binHz = activeSfft.sampleRateHz / rawBins.length;
+    const capLo = activeSfft.centerFreqHz - activeSfft.sampleRateHz / 2;
+    const capHi = capLo + activeSfft.sampleRateHz;
+    const activeView = clampView(zoomView, activeSfft.sampleRateHz, rawBins.length);
+    const activeCenterHz = pendingLoHz ?? activeSfft.centerFreqHz;
+    const { loHz: activeLoHz, hiHz: activeHiHz } = viewRange(activeCenterHz, activeSfft.sampleRateHz, activeView);
+    const span = activeHiHz - activeLoHz;
 
     const b = (wfBufRef.current ??= {
       wf: document.createElement("canvas"),
@@ -329,29 +398,57 @@ export default function SpectrumWaterfall({
       last: null,
     });
 
-    const fresh = !isFrozen && b.last !== displaySfft;
-    if (fresh) {
-      if (rowAt(0)?.bins !== bins) pushRow(bins, performance.now());
-      b.last = displaySfft;
+    const queue = pendingRowsRef.current;
+    const toPush = queue.length > 0 ? queue.splice(0, MAX_PENDING_WF_ROWS) : [];
+    const freshFallback = !isFrozen && toPush.length === 0 && b.last !== activeSfft;
+    if (freshFallback) {
+      toPush.push(activeSfft);
     }
 
     const rows = Math.max(1, Math.floor(wfH));
     const wfCtx = b.wf.getContext("2d");
+    const needRepaint =
+      b.wf.width !== rawBins.length ||
+      b.wf.height !== rows ||
+      b.lut !== activeLut ||
+      b.minDb !== dbMin ||
+      b.maxDb !== dbMax;
     if (wfCtx) {
-      if (b.wf.width !== bins.length || b.wf.height !== rows || b.lut !== activeLut || b.minDb !== dbMin || b.maxDb !== dbMax) {
-        b.wf.width = bins.length;
+      if (needRepaint) {
+        for (const item of toPush) {
+          if (rowAt(0)?.bins !== item.bins) pushRow(item.bins, performance.now());
+          b.last = item;
+        }
+        b.wf.width = rawBins.length;
         b.wf.height = rows;
-        b.row = wfCtx.createImageData(bins.length, 1);
+        b.row = wfCtx.createImageData(rawBins.length, 1);
         b.lut = activeLut;
         b.minDb = dbMin;
         b.maxDb = dbMax;
         repaintWf(b, dbMin, dbMax, activeLut);
-      } else if (fresh && b.row) {
-        wfCtx.drawImage(b.wf, 0, 0, bins.length, rows - 1, 0, 1, bins.length, rows - 1);
-        colorRow(bins, b.row.data, bins.length, dbMin, dbMax, activeLut);
-        wfCtx.putImageData(b.row, 0, 0);
+      } else if (toPush.length > 0 && b.row) {
+        for (const item of toPush) {
+          if (item.bins.length !== rawBins.length) continue;
+          if (rowAt(0)?.bins !== item.bins) pushRow(item.bins, performance.now());
+          wfCtx.drawImage(b.wf, 0, 0, rawBins.length, rows - 1, 0, 1, rawBins.length, rows - 1);
+          colorRow(item.bins, b.row.data, rawBins.length, dbMin, dbMax, activeLut);
+          wfCtx.putImageData(b.row, 0, 0);
+          b.last = item;
+        }
       }
     }
+
+    // Apply EMA smoothing to the top spectrum trace only; waterfall keeps raw bins.
+    const bins = isFrozen
+      ? rawBins
+      : smootherRef.current.update(activeSfft, prefs.smoothing ?? DEFAULT_SPECTRUM_SMOOTHING);
+
+    // Update refs for pointer/wheel handlers when driven directly by store.
+    viewRef.current = activeView;
+    effectiveCenterRef.current = activeCenterHz;
+    const loHz = activeLoHz;
+    const hiHz = activeHiHz;
+    const effectiveCenterHz = activeCenterHz;
 
     // dBFS axis labels
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
@@ -513,7 +610,11 @@ export default function SpectrumWaterfall({
     ctx.textBaseline = "middle";
     ctx.fillText("dBFS", 0, 0);
     ctx.restore();
-  }, [displaySfft, size, vfoOffsetHz, vfoBandwidthHz, activeRange.minDb, activeRange.maxDb, activeLut, isFrozen, cursor, isConnected, loHz, hiHz, effectiveCenterHz, isPanning]);
+  };
+
+  useEffect(() => {
+    scheduleDraw();
+  }, [displaySfft, size, vfoOffsetHz, vfoBandwidthHz, activeRange.minDb, activeRange.maxDb, activeLut, prefs.smoothing, isFrozen, cursor, isConnected, loHz, hiHz, effectiveCenterHz, isPanning, scheduleDraw]);
 
   const computeFreqFromEvent = (e: MouseEvent<HTMLCanvasElement>): { freqHz: number; db: number | null } | null => {
     if (!displaySfft) return null;
@@ -727,6 +828,18 @@ export default function SpectrumWaterfall({
           {WATERFALL_RANGE_PRESETS.map((preset) => (
             <option key={preset.id} value={preset.id}>
               {tr(`range.${preset.id}`)}
+            </option>
+          ))}
+        </select>
+        <select
+          className="select-mono spectrum-select"
+          aria-label="Smoothing"
+          value={prefs.smoothing ?? DEFAULT_SPECTRUM_SMOOTHING}
+          onChange={(e) => handleSmoothingChange(e.target.value as SpectrumSmoothingPresetId)}
+        >
+          {SPECTRUM_SMOOTHING_PRESETS.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.label}
             </option>
           ))}
         </select>
