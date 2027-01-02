@@ -190,4 +190,4 @@ Remove all legacy V1 runtime dependencies and launch paths from the CQ Studio re
 - [ ] **`satdump`:** Remove from default installation and NOAA APT / Meteor-M2 LRPT pipelines (native Rust `SIMG` streaming is tracked in [`docs/rfcs/0001-meteor-m2-lrpt.md`](../rfcs/0001-meteor-m2-lrpt.md); real-pass parity pending `B-03`). *(Optional: CQ Studio may still coordinate a user-installed external SatDump via `DeviceArbiter` strictly for niche L-band satellites such as GOES, Inmarsat, HRPT, or Orbcomm — never `kill -9`.)*
 - [ ] **`python`:** Remove Python helper scripts, PIL image post-processing, and venv setup. PNG output is handled natively via the Rust `png` crate.
 - [ ] **Legacy `SDRStudio` TX band limits:** Verify no UI presets allow 146–148 MHz or 7.2–7.3 MHz in `ITU-R1`; let `hardwareSchema` / `TxSafetyInterlock` (`bandAllowed`) drive UI gating.
-- [ ] **Brand / updater endpoints:** Point Tauri updater configs and docs links to `cqradio.dev` (see `docs/OSS_STRATEGY.md`).
+- [ ] **Brand / updater endpoints:** Point Tauri updater configs and docs links to `cqradio.app`.

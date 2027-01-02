@@ -88,7 +88,7 @@ Remove the secret (`pages secret delete SITE_GATE_PASSWORD`) to disable it. Note
 
 ## 4. Privacy-First Web & Download Metrics
 
-Core rule from `docs/OSS_STRATEGY.md`: **zero telemetry inside `cq-sentinel` or CQ Studio**. All metrics live strictly on the web layer with no cookies, no GDPR banner, no IPs, and no PII.
+Core rule: **zero telemetry inside `cq-sentinel` or CQ Studio**. All metrics live strictly on the web layer with no cookies, no GDPR banner, no IPs, and no PII.
 
 ### 4.1 Traffic: Cloudflare Web Analytics (Cookieless, Free)
 1. Cloudflare Dashboard → **Analytics & Logs** → **Web Analytics** → **Add a site** → `cqradio.app`.

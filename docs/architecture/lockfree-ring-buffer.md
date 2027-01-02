@@ -1,6 +1,6 @@
 # Lock-Free IQ Ring Buffer & Zero-Alloc Pool
 
-> Engineering note for `cq-dsp` ([`pool.rs`](../../crates/cq-dsp/src/pool.rs) and [`zero_alloc.rs`](../../crates/cq-dsp/tests/zero_alloc.rs)), fulfilling [`docs/OSS_STRATEGY.md`](../OSS_STRATEGY.md) §9.
+> Engineering note for `cq-dsp` ([`pool.rs`](../../crates/cq-dsp/src/pool.rs) and [`zero_alloc.rs`](../../crates/cq-dsp/tests/zero_alloc.rs)).
 
 ## 1. Design Constraints
 
@@ -88,4 +88,4 @@ This gate runs in Tier 1 via `./benchmarks/run_benchmarks.sh --tier 1` (`cargo t
 ## 7. Known Scope & Pending HIL Verification
 
 - Zero-allocation behavior and discontinuity flagging are **verified in CI / unit tests**.
-- Physical 60-minute USB soak testing (`2.048` / `2.4 MSPS` on RTL-SDR Blog V4, asserting `0 dropped blocks` and bounded RSS) is tracked as **`B-03`** in [`docs/USER_BLOCKERS.md`](../USER_BLOCKERS.md).
+- Physical 60-minute USB soak testing (`2.048` / `2.4 MSPS` on RTL-SDR Blog V4, asserting `0 dropped blocks` and bounded RSS) awaits the dedicated physical HIL runner.

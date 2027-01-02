@@ -1,7 +1,7 @@
 //! Feature-gated runtime `dlopen` loader scaffold for `libSoapySDR` C API (`BSL-1.0`).
 //!
-//! Strictly avoids static linking against proprietary vendor SDR SDKs (e.g., `SDRplay`)
-//! per `docs/OSS_STRATEGY.md`: all Tier-2 devices enter exclusively through a user-installed
+//! Strictly avoids static linking against proprietary vendor SDR SDKs (e.g., `SDRplay`):
+//! all Tier-2 devices enter exclusively through a user-installed
 //! `libSoapySDR` shared library loaded at runtime.
 
 #![allow(unsafe_code)]

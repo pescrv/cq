@@ -4,7 +4,7 @@
 - **Author:** `@pescrv` (`EA4JGC`)
 - **Crates Affected:** `cq-decoders`, `cq-sentinel`
 - **Protocol Impact:** None (reuses existing `SCON` and `SIMG` frames in `cq-protocol`)
-- **Tracking Blocker:** [`B-03`](../USER_BLOCKERS.md) — Physical RTL-SDR Blog V4 HIL Soak Runner & real M2-3/M2-4 captures
+- **Tracking Status:** Pending physical RTL-SDR Blog V4 HIL soak runner & real M2-3/M2-4 captures
 
 > Per [`GOVERNANCE.md`](../../GOVERNANCE.md), an RFC is required before implementing any new digital decoder in `cq-decoders`.
 
@@ -107,7 +107,7 @@ This RFC will **not** be marked complete or promoted out of experimental status 
    - Collect **≥ 5 real over-the-air passes** spanning **Meteor-M2 3 and Meteor-M2 4** (recorded as SigMF v1.0.0 IQ on physical RTL-SDR Blog V4 via the `B-03` HIL runner).
    - Run identical SigMF files through both `cq-sentinel decode meteor-lrpt` and reference **SatDump**.
    - **Hard acceptance gate:** **`>= 95%` valid RS-verified CCSDS CADU count parity** vs SatDump across the ≥ 5 passes, with zero visual row-alignment defects after geometric correction.
-   - Publish reproducible comparison metrics in `benchmarks/` (per `docs/OSS_STRATEGY.md`).
+   - Publish reproducible comparison metrics in `benchmarks/`.
 
 ---
 

@@ -75,4 +75,4 @@ If you own any Tier 1 or Tier 2 SDR, you can help move a row from **Untested** t
 2. Open a **Hardware Bug** or **Hardware Report** issue using the YAML template on `github.com/pescrv/cq`.
 3. Include OS/arch, dongle revision (e.g., Blog V4 vs V3), `lsusb` output (Linux/RPi), and your `doctor --json` payload.
 
-All hardware reports bypass the code-PR vouch requirement (see [`docs/OSS_STRATEGY.md`](../OSS_STRATEGY.md)).
+All hardware reports bypass the code-PR vouch requirement.

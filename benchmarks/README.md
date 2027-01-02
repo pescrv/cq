@@ -1,8 +1,7 @@
 # CQ Golden RF Test Harness (`benchmarks/`)
 
 Reproducible benchmark and regression verification harness aligned with
-[`docs/RF_VERIFICATION.md`](../docs/RF_VERIFICATION.md) and
-[`docs/OSS_STRATEGY.md`](../docs/OSS_STRATEGY.md) §9.
+[`docs/RF_VERIFICATION.md`](../docs/RF_VERIFICATION.md).
 
 Exact CLI protocols for comparing against `WSJT-X` (`jt9`), `Dire Wolf`, `readsb`/`dump1090`,
 and `SatDump` live in [`COMPARE_REFERENCES.md`](./COMPARE_REFERENCES.md).

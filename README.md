@@ -195,7 +195,7 @@ Check `cq-sentinel decode --list` for the exact verification label of every deco
             [cq-dsp]   [cq-hw]   [cq-decoders]
 ```
 
-**Docs:** [Architecture](docs/ARCHITECTURE.md) · [OSS Strategy](docs/OSS_STRATEGY.md) · [CPU Cost](docs/guides/cpu-cost.md) · [Benchmarks](benchmarks/README.md) · [Roadmap](ROADMAP.md)
+**Docs:** [Architecture](docs/ARCHITECTURE.md) · [CPU Cost](docs/guides/cpu-cost.md) · [Benchmarks](benchmarks/README.md) · [Roadmap](ROADMAP.md)
 
 ## Development
 
@@ -223,4 +223,4 @@ CQ builds on open-source radio pioneers: **Alexandre Rouma (`SDR++`)**, **Aang23
 
 ## Sponsoring
 
-Core CQ stays **free and AGPL**. If CQ saves you a weekend of glue scripts, consider [**GitHub Sponsors**](https://github.com/sponsors/pescrv) — hardware for real RF testing, macOS notarization, and maintenance time. Tier copy: [`docs/GITHUB_SPONSORS_PROFILE.md`](docs/GITHUB_SPONSORS_PROFILE.md).
+Core CQ stays **free and AGPL**. If CQ saves you a weekend of glue scripts, consider [**GitHub Sponsors**](https://github.com/sponsors/pescrv) — hardware for real RF testing, macOS notarization, and maintenance time.

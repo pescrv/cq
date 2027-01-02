@@ -1,6 +1,6 @@
 # DeviceArbiter & Hardware Lease Model
 
-> Engineering note for `cq-engine` ([`lib.rs`](../../crates/cq-engine/src/lib.rs), [`watch.rs`](../../crates/cq-engine/src/watch.rs)) and `cq-protocol` ([`lib.rs`](../../crates/cq-protocol/src/lib.rs)), fulfilling [`docs/OSS_STRATEGY.md`](../OSS_STRATEGY.md) §9.
+> Engineering note for `cq-engine` ([`lib.rs`](../../crates/cq-engine/src/lib.rs), [`watch.rs`](../../crates/cq-engine/src/watch.rs)) and `cq-protocol` ([`lib.rs`](../../crates/cq-protocol/src/lib.rs)).
 
 ## 1. The Single-LO Physical Constraint
 

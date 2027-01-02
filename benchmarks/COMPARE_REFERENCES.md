@@ -1,7 +1,7 @@
 # Reference Tool Comparison Protocols (`COMPARE_REFERENCES.md`)
 
 > Reproducible protocols comparing CQ V2 clean-room decoders against industry reference implementations.
-> **Zero fabricated numbers:** this document strictly separates what is **verified today** on synthetic golden oracle tests from what **awaits physical captures** (`B-03` in [`docs/USER_BLOCKERS.md`](../docs/USER_BLOCKERS.md)).
+> **Zero fabricated numbers:** this document strictly separates what is **verified today** on synthetic golden oracle tests from what **awaits physical captures** on the RTL-SDR Blog V4 HIL runner.
 
 ---
 
