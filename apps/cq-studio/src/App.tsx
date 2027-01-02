@@ -1160,6 +1160,16 @@ export default function App() {
         </div>
         );
 
+  const offlineCard = (
+    <div className="offline-box">
+      <div className="offline-box-head">
+        <strong className="mono">{tr("app.notConnected")}</strong>
+        <span className="pill-offline">{tr("simple.offline")}</span>
+      </div>
+      {connectionForm(tr("app.wsUrl"))}
+    </div>
+  );
+
   const spectrum = (
     full ? (
       <FullRadio
@@ -1189,6 +1199,8 @@ export default function App() {
         // Field shows what the receiver is on, also while a decoder has it.
         sfft={(inRadio || field) && isSourceRunning ? lastSfft : null}
         stopped={isConnected && !isSourceRunning}
+        onStart={!field && isConnected && !isSourceRunning && !recovering ? handleStartSource : undefined}
+        offlineContent={!field && offline ? offlineCard : undefined}
         connectionState={connState}
         frameCount={frameCount}
         simulated={isSimulated}
@@ -1215,7 +1227,7 @@ export default function App() {
 
   return (
     <div
-      className={`shell${isSimulated ? " shell-simulated" : ""}${field ? " field" : ""}`}
+      className={`shell${isSimulated ? " shell-simulated" : ""}${field ? " field" : ""}${!field && !full && offline ? " shell-offline" : ""}`}
       data-ui-level={level}
     >
       {createPortal(spectrum, spectrumHost)}
@@ -1426,7 +1438,7 @@ export default function App() {
       {!field && errorStrip}
 
       {!field && (
-      <main className="grid" hidden={(full ? fullTab !== "radio" : view !== null) || offline}>
+      <main className="grid" hidden={full ? fullTab !== "radio" || offline : view !== null}>
         <Hosted node={spectrumHost} />
 
         {full ? (
@@ -1530,21 +1542,7 @@ export default function App() {
         />
       )}
 
-      {!field && offline && (
-        full ? (
-          <div className="offline muted">{tr("app.notConnected")}</div>
-        ) : (
-          <div className="offline-stage">
-            <div className="offline-box">
-              <div className="offline-box-head">
-                <strong className="mono">{tr("app.notConnected")}</strong>
-                <span className="pill-offline">{tr("simple.offline")}</span>
-              </div>
-              {connectionForm(tr("app.wsUrl"))}
-            </div>
-          </div>
-        )
-      )}
+      {full && offline && <div className="offline muted">{tr("app.notConnected")}</div>}
 
       {!field && !full && view !== null && (
         <ActivityView
