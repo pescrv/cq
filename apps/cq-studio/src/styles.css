@@ -2174,3 +2174,90 @@ tr.sat-now td {
 .first-server .url-input {
   width: 100%;
 }
+
+/* Desktop local vs remote Sentinel connection selector */
+.desktop-conn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.desktop-conn-compact {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.desktop-mode-toggle {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  gap: 2px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.offline-box .desktop-mode-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-self: stretch;
+}
+
+.desktop-mode-btn {
+  padding: 4px 10px;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-sm) - 1px);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.desktop-mode-btn:hover {
+  color: var(--text);
+}
+
+.desktop-mode-btn-active {
+  background: var(--btn-active-bg);
+  color: var(--btn-active-text);
+  border-color: var(--btn-active-border);
+  font-weight: 600;
+}
+
+.desktop-mode-hint {
+  margin: 0;
+  font-size: 11px;
+}
+
+.desktop-local-actions,
+.desktop-remote-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.desktop-conn-compact .desktop-local-actions,
+.desktop-conn-compact .desktop-remote-panel {
+  flex-direction: row;
+  align-items: center;
+}
+
+.desktop-local-actions .btn-primary {
+  align-self: flex-start;
+}
+
+.offline-box .desktop-local-actions .btn-primary {
+  align-self: flex-end;
+}
+
+.desktop-local-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}

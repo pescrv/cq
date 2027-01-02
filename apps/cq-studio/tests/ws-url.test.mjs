@@ -5,6 +5,7 @@ import {
   getWsEndpointPresets,
   LOCAL_DEFAULT_WS_URL,
   matchWsEndpointPreset,
+  normalizeRemoteWsUrl,
   resolveDefaultWsUrl,
   resolveOriginWsUrl,
   validateWsUrl,
@@ -204,7 +205,7 @@ describe("endpoint presets", () => {
     assert.equal(presets[2].url, null);
   });
 
-  it("omits origin preset for non-HTTP desktop/file origins", () => {
+  it("omits origin preset for non-HTTP desktop/file origins and Windows tauri.localhost", () => {
     const presets = getWsEndpointPresets({
       protocol: "file:",
       host: "",
@@ -215,6 +216,57 @@ describe("endpoint presets", () => {
       presets.map((p) => p.id),
       ["local", "custom"],
     );
+    assert.equal(
+      resolveOriginWsUrl({
+        protocol: "http:",
+        host: "tauri.localhost",
+        hostname: "tauri.localhost",
+        pathname: "/",
+      }),
+      null,
+    );
+    assert.equal(
+      resolveOriginWsUrl({
+        protocol: "https:",
+        host: "tauri.localhost",
+        hostname: "tauri.localhost",
+        pathname: "/",
+      }),
+      null,
+    );
+    assert.deepEqual(
+      getWsEndpointPresets({
+        protocol: "http:",
+        host: "tauri.localhost",
+        hostname: "tauri.localhost",
+        pathname: "/",
+      }).map((p) => p.id),
+      ["local", "custom"],
+    );
+  });
+
+  it("normalizes remote Sentinel WebSocket addresses and rejects unsafe schemes", () => {
+    assert.equal(normalizeRemoteWsUrl("ws://100.115.193.117:5259"), "ws://100.115.193.117:5259");
+    assert.equal(normalizeRemoteWsUrl("  wss://pi.tail035c1.ts.net/ws  "), "wss://pi.tail035c1.ts.net/ws");
+    assert.equal(normalizeRemoteWsUrl("100.115.193.117"), "ws://100.115.193.117:5259");
+    assert.equal(normalizeRemoteWsUrl("pi.tail035c1.ts.net:6000"), "ws://pi.tail035c1.ts.net:6000");
+    assert.equal(normalizeRemoteWsUrl("[fd7a:115c:a1e0::1]"), "ws://[fd7a:115c:a1e0::1]:5259");
+    assert.equal(normalizeRemoteWsUrl("[fd7a:115c:a1e0::1]:5259"), "ws://[fd7a:115c:a1e0::1]:5259");
+    assert.equal(normalizeRemoteWsUrl("sdr.example/ws"), "ws://sdr.example/ws");
+    for (const bad of [
+      "",
+      "   ",
+      "http://100.115.193.117:5259",
+      "https://sdr.example/ws",
+      "javascript:alert(1)",
+      "ws://",
+      "host:0",
+      "host:99999",
+      "a b",
+      "bad..host",
+    ]) {
+      assert.equal(normalizeRemoteWsUrl(bad), null, `expected null for ${JSON.stringify(bad)}`);
+    }
   });
 
   it("matches URLs to presets with whitespace trimming and custom fallback", () => {

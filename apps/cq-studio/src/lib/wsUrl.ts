@@ -8,6 +8,7 @@
  */
 
 export const LOCAL_DEFAULT_WS_URL = "ws://127.0.0.1:5259";
+export const DEFAULT_SENTINEL_WS_PORT = 5259;
 
 export interface LocationLike {
   protocol: string;
@@ -39,6 +40,40 @@ export function validateWsUrl(raw: string): string | null {
     return null;
   }
   return trimmed;
+}
+
+/**
+ * Normalize a remote `cq-sentinel` WebSocket address typed by a user.
+ *
+ * Accepts full `ws://` / `wss://` URLs as-is (via `validateWsUrl`), and also
+ * shorthand `host`, `host:port`, `[ipv6]`, or `[ipv6]:port` (defaulting to
+ * `ws://` and port `5259`). Explicit non-WebSocket schemes (`http://`,
+ * `https://`, `javascript:`, etc.) and invalid ports are rejected.
+ */
+export function normalizeRemoteWsUrl(
+  raw: string,
+  defaultPort: number = DEFAULT_SENTINEL_WS_PORT,
+): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes("://")) {
+    return validateWsUrl(trimmed);
+  }
+  const match =
+    /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::(\d{1,5}))?(\/[^\s]*)?$/.exec(
+      trimmed,
+    );
+  if (!match) return null;
+  const host = match[1];
+  const portText = match[2];
+  const path = match[3] ?? "";
+  if (!host || host.includes("..")) return null;
+  if (portText !== undefined) {
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return validateWsUrl(`ws://${host}:${port}${path}`);
+  }
+  return validateWsUrl(path ? `ws://${host}${path}` : `ws://${host}:${defaultPort}`);
 }
 
 /**
@@ -111,7 +146,12 @@ export function resolveOriginWsUrl(loc?: LocationLike | null): string | null {
     loc !== undefined ? loc : typeof window !== "undefined" ? window.location : null;
   if (!effectiveLoc) return null;
   const proto = effectiveLoc.protocol.toLowerCase();
-  if ((proto !== "https:" && proto !== "http:") || !effectiveLoc.host) {
+  const hostname = effectiveLoc.hostname.toLowerCase();
+  if (
+    (proto !== "https:" && proto !== "http:") ||
+    !effectiveLoc.host ||
+    hostname === "tauri.localhost"
+  ) {
     return null;
   }
   const wsProto = proto === "https:" ? "wss:" : "ws:";

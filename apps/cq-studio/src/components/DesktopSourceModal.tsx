@@ -9,12 +9,16 @@ interface DesktopSourceModalProps {
   problem: EngineError;
   /** `null` looks for a dongle again. */
   onStart: (device: string | null) => void;
+  /** Switch to a remote `cq-sentinel` server instead of the local sidecar. */
+  onUseRemote?: () => void;
   onClose: () => void;
 }
 
-/** The engine did not start: look again, or use an `rtl_tcp` server. */
-export default function DesktopSourceModal({ problem, onStart, onClose }: DesktopSourceModalProps) {
-  const [address, setAddress] = useState(() => window.localStorage.getItem(ADDRESS_KEY) ?? "");
+/** The engine did not start: look again, use an `rtl_tcp` server, or connect to a remote Sentinel. */
+export default function DesktopSourceModal({ problem, onStart, onUseRemote, onClose }: DesktopSourceModalProps) {
+  const [address, setAddress] = useState(() =>
+    typeof window !== "undefined" ? (window.localStorage.getItem(ADDRESS_KEY) ?? "") : "",
+  );
   const uri = rtlTcpUri(address);
   return (
     <SettingsModal
@@ -51,6 +55,14 @@ export default function DesktopSourceModal({ problem, onStart, onClose }: Deskto
           {tr("app.connect")}
         </button>
       </form>
+      {onUseRemote && (
+        <div className="settings-section">
+          <p>{tr("desktop.remoteHint")}</p>
+          <button type="button" className="btn" onClick={onUseRemote}>
+            {tr("desktop.useRemote")}
+          </button>
+        </div>
+      )}
     </SettingsModal>
   );
 }

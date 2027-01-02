@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -19,7 +18,9 @@ if (testFiles.length === 0) {
   process.exit(1);
 }
 
-const outDir = mkdtempSync(path.join(tmpdir(), "cq-studio-tests-"));
+const cacheDir = path.join(rootDir, "node_modules", ".cache");
+mkdirSync(cacheDir, { recursive: true });
+const outDir = mkdtempSync(path.join(cacheDir, "cq-studio-tests-"));
 
 try {
   const bundledFiles = [];
@@ -35,6 +36,7 @@ try {
       platform: "node",
       format: "esm",
       packages: "external",
+      jsx: "automatic",
       target: "es2022",
       sourcemap: "inline",
       logLevel: "warning",

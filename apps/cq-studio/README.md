@@ -36,9 +36,11 @@ The app bundles `cq-sentinel` (as `cq-studio-sentinel`) and needs no configurati
   printf 'latitude = 40.0\nlongitude = -3.0\n' > ~/Library/Application\ Support/dev.cqradio.studio/sentinel.toml
   ```
 - It attaches to a running `cq-sentinel serve` (found through `session.json`), or starts its own without `--device`, so that a plugged-in RTL-SDR is used.
-- Without a dongle it says so and offers to try again or to connect to an `rtl_tcp` server. It never falls back to the simulator.
+- You can also switch between **Local engine** and **Remote Sentinel** (e.g. a Raspberry Pi running `cq-sentinel serve` over LAN or Tailscale, with URL and optional `CQ_SERVE_TOKEN`) from first launch, the offline screen, the no-radio dialog, or Settings. Your choice is remembered across restarts: when **Remote Sentinel** is selected, CQ Studio connects to the remote server without starting the local sidecar; switching from local to remote stops any sidecar started by the app.
+- Without a dongle it says so and offers to try again, to connect to an `rtl_tcp` server, or to connect to a remote `cq-sentinel`. It never falls back to the simulator.
 - Closing the app stops the engine it started. One it attached to keeps running.
 - `CQ_STUDIO_DEVICE=<uri>` opens that device instead. `CQ_STUDIO_DEVICE=sim` runs the simulator, marked **`SIMULATED`**, to test the app without a radio.
+- **CSP note (`src-tauri/tauri.conf.json`):** `connect-src` allows `'self' ipc: http://ipc.localhost ws: wss:` (broadened minimally from `ws://127.0.0.1:*` to `ws: wss:` so the desktop webview can open WebSocket connections to remote `cq-sentinel` servers over Tailscale/LAN or TLS proxies). `default-src 'self'`, `img-src`, `style-src`, and `core:default` capabilities remain unchanged; `http:`/`https:` remain disallowed in `connect-src`, and remote `cq-sentinel serve` still enforces `CQ_SERVE_TOKEN` outside loopback.
 
 The installers are **not signed**. macOS: after copying the app, run `xattr -dr com.apple.quarantine "/Applications/CQ Studio.app"`. Windows: SmartScreen asks (*More info → Run anyway*), and an RTL-SDR needs the WinUSB driver ([Zadig](https://zadig.akeo.ie/)). Linux: the `.deb` installs the udev rules and blacklists the DVB driver (replug the dongle); with the AppImage, install [`packaging/linux`](../../packaging/linux)'s rules yourself.
 

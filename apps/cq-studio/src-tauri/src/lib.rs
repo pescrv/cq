@@ -3,8 +3,9 @@
 //! [`start_engine`] attaches to a running `cq-sentinel serve` or starts the bundled one,
 //! loopback-only and RX-only. Without a device it passes no `--device`, so that `serve`
 //! autodetects an RTL-SDR and fails when there is none: the simulator is only ever used
-//! when `CQ_STUDIO_DEVICE=sim` asks for it. The engine the app started is stopped when
-//! the app exits; one it attached to is left running.
+//! when `CQ_STUDIO_DEVICE=sim` asks for it. [`stop_engine`] stops the engine this app
+//! started (used when switching to a remote `cq-sentinel` server). The engine the app
+//! started is also stopped when the app exits; one it attached to is left running.
 //!
 //! The station location comes from `sentinel.toml` in the app's config directory, if the
 //! file exists: `dev.cqradio.studio/` under `~/Library/Application Support` (macOS),
@@ -313,12 +314,21 @@ async fn start_engine(
     }
 }
 
+/// Stop the local engine started by this app (no-op if none is running or if attached
+/// to an externally started `cq-sentinel serve`). Used when switching to a remote server.
+#[tauri::command]
+async fn stop_engine(engine: State<'_, Engine>) -> Result<(), String> {
+    let _guard = engine.starting.lock().await;
+    stop(&engine.child);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![start_engine])
+        .invoke_handler(tauri::generate_handler![start_engine, stop_engine])
         .build(tauri::generate_context!())
         .expect("error while building CQ Studio")
         .run(|app, event| {
@@ -385,5 +395,12 @@ mod tests {
         let busy = br#"{"command":"serve","error":"failed to bind"}"#;
         assert!(!parse_line(busy).unwrap().unwrap_err().no_device);
         assert!(parse_line(b"noise").is_none());
+    }
+
+    #[test]
+    fn stop_is_a_noop_when_no_child_is_running() {
+        let slot: Mutex<Option<Running>> = Mutex::new(None);
+        stop(&slot);
+        assert!(slot.lock().unwrap().is_none());
     }
 }
