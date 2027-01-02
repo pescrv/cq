@@ -18,6 +18,7 @@ import BookmarksPanel from "./components/BookmarksPanel";
 import DiagnosticsBar from "./components/DiagnosticsBar";
 import FieldShell, { type FieldTab } from "./components/field/FieldShell";
 import Hosted, { useHostNode } from "./components/Hosted";
+import DesktopSourceModal from "./components/DesktopSourceModal";
 import { useFieldDefaults } from "./hooks/useFieldDefaults";
 import FirstLaunchModal from "./components/FirstLaunchModal";
 import CommandPalette from "./components/full/CommandPalette";
@@ -94,6 +95,7 @@ import {
   validateWsUrl,
 } from "./lib/wsUrl";
 import { closeFirstLaunch, isFirstLaunch } from "./lib/firstLaunch";
+import { type EngineError, engineError, isDesktop, startEngine } from "./lib/desktop";
 import { getLang, subscribeLang, tr } from "./lib/i18n";
 import { getUiLevel, subscribeUiLevel } from "./lib/uiLevel";
 
@@ -118,6 +120,9 @@ export default function App() {
   // Asked first: what renders below starts storing its own settings.
   const [firstLaunch, setFirstLaunch] = useState(() => isFirstLaunch(window.localStorage));
   const clientRef = useRef<CqBridgeClient | null>(null);
+  const desktop = isDesktop();
+  const [engineStarting, setEngineStarting] = useState(false);
+  const [engineProblem, setEngineProblem] = useState<EngineError | null>(null);
   /** Server of the current connection. */
   const urlRef = useRef("");
   const isSimulatedRef = useRef(false);
@@ -398,8 +403,31 @@ export default function App() {
 
   const handleConnect = () => connect(wsUrl, token);
 
+  /** Desktop app: have the host start (or find) `cq-sentinel`, then connect to it. */
+  const bootEngine = async (device: string | null, restart: boolean) => {
+    setEngineProblem(null);
+    setEngineStarting(true);
+    if (restart) {
+      clientRef.current?.disconnect();
+      clientRef.current = null;
+    }
+    try {
+      const url = await startEngine(device, restart);
+      setWsUrl(url);
+      connect(url, "");
+    } catch (err) {
+      setEngineProblem(engineError(err));
+    } finally {
+      setEngineStarting(false);
+    }
+  };
+
   // A reload takes up the connection it had. Connecting only reads the radio's state.
   useEffect(() => {
+    if (desktop) {
+      void bootEngine(null, false);
+      return;
+    }
     const url = loadSession(window.localStorage);
     if (url === null) return;
     setWsUrl(url);
@@ -1073,7 +1101,13 @@ export default function App() {
       ? tr("app.retrying", { s: Math.ceil(retryRemainingMs / 1000) })
       : tr("app.connecting");
 
-  const connectionForm = (label: string) => (
+  const connectionForm = (label: string) =>
+    // The desktop app starts its own engine: there is no address or token to ask for.
+    desktop && offline ? (
+      <button type="button" className="btn btn-primary" disabled={engineStarting} onClick={() => void bootEngine(null, true)}>
+        {tr(engineStarting ? "desktop.starting" : "desktop.detect")}
+      </button>
+    ) : (
     <form
       className="conn-form"
       onSubmit={(e) => {
@@ -1107,7 +1141,7 @@ export default function App() {
         </button>
       )}
     </form>
-  );
+    );
 
   const errorStrip = lastError && (
         <div className="error-strip" role="alert">
@@ -1709,6 +1743,7 @@ export default function App() {
       {firstLaunch && (
         <FirstLaunchModal
           open
+          desktop={desktop}
           defaultUrl={wsUrl}
           qth={qth}
           onQthChange={handleQth}
@@ -1720,6 +1755,14 @@ export default function App() {
             closeFirstLaunch(window.localStorage);
             setFirstLaunch(false);
           }}
+        />
+      )}
+
+      {engineProblem && !firstLaunch && (
+        <DesktopSourceModal
+          problem={engineProblem}
+          onStart={(device) => void bootEngine(device, true)}
+          onClose={() => setEngineProblem(null)}
         />
       )}
 

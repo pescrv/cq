@@ -1,0 +1,89 @@
+name: CQ Studio
+
+# Unsigned desktop installers, with cq-sentinel bundled. Nothing is published here:
+# the installers are workflow artifacts.
+on:
+  pull_request:
+    paths:
+      - "apps/cq-studio/**"
+      - "crates/**"
+      - "vendor/**"
+      - "Cargo.lock"
+      - "packaging/linux/**"
+      - ".github/workflows/studio.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/cq-studio/**"
+      - "crates/**"
+      - "vendor/**"
+      - "Cargo.lock"
+      - "packaging/linux/**"
+      - ".github/workflows/studio.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installers:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04, so that the installers run on older distributions (glibc 2.35).
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, bundles: "deb,appimage" }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, bundles: "deb,appimage" }
+          - { target: aarch64-apple-darwin, os: macos-15, bundles: dmg }
+          - { target: x86_64-apple-darwin, os: macos-15, bundles: dmg }
+          - { target: x86_64-pc-windows-msvc, os: windows-2022, bundles: nsis }
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/cq-studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: studio-${{ matrix.target }}
+          workspaces: |
+            .
+            apps/cq-studio/src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/cq-studio/package-lock.json
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+      - run: npm ci
+      - run: npm test
+      - run: node scripts/stage-sidecar.mjs ${{ matrix.target }}
+      - name: Check the desktop host
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          npm run build
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cq-studio-${{ matrix.target }}
+          path: |
+            apps/cq-studio/src-tauri/target/${{ matrix.target }}/release/bundle/*/*.deb
+            apps/cq-studio/src-tauri/target/${{ matrix.target }}/release/bundle/*/*.AppImage
+            apps/cq-studio/src-tauri/target/${{ matrix.target }}/release/bundle/*/*.dmg
+            apps/cq-studio/src-tauri/target/${{ matrix.target }}/release/bundle/*/*.exe
+          if-no-files-found: error
+          retention-days: 30

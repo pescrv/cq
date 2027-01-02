@@ -4,9 +4,9 @@ Thin **Tauri v2 + React 19 + TypeScript** desktop client for [`cq-sentinel serve
 
 - **License:** `AGPL-3.0-or-later`
 - **Architecture:** Daemon + thin client. SDR hardware access, `DeviceArbiter` leases, DSP, `rigctl` (`:4532`), and WebSocket streaming (`:5259`) live in `cq-sentinel`.
-- **Safety defaults:** Loopback-only (`127.0.0.1`), RX-only (no `--allow-loopback-tx` in capabilities). The UI draws only what the daemon sends. Without `--device`, `serve` auto-detects a plugged-in RTL-SDR (`CQ_AUTODETECT=0` disables this) and exits with an error if none is found; pass `--device sim` explicitly for simulated IQ.
+- **Safety defaults:** Loopback-only (`127.0.0.1`), RX-only (the app never passes `--allow-loopback-tx`, and the webview has no shell access). The UI draws only what the daemon sends. Without `--device`, `serve` auto-detects a plugged-in RTL-SDR (`CQ_AUTODETECT=0` disables this) and exits with an error if none is found; pass `--device sim` explicitly for simulated IQ.
 
-## Current status (2026-12-30)
+## Current status (2027-01-02)
 
 | Feature | State | Notes |
 | :--- | :--- | :--- |
@@ -15,7 +15,7 @@ Thin **Tauri v2 + React 19 + TypeScript** desktop client for [`cq-sentinel serve
 | Image panel (`SIMG`) | **Works on replay** | Meteor-M LRPT strips streamed live from `serve`; tested by replaying a real pass through a fake `rtl_tcp` |
 | Recording, replay, source select | **Works on generated signals** | Real WAV/SigMF files finalized on SIGTERM / Ctrl-C |
 | UI levels & mobile Settings | **Works** | `Simple`, `Full` (Pro), and `Field` (mobile/tablet touch) with explicit `⚙` Settings trigger, Theme/Light mode, QTH, Language, and Diagnostics |
-| Desktop bundle | **Not yet** | Native Tauri bundling pending |
+| Desktop app | **Linux arm64 tried (simulator)** | Unsigned installers from the `CQ Studio` workflow. No dongle, Windows or macOS run yet |
 
 ## Activities
 
@@ -25,26 +25,26 @@ The radio does one thing at a time: the selected tab is derived from the decoder
 
 - [`docs/studio/SIDECAR_INTEGRATION.md`](../../docs/studio/SIDECAR_INTEGRATION.md) — lifecycle, attach-or-spawn, and legacy removal checklist
 - [`docs/studio/BRIDGE_PROTOCOL_VECTORS.md`](../../docs/studio/BRIDGE_PROTOCOL_VECTORS.md) — exact little-endian binary frame layouts (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`, Thin-Stream) and JSON-RPC examples
-- [`docs/studio/tauri-sidecar-capabilities.example.json`](../../docs/studio/tauri-sidecar-capabilities.example.json) — least-privilege capability template
 
-## Single-Hash Sidecar Guarantee
+## Desktop app
 
-Never compile a second copy of `cq-sentinel` during the Tauri build step. Stage the exact release artifact built from the monorepo root so the standalone CLI binary and the bundled sidecar share the same SHA-256:
+The app bundles `cq-sentinel` (as `cq-studio-sentinel`) and needs no configuration:
+
+- It attaches to a running `cq-sentinel serve` (found through `session.json`), or starts its own without `--device`, so that a plugged-in RTL-SDR is used.
+- Without a dongle it offers to try again, to connect to an `rtl_tcp` server, or to run the simulator, marked **`SIMULATED`**. The simulator is never picked for you.
+- Closing the app stops the engine it started. One it attached to keeps running.
+- `CQ_STUDIO_DEVICE=<uri>` opens that device instead.
+
+The installers are **not signed**. macOS: after copying the app, run `xattr -dr com.apple.quarantine "/Applications/CQ Studio.app"`. Windows: SmartScreen asks (*More info → Run anyway*), and an RTL-SDR needs the WinUSB driver ([Zadig](https://zadig.akeo.ie/)). Linux: the `.deb` installs the udev rules and blacklists the DVB driver (replug the dongle); with the AppImage, install [`packaging/linux`](../../packaging/linux)'s rules yourself.
+
+Build it (Linux needs `libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf`):
 
 ```bash
-# 1. Build cq-sentinel once for your target triple (from repo root)
-cargo build --release -p cq-sentinel --target <target-triple>
-
-# 2. Stage that exact binary for Tauri externalBin
-mkdir -p apps/cq-studio/src-tauri/binaries
-cp target/<target-triple>/release/cq-sentinel \
-   apps/cq-studio/src-tauri/binaries/cq-sentinel-<target-triple>
-
-# 3. Verify SHA-256 matches SHA256SUMS before bundling
-sha256sum apps/cq-studio/src-tauri/binaries/cq-sentinel-<target-triple>
+cd apps/cq-studio
+npm ci
+node scripts/stage-sidecar.mjs   # builds cq-sentinel for this machine into src-tauri/binaries/
+npm run tauri:build
 ```
-
-On Windows, append `.exe` to both the source and staged filenames.
 
 ## Development
 
@@ -61,7 +61,7 @@ Web preview: [`https://cq-studio.pabloescriva.com/`](https://cq-studio.pabloescr
    npm install
    npm run dev
    ```
-3. Run the full Tauri v2 desktop shell (after staging `src-tauri/binaries/cq-sentinel-<target-triple>`):
+3. Run the desktop shell (after `node scripts/stage-sidecar.mjs`):
    ```bash
    cd apps/cq-studio
    npm run tauri:dev

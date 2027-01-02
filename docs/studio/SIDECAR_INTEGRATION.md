@@ -4,7 +4,6 @@
 >
 > **Companion specs:**
 > - [`BRIDGE_PROTOCOL_VECTORS.md`](./BRIDGE_PROTOCOL_VECTORS.md) — Exact binary layouts, verified hex vectors (`SFFT`, `SAUD`, `SMTR`, `SCON`, `SIMG`, Thin-Stream), `BridgeRpcCall` JSON examples & dispatch matrix, `rigctl` `:4532` smoke commands, and `session.json` schema.
-> - [`tauri-sidecar-capabilities.example.json`](./tauri-sidecar-capabilities.example.json) — Least-privilege Tauri v2 capability template (RX-only, `127.0.0.1` loopback-bound, no network exposure).
 
 ---
 
@@ -42,53 +41,29 @@ flowchart LR
 
 ## 2. Sidecar Lifecycle
 
-### 2.1 Tauri v2 Configuration (`tauri.conf.json` & Capabilities)
+### 2.1 Bundle
 
-Bundle the single native `cq-sentinel` binary as an external sidecar (`externalBin`) per target triple:
+`bundle.externalBin` is `binaries/cq-studio-sentinel`: `cq-sentinel` under another name, so that the Studio `.deb` does not collide with the `cq-sentinel` package in `/usr/bin`. `apps/cq-studio/scripts/stage-sidecar.mjs` builds and stages it. The `CQ Studio` workflow compiles it itself; it is not the byte-identical binary of the release archives (whose Linux builds are static musl ones).
 
-```json
-{
-  "bundle": {
-    "externalBin": ["binaries/cq-sentinel"]
-  }
-}
-```
+Only the Rust host runs the sidecar. The webview's capability is `core:default`: it has no shell permissions.
 
-Copy [`tauri-sidecar-capabilities.example.json`](./tauri-sidecar-capabilities.example.json) into `src-tauri/capabilities/cq-sentinel.json` to grant least-privilege `tauri-plugin-shell` permissions:
-- **Loopback-only by default:** locks `--host` and `--rigctl-host` to `127.0.0.1` (no LAN/WAN exposure unless the user explicitly opts in).
-- **RX-only by default:** omits `--allow-loopback-tx` from sidecar rules; `cq-sentinel serve` records `"safetyMode": "rx_only"` and `mcp` blocks `rf_tx_loopback arm`.
-- **No extra network capabilities:** avoid adding `http:default` or broad remote `connect-src` CSP rules; connect strictly to `ws://127.0.0.1:<wsPort>`.
+### 2.2 Startup: attach or spawn
 
-### 2.2 Single-Hash Release Guarantee (`tauri-apps/tauri-action`)
+The host's `start_engine` command (`apps/cq-studio/src-tauri/src/lib.rs`):
 
-To guarantee that the standalone CLI binary and the sidecar bundled inside CQ Studio **never drift**:
-
-1. Build `cq-sentinel` **once** per target (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`). The static Linux (musl) binaries are staged under the `-gnu` name of the Tauri host triple.
-2. Copy/stage that exact artifact into `src-tauri/binaries/cq-sentinel-<target-triple>[.exe]`.
-3. Verify its SHA-256 matches `SHA256SUMS` before invoking `tauri-apps/tauri-action`.
-4. Never compile a second copy inside the Tauri build step.
-
-### 2.3 Startup, Attach-or-Spawn, and Health Check
-
-On launch, the Tauri Rust host performs **attach-or-spawn**:
-
-1. **Discover existing daemon:** Read `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (see §4). Verify the PID is alive and send `bridge.ping` over `wsUrl`.
-2. **Spawn if absent/stale:** Launch the sidecar via `tauri-plugin-shell` using the actual Wave 3 flags (never pass legacy `--studio-headless`):
+1. Reads `session.json` (§4) and attaches if its port answers.
+2. Otherwise spawns, loopback-only and RX-only, **without `--device`**, so that `serve` autodetects an RTL-SDR:
    ```text
-   cq-sentinel serve --host 127.0.0.1 --port 5259 --rigctl-host 127.0.0.1 --rigctl-port 4532 --json
+   cq-studio-sentinel serve --host 127.0.0.1 --port 5259 --rigctl-host 127.0.0.1 --rigctl-port 4532 --json
    ```
-   Optional flags supported by `cq-sentinel serve` (`crates/cq-sentinel/src/main.rs`): `--no-rigctl`, `--thin-stream`, `--session <path>`. Passing `--json` emits one `SessionInfo` JSON line on stdout as soon as both sockets are bound (supports `--port 0` / `--rigctl-port 0` ephemeral ports).
-   Access: the webview's own origin is accepted. A token is only needed if `CQ_SERVE_TOKEN` is set in the sidecar's environment; see [Access control](../guides/remote-pi-thin-stream.md#access-control).
-3. **Wait for readiness:** Poll `bridge.ping` (exponential backoff: `50 ms`, `100 ms`, `200 ms`, `400 ms`, timeout `5 s`) until `{ "id": 1, "ok": true, "result": { "pong": true, "clients": 1, "uptimeMs": ..., "port": 5259 } }` is returned.
-4. **Hydrate UI state:** Call `engine.getState` once on WebSocket connect to receive the full `BridgeRemoteState` snapshot (`running`, `centerFreq`, `sampleRate`, `viewBandwidth`, `viewOffset`, `fftMin`, `fftMax`, `selectedVfo`, `sources`, `selectedSource`, `audioStreaming`, `audioVfo`, `vfos`, `radio`, `decoders`, `replay`, `sigmf`, `rigctl`, `recorder`, `tx`; `hardwareSchema` is optional and omitted when running `--device sim`).
+   A busy port 5259 becomes `--port 0` (whatever holds it is not trusted), a busy 4532 becomes `--no-rigctl`.
+3. Takes the `--json` ready line, or the `error` line, which the UI shows with its choices: retry, `rtl_tcp://`, or the simulator (`--device sim`, only when picked).
 
-### 2.4 Graceful Shutdown (`SIGTERM`)
+The webview's own origin is accepted by `serve`. A token is only needed if `CQ_SERVE_TOKEN` is set; see [Access control](../guides/remote-pi-thin-stream.md#access-control).
 
-- **Default window close (daemon detached):** Simply close the WebSocket connection. `cq-sentinel serve` continues running so background `watch`, `SatPass`, SigMF recording, and MCP sessions are unaffected.
-- **Explicit "Quit Engine" or sidecar-owned teardown:**
-  1. Send `SIGTERM` (Unix) / console close signal (Windows) to the sidecar process.
-  2. Target contract: disarm TX via `TxSafetyInterlock`, flush open SigMF/WAV/OGG buffers, release `HardwareLease`, remove `session.json`, and exit cleanly within `3 s`. *(Wave 3 note: `serve.rs` removes `session.json` when the accept loop returns; explicit `SIGTERM` signal handling will land alongside live hardware shutdown work under `B-03`.)*
-  3. Only escalate to `SIGKILL` after a `5 s` grace timeout.
+### 2.3 Shutdown
+
+The app stops the sidecar it started when it exits (`SIGTERM` on Unix, then a kill after 3 s; a kill on Windows), so that no invisible process keeps the dongle. A `serve` it attached to keeps running, with its recordings, watches and MCP sessions: start `serve` yourself if those must outlive the window.
 
 ---
 
