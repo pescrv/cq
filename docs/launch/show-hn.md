@@ -1,45 +1,74 @@
 # Launch Draft: Show HN
 
-> **Target window:** Tuesday, Jan 12, 2027 (or Tue Jan 5) at **14:30 CET / 08:30 EST** (X launch thread follows at **14:40 CET**)
-> **Submit URL:** `https://github.com/pescrv/cq` *(alternative: `https://cqradio.app`, though GitHub typically earns stronger technical engagement on Show HN)*
-> **Rule:** Post the author comment below within 60 seconds of submitting.
+> **Target window:** Tuesday, Jan 5, 2027 at **14:30 CET (Madrid) / 08:30 EST** (X launch thread follows at **14:40 CET**)
+> **Submit URL:** `https://github.com/pescrv/cq`
+> **Rule:** Rewrite the script below in your own voice before posting (HN guidelines ask for first-hand comments written by the author). Post it within 60 seconds of submitting.
 
 ---
 
-## Submission Title (choose one; <= 80 chars)
+## Submission Title (<= 80 chars)
 
-**Option A (Recommended — crisp & systems-focused):**
-`Show HN: CQ – Single-binary Rust SDR receiver, web UI, and RX-only MCP server`
+**Recommended:**
+`Show HN: CQ – Receive-only Rust SDR receiver for RTL-SDR, with a web UI`
 
-**Option B (Minimalist):**
-`Show HN: CQ – Receive-only SDR workstation and headless daemon in Rust`
+**Alternative:**
+`Show HN: CQ – A local RTL-SDR receiver in Rust for tracking aircraft and radio`
 
 ---
 
-## Immediate Author Comment (post right after submitting)
+## Immediate Author Comment (guion — reescribir con la voz de Pablo)
 
-Hi HN! I'm Pablo (`EA4JGC`), and I built **CQ** (`v0.1.0-alpha.1`) because running an unattended RTL-SDR receive station on Linux/Raspberry Pi meant duct-taping `rtl_sdr`, `rtl_tcp`, `ffmpeg`, `satdump`, `direwolf`, and Python cron scripts together — and having the whole chain die silently on a USB hiccup.
+> Nota: este texto es un guion base (~350 palabras) para que Pablo lo reescriba con su propia voz antes de publicarlo, siguiendo las normas de HN. Está en formato plano de HN (sin `###`, sin `**`, sin backticks; código indentado con 2 espacios).
 
-CQ replaces that glue with one native Rust binary (`cq-sentinel`, ~3 MB compressed) plus an optional web workstation (`CQ Studio`, demoable without hardware via `--device sim`).
+Hi HN, I'm Pablo (EA4JGC), an amateur radio operator in Madrid. I wanted to leave a radio listening at home and see what it received from a browser, without assembling a chain of separate tools and cron scripts. CQ is what I built: a receive-only SDR receiver and web workstation for RTL-SDR. It's an alpha (v0.1.0-alpha.1).
 
-Website, docs & 4-minute walkthrough: https://cqradio.app (47 s trailer: https://cqradio.app/assets/video/cq-trailer.mp4)
-Release binaries (Linux `.deb`/`.rpm`/`.tar.gz`, macOS arm64, Windows x64): https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1
+A single process, cq-sentinel, owns the dongle or reads IQ from rtl_tcp. The CLI, the web UI (CQ Studio) and an optional MCP server all connect to that process as clients, so they don't fight over the USB device. I used Rust because the DSP processes a continuous IQ stream: samples go through preallocated buffers and ring buffers, and a test checks that the DSP hot path makes no heap allocations. The receiver is a single binary, but CQ Studio is a separate app that currently needs Node.js and a development server.
 
-### Engineering highlights
-- **Zero-alloc DSP hot path:** 64B-aligned `IqBlock` pool + `rtrb` SPSC ring buffers, verified at 0 heap allocations in `crates/cq-dsp/tests/zero_alloc.rs`. During a 4.5-hour continuous soak at 2.048 MSPS on an RTL-SDR Blog V4, `cq-sentinel serve` held 8.5–9.0 MB RSS with 0 dropped blocks.
-- **Single-owner `DeviceArbiter`:** `serve` owns the dongle and multiplexes multi-VFO slices, the web UI (`CQ Studio`, 80–300 KB/s Thin-Stream WebSocket), CLI clients, and the RX-only MCP server without exclusive USB lock fights.
-- **Physical USB recovery:** Tested by physically unplugging and replugging an RTL-SDR Blog V4 on Linux (`rtlsdr://0`, USB Dev 022 → 023): the same `serve` PID stayed active with 0 dropped blocks and resumed live ADS-B decoding immediately.
-- **Honest measurements:** `dBFS` + `SNR dB` only (no invented S-units), explicit `SIMULATED` badges when running `--device sim`, and coverage tracking so unmonitored bands are never reported as "quiet."
-- **RX-only MCP (`rigctld` lineage):** Completely optional (`cq-sentinel mcp` attaches as a client to `serve` via stdio or token-authenticated `--http`). Designed so scripts or assistants can ask a headless station *"what was decoded in the last hour?"* without touching hardware directly or ever transmitting.
+Overnight on Dec 30-31, a Raspberry Pi 3B at home streamed IQ via rtl_tcp to cq-sentinel running on my NAS. It decoded 13,804 ADS-B messages from 118 aircraft, ACARS from AA0068 (Miami to Madrid), and 2 DMR frames. Since Dec 31, a separate FM repeater sweep built on cq-sentinel has been running on the Pi itself; on Jan 1 it captured audio from two local repeaters.
 
-### What is actually verified vs. not yet (alpha honesty)
-I've separated every feature into three explicit evidence tiers in the README and `docs/RF_VERIFICATION.md`:
-- **Verified on real RF / hardware:** ADS-B (1090 MHz, 406 live messages in `serve` / 120 frames in 5 s HIL), 4.5 h soak (0 drops), physical USB hot-unplug/replug, NFM/CTCSS/SigMF v1.0.0 (`0.000%` clipping), Meteor-M2 LRPT 72k (3,860 RS-valid CADUs on a full 15 min capture; >99.9% pixel match vs SatDump on a 120 s slice with 221 composite + curvature correction + TLE coastlines), and `serve` + `mcp` e2e on a real dongle.
-- **Raspberry Pi 3B field runs (honest caveats):** Tested in two roles — (1) as an `rtl_tcp` IQ source feeding `cq-sentinel` on a NAS overnight (Dec 30–31, 2026): 13,804 ADS-B messages from 118 aircraft, ACARS from `AA0068` (Miami→Madrid), and 2 DMR frames (HF <24 MHz failed 56/56 cycles, a quoting bug in the wrapper script triggered `systemd` restarts, and the Pi reported undervoltage warnings); and (2) running a local 32-bit `armv7l` (`armhf`) build of `cq-sentinel` (`0.0.1`) directly on the Pi 3B for an FM repeater sweep since Dec 31 (captured `EA4CZR-R` and `ED4YAJ` on Jan 1). The `v0.1.0-alpha.1` ARM64 release binary has **not** been tested on a Raspberry Pi yet.
-- **Verified on real captures / independent oracles:** FT8 against WSJT-X `ft8sim` (50/50 at -15/-18 dB, 46/50 at -20 dB, 0 false positives), LoRa SF7–12 against EPFL `gr-lora_sdr` (96/96 symbol match) + CC0 RN2483 & off-air Meshtastic captures, APRS against Dire Wolf `gen_packets` (65/100 rising noise vs Dire Wolf's 72).
-- **Synthetic / not yet hardware-tested:** FT4, CW, VOR, NOAA APT (replay only); HackRF, Airspy, PlutoSDR, SpyServer, SoapySDR drivers are scaffolding only right now. macOS/Windows prebuilt binaries are unsigned for alpha.1 (SignPath OSS signing for Windows is next now that the repo is public).
+Live off-air ADS-B, ACARS and NFM are verified. FT8 has been checked against WSJT-X's ft8sim. FT4, CW and VOR haven't been verified on real signals. Only RTL-SDR has been tested with real hardware; the other SDR drivers are scaffolding. My Pi runs a 32-bit OS, so these tests don't verify the published ARM64 build. The macOS and Windows binaries are unsigned.
 
-### Licensing
-Core (`cq-dsp`, `cq-hw`, `cq-decoders`, `cq-engine`, `cq-sentinel`, `CQ Studio`) is `AGPL-3.0-or-later`; `cq-protocol` (wire frames + MCP schemas) is `MIT OR Apache-2.0`. Standing on the shoulders of `SDR++`, `SatDump`, `WSJT-X`, `Dire Wolf`, `Osmocom`, `RTL-SDR Blog`, and `bastibl/rtlsdr-nusb`.
+To try the receiver without a dongle, download a binary and run:
+  cq-sentinel serve --port 5259 --device sim --freq 145.5M
 
-Happy to answer anything about the DSP pipeline, clean-room decoders, USB recovery, or how we verify against reference tools!
+The core is AGPL-3.0-or-later and the protocol crate is MIT or Apache-2.0. It builds on the work of SDR++, SatDump, WSJT-X, Dire Wolf, Osmocom and others credited in the README. I'm still learning a lot about radio, and I'd like to hear where this falls short compared with the tools you already use.
+
+---
+
+## Preguntas probables (FAQ — respuestas cortas y honestas)
+
+**Why not SDR++ / OpenWebRX / readsb / SatDump?**
+They're great and more mature at what they each do (and SDR++, SatDump, WSJT-X, Dire Wolf, Osmocom, etc. are explicitly credited in the README). CQ is an attempt to combine a headless receive daemon, CLI, clean-room Rust decoders, and an optional web UI around one process that owns the dongle, without gluing separate Python/ffmpeg/daemon pipelines together.
+
+**Does it work on a Raspberry Pi?**
+Yes, tested on a Pi 3B in two roles: (1) streaming IQ over `rtl_tcp` to `cq-sentinel` running on a NAS overnight on Dec 30–31, 2026 (13,804 ADS-B messages from 118 aircraft, ACARS from `AA0068` Miami→Madrid, and 2 DMR frames); and (2) running a local 32-bit `armv7l` (`armhf`) build of `cq-sentinel` (`0.0.1`) directly on the Pi for an FM repeater sweep since Dec 31 (captured `EA4CZR-R` and `ED4YAJ` on Jan 1). Caveats from the Pi 3B runs: HF (<24 MHz) failed, a quoting bug in the wrapper script triggered restarts, and the Pi logged undervoltage warnings.
+
+**What about the published ARM64 binary?**
+Not tested on a Raspberry Pi yet. The Pi 3B runs a 32-bit `armhf` OS, so the field runs only verify the local 32-bit build and the `rtl_tcp` streaming setup. The `v0.1.0-alpha.1` `arm64` build is built in CI and has been smoke-tested with `--device sim` on an `aarch64` Linux host, not on Pi hardware with a dongle.
+
+**How stable is it?**
+On desktop Linux (Bazzite) with an RTL-SDR Blog V4 via `rtl_tcp`, a 4.5-hour continuous soak at 2.048 MSPS held 8.5–9.0 MB RSS with 0 dropped blocks, and a physical USB unplug/replug test on native `rtlsdr://0` (`Dev 022 → 023`) kept the same `serve` PID alive and resumed live ADS-B decoding. On the Pi 3B, it ran overnight, though with the wrapper-script restart bug and undervoltage warnings mentioned above. It's still an alpha (`v0.1.0-alpha.1`).
+
+**Was this built with AI?**
+Yes, with human review and verification gates. The rules and disclosure policy are documented in [`AI_POLICY.md`](../../AI_POLICY.md): mandatory disclosure in PRs, full human understanding of every line, and deterministic tests for DSP/decoders (zero-alloc test, soak, USB replug, WSJT-X `ft8sim`, SatDump comparison, EPFL `gr-lora_sdr`, Dire Wolf `gen_packets`).
+
+**Why does a radio receiver have MCP?**
+It's completely optional (`cq-sentinel mcp` doesn't start unless you run it) and strictly receive-only. Think of it as a typed RPC layer in the `rigctld`/Hamlib lineage: it attaches to the running `serve` daemon over stdio or token-authenticated HTTP (`--http`) so scripts or assistants can ask what was decoded or check the spectrum without opening the dongle directly or ever transmitting. Decoded RF payloads are treated as untrusted data.
+
+**"Single binary" — doesn't CQ Studio need Node.js?**
+Yes, right now. The receiver (`cq-sentinel`) is a single native Rust binary (~3 MB compressed). CQ Studio (`apps/cq-studio`) is a separate React/TypeScript web app that currently runs via `npm ci && npm run dev` with Node.js. A standalone desktop bundle (Tauri v2) and a hosted/packaged frontend are not shipped in `v0.1.0-alpha.1`.
+
+**Is it safe to expose on a network?**
+By default `serve` binds to `127.0.0.1` only (`:5259` WS, `:4532` `rigctl`). Binding outside loopback requires `CQ_SERVE_TOKEN` (no CLI flag, env var only, at least 16 chars), and non-local browser origins require `--allow-origin`. `ws://` is unencrypted, so for remote access use Tailscale/VPN or a TLS reverse proxy, and never expose `:5259` or `:4532` unauthenticated to the public internet.
+
+**Is receiving ACARS legal?**
+CQ is receive-only. Whether monitoring ACARS (or other VHF airband/utility traffic) is permitted depends on your local jurisdiction — rules in the US, UK, and EU countries differ, especially around sharing or acting on decoded messages. Check your local regulations before listening.
+
+**Why AGPL-3.0-or-later?**
+Optional linking with `rtl-sdr-blog` (`GPL-2.0-or-later`) already points to copyleft, and AGPL closes the SaaS loophole for `serve`/`mcp`. The wire protocol and MCP schemas crate (`cq-protocol`) is dual-licensed `MIT OR Apache-2.0` so anyone can write clients under any license.
+
+**Why are the macOS and Windows binaries unsigned, and what about WinUSB?**
+It's an indie `v0.1.0-alpha.1` release. On macOS, run `xattr -d com.apple.quarantine ./cq-sentinel` (or build from source) until notarization is funded. On Windows, SignPath OSS code signing is planned now that the repo is public; for native RTL-SDR USB access on Windows, the dongle needs the WinUSB driver (typically installed via Zadig).
+
+**Do HackRF, Airspy, PlutoSDR, or SoapySDR work?**
+No — only RTL-SDR (`rtlsdr://` native USB and `rtl_tcp://`) has been tested with real hardware. PlutoSDR and SpyServer only have mock-server tests, and HackRF, Airspy, and SoapySDR are currently feature-gated scaffolding and not verified on real devices.
