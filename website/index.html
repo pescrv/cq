@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#000000">
-  <title>CQ — Open-Source Radio Receiver App, CLI &amp; AI-Ready SDR Server (RTL-SDR, ADS-B, Weather Satellites)</title>
+  <title>CQ — Open-Source Radio Receiver App, CLI &amp; SDR Server (RTL-SDR, ADS-B, Weather Satellites)</title>
   <meta name="description" content="CQ v0.1.0-alpha.1: free, open-source radio receiver app (CQ Studio) and single-file Rust engine (CQ Sentinel) for listening to aircraft, weather satellites, and amateur radio with a USB SDR dongle. Zero accounts, zero cloud, AGPL-3.0-or-later.">
   <link rel="canonical" href="https://cqradio.app/">
   <link rel="alternate" hreflang="en" href="https://cqradio.app/">
@@ -23,7 +23,7 @@
   <meta property="og:locale:alternate" content="es_ES">
   <meta property="og:site_name" content="CQ">
   <meta property="og:title" content="CQ — See the signal. Open-Source Radio Receiver for USB SDR">
-  <meta property="og:description" content="Listen to aircraft, weather satellites, and amateur radio with an inexpensive USB SDR dongle. Free open-source app, zero cloud. Public alpha v0.1.0-alpha.1.">
+  <meta property="og:description" content="Listen to aircraft, weather satellites, and amateur radio with an RTL-SDR USB dongle. Free open-source app, zero cloud. Public alpha v0.1.0-alpha.1.">
   <meta property="og:url" content="https://cqradio.app/">
   <meta property="og:image" content="https://cqradio.app/assets/img/og-card.png">
   <meta property="og:image:width" content="1200">
@@ -33,7 +33,7 @@
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="CQ — See the signal. Open-Source Radio Receiver for USB SDR">
-  <meta name="twitter:description" content="Listen to aircraft, weather satellites, and amateur radio with an inexpensive USB SDR dongle. Free public alpha v0.1.0-alpha.1 for Linux, macOS, and Windows.">
+  <meta name="twitter:description" content="Listen to aircraft, weather satellites, and amateur radio with an RTL-SDR USB dongle. Free public alpha v0.1.0-alpha.1 for Linux, macOS, and Windows.">
   <meta name="twitter:image" content="https://cqradio.app/assets/img/og-card.png">
   <meta name="twitter:image:alt" content="CQ Studio on a dark glass slab in front of the brushed-aluminum 3D CQ logo with glowing amber tuning needle">
 
@@ -124,7 +124,7 @@
       </div>
       <div class="hero-copy">
         <h1>See the signal.</h1>
-        <p>Open-source radio receiver for aircraft, weather satellites, and amateur radio &mdash; with any inexpensive USB SDR dongle.</p>
+        <p>Open-source radio receiver for aircraft, weather satellites, and amateur radio &mdash; verified with RTL-SDR USB dongles.</p>
         <div class="hero-actions">
           <a class="go" href="#download">Download <span class="ver">v0.1.0-alpha.1</span></a>
           <a class="go-sub" href="https://github.com/pescrv/cq">GitHub</a>
@@ -145,7 +145,7 @@
         <p class="eyebrow">HOW IT WORKS</p>
         <h2 id="story-h">One box by the antenna.<br>Listen from any screen.</h2>
         <p class="story-lead">
-          Plug a small USB radio receiver into a Raspberry Pi near your antenna, then listen and watch the live spectrum from any computer or phone on your network &mdash; or automate it with scripts and AI assistants. No complicated setup, no stacked tools, no cloud.
+          Plug a small USB radio receiver into a Raspberry Pi near your antenna, then listen and watch the live spectrum from any computer or phone on your network &mdash; or automate it with scripts and optional MCP clients. No stacked tools, no cloud.
         </p>
       </div>
       <figure class="story-stage">
@@ -443,7 +443,7 @@
         </div>
       </div>
 
-      <p class="note sentinel-note">Real output, shortened. Aircraft, and the phone screenshot above: recordings by <a href="https://github.com/v0l/waveshark">WaveShark</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The rest: built-in simulator. The ARM64 build has not been tested on a Raspberry Pi yet.</p>
+      <p class="note sentinel-note">Real output, shortened. Aircraft, and the phone screenshot above: recordings by <a href="https://github.com/v0l/waveshark">WaveShark</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The rest: built-in simulator. Tested on a Raspberry Pi 3B (32-bit <code>armhf</code> local build running FM repeater sweeps, and as an <code>rtl_tcp</code> source feeding <code>cq-sentinel</code> on a NAS &mdash; with wrapper restarts, HF failures, and undervoltage warnings). The ARM64 release build has not been tested on a Raspberry Pi yet.</p>
     </section>
 
     <!-- 4. Macro Close-Up + Real-RF Tabular Stats -->
@@ -558,7 +558,7 @@
               <button class="qs-copy" type="button" data-copy="cq-sentinel decode --decoder adsb --freq 1090M" data-copied="Copied" aria-label="Copy decode command">Copy</button>
             </div>
             <pre class="qs-cmd"><code><span class="cmd-prompt">$</span> <span>cq-sentinel decode</span> <span>--decoder adsb</span> <span>--freq 1090M</span></code></pre>
-            <p class="qs-alt">Decodes live aircraft in your terminal. Connect CQ Studio to <code>ws://127.0.0.1:5259</code> to watch the spectrum, or run <code>cq-sentinel mcp</code> for AI assistants.</p>
+            <p class="qs-alt">Decodes live aircraft in your terminal. To open CQ Studio today (Node.js dev server), clone the repo and run <code>cd cq/apps/cq-studio &amp;&amp; npm ci &amp;&amp; npm run dev</code>, then open <code>http://localhost:1420/?ws=ws://127.0.0.1:5259&amp;ui=full</code>.</p>
           </li>
         </ol>
       </div>
