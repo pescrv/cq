@@ -33,9 +33,9 @@ use cq_protocol::{
     BridgeRpcResponse, DecodersListResult, FftWindow, FrontendConfigureParams,
     HardwareControlOption, HardwareControlSchema, HardwareSourceSchema, ItuRegion, LeasePriority,
     McpSafetyMode, RadioState, RecorderState, ReplayDumpResult, ReplayState, RigctlCommand,
-    RigctlResponse, RigctlState, SatellitePassesParams, SaudFrame, SconFrame, SfftFrame,
-    SigmfAnnotation, SigmfState, SmtrFrame, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket,
-    TxBackend, TxModMode, TxState, VfoSummary,
+    RigctlResponse, RigctlState, SaudFrame, SconFrame, SfftFrame, SigmfAnnotation, SigmfState,
+    SmtrFrame, ThinStreamBudget, ThinStreamConfig, ThinStreamPacket, TxBackend, TxModMode, TxState,
+    VfoSummary,
 };
 use serde_json::{json, Value};
 
@@ -44,6 +44,7 @@ use crate::cli_ops::open_source;
 use crate::input::{autodetected_device, resolve_device_uri, DeviceUri};
 use crate::mcp::{default_session_path, SessionInfo};
 use crate::satellites::TleStore;
+use crate::station::Station;
 use crate::ws::{self, WsMessage};
 
 /// Time allowed for the capture thread to apply a tune/gain/start/stop command.
@@ -112,6 +113,8 @@ pub struct ServeConfig {
     pub allow_hosts: Vec<String>,
     /// Accept a non-loopback `rigctl_host` although `rigctl` has no authentication.
     pub allow_unauthenticated_rigctl: bool,
+    /// Where the receiver is, if configured.
+    pub station: Option<Station>,
 }
 
 /// Whether every address `host` resolves to stays on this machine.
@@ -254,6 +257,8 @@ pub struct ServeState {
     audio_clients: usize,
     data_dir: Option<PathBuf>,
     satellites: Arc<TleStore>,
+    /// Reported by `engine.getState`; `satellite.passes` is computed for it.
+    station: Option<Station>,
     watching: sweeping::Watching,
 }
 
@@ -535,6 +540,7 @@ impl ServeState {
             audio_clients: 0,
             data_dir: default_data_dir(),
             satellites: Arc::default(),
+            station: None,
             watching: sweeping::Watching::default(),
         };
         state.apply_spectrum();
@@ -1653,7 +1659,8 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
         )
         .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string())),
         BridgeRpcCall::EngineGetState => {
-            let extra = json!({ "live": state.live_report() });
+            // `station` is `null` when not configured; older servers do not send it at all.
+            let extra = json!({ "live": state.live_report(), "station": state.station });
             respond(id, with_fields(state.snapshot(), &extra))
         }
         BridgeRpcCall::TunerSetFrequency(p) => {
@@ -2393,9 +2400,12 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
         },
         // The frames follow the answer, on connections that can carry them.
         BridgeRpcCall::HistoryPicture => respond(id, state.history().picture_summary()),
-        BridgeRpcCall::SatellitePasses(p) => {
-            satellite_passes(id, &state.satellites, state.data_dir.as_deref(), &p)
-        }
+        BridgeRpcCall::SatellitePasses(_) => satellite_passes(
+            id,
+            &state.satellites,
+            state.data_dir.as_deref(),
+            state.station,
+        ),
         BridgeRpcCall::AprsIgateGetStatus => {
             BridgeRpcResponse::success(id, state.aprs_igate.clone())
                 .unwrap_or_else(|e| BridgeRpcResponse::failure(id, e.to_string()))
@@ -2418,21 +2428,25 @@ fn dispatch_rpc(state: &mut ServeState, req: BridgeRpcRequest) -> BridgeRpcRespo
     }
 }
 
+/// Passes over the server's station. Coordinates a client sends, as older ones do, are
+/// ignored.
 fn satellite_passes(
     id: Option<u64>,
     store: &Arc<TleStore>,
     data_dir: Option<&Path>,
-    p: &SatellitePassesParams,
+    station: Option<Station>,
 ) -> BridgeRpcResponse {
-    let valid =
-        p.lat_deg.abs() <= 90.0 && p.lon_deg.abs() <= 180.0 && (-500.0..=9000.0).contains(&p.alt_m);
-    if !valid {
-        return BridgeRpcResponse::failure(id, "invalid observer location");
-    }
+    let Some(station) = station else {
+        return BridgeRpcResponse::failure(
+            id,
+            "no station location: start serve with --lat and --lon or --locator, or set it in \
+             its --config file",
+        );
+    };
     let observer = ObserverLocation {
-        lat_deg: p.lat_deg,
-        lon_deg: p.lon_deg,
-        alt_m: p.alt_m,
+        lat_deg: station.lat_deg,
+        lon_deg: station.lon_deg,
+        alt_m: 0.0,
     };
     respond(id, store.report(observer, data_dir))
 }
@@ -2648,10 +2662,11 @@ fn handle_ws_text(
         return fail(fallback_id, "internal server state lock poisoned");
     };
     // Predicting takes a while and needs nothing from the receiver: do not hold its lock.
-    if let BridgeRpcCall::SatellitePasses(p) = &rpc.call {
+    if let BridgeRpcCall::SatellitePasses(_) = &rpc.call {
         let (store, data_dir) = (Arc::clone(&st.satellites), st.data_dir.clone());
+        let station = st.station;
         drop(st);
-        let resp = satellite_passes(Some(rpc.id), &store, data_dir.as_deref(), p);
+        let resp = satellite_passes(Some(rpc.id), &store, data_dir.as_deref(), station);
         return Ok((resp, FollowUp::None));
     }
     let resp = handle_bridge_rpc(&mut st, rpc);
@@ -3246,7 +3261,7 @@ pub fn run_serve(cfg: ServeConfig) -> ExitCode {
     run_serve_with_shutdown(cfg, &shutdown)
 }
 
-fn emit_serve_err(message: &str, json_ready: bool) -> ExitCode {
+pub fn emit_serve_err(message: &str, json_ready: bool) -> ExitCode {
     if json_ready {
         let _ = crate::stdout_writeln(&json!({ "command": "serve", "error": message }).to_string());
     } else {
@@ -3348,6 +3363,7 @@ pub fn run_serve_with_shutdown(cfg: ServeConfig, shutdown: &ServeShutdownHandle)
     }];
     state.source_params = initial_source_params(&uri);
     state.loop_recordings = cfg.loop_recordings;
+    state.station = cfg.station;
     if let Some(dir) = state.data_dir.clone() {
         state.decoders.hub.persist_history_in(dir);
     }
@@ -4081,11 +4097,8 @@ mod tests {
             ("aprs.igate.configure", json!({"enabled": false}), true),
             ("aprs.igate.configure", json!({"enabled": true}), false),
             ("aprs.igate.configure", json!({"passcode": 12345}), false),
-            (
-                "satellite.passes",
-                json!({"latDeg": 91, "lonDeg": 0}),
-                false,
-            ),
+            // The state has no station location.
+            ("satellite.passes", json!({}), false),
         ];
         for (method, params, works) in cases {
             let outcome = rpc(&mut st, method, params.clone());
@@ -4123,11 +4136,43 @@ mod tests {
         let dir = TempDir::new();
         let mut st = sim_state(&dir);
         st.satellites = Arc::new(TleStore::new(Box::new(|_| Err("offline".to_string()))));
-        let here = json!({"latDeg": 40.4169, "lonDeg": -3.7035});
-        let result = rpc(&mut st, "satellite.passes", here).expect("report");
+        st.station = Some(Station {
+            lat_deg: 40.4169,
+            lon_deg: -3.7035,
+        });
+        let result = rpc(&mut st, "satellite.passes", json!({})).expect("report");
         assert_eq!(result.get("simulated"), None);
         assert_eq!(result["satellites"].as_array().map(Vec::len), Some(2));
         assert_eq!(result["passes"], json!([]));
+    }
+
+    #[test]
+    fn the_station_is_the_servers_and_clients_cannot_change_it() {
+        let dir = TempDir::new();
+        let mut st = sim_state(&dir);
+        st.satellites = Arc::new(TleStore::new(Box::new(|_| Err("offline".to_string()))));
+        // What an older client sends: its own location.
+        let theirs = json!({"latDeg": 10.0, "lonDeg": 20.0});
+
+        let snap = rpc(&mut st, "engine.getState", Value::Null).expect("state");
+        assert_eq!(snap.get("station"), Some(&Value::Null));
+        for params in [json!({}), theirs.clone()] {
+            let err = rpc(&mut st, "satellite.passes", params).expect_err("no station");
+            assert!(err.contains("no station location"), "{err}");
+        }
+
+        st.station = Some(Station {
+            lat_deg: 40.0,
+            lon_deg: -3.0,
+        });
+        let snap = rpc(&mut st, "engine.getState", Value::Null).expect("state");
+        assert_eq!(snap["station"], json!({"latDeg": 40.0, "lonDeg": -3.0}));
+        // Accepted and ignored, even if it would not be a place.
+        for params in [theirs, json!({"latDeg": 91, "lonDeg": 0})] {
+            rpc(&mut st, "satellite.passes", params).expect("report");
+        }
+        let snap = rpc(&mut st, "engine.getState", Value::Null).expect("state");
+        assert_eq!(snap["station"]["latDeg"], 40.0);
     }
 
     #[test]
@@ -4696,6 +4741,7 @@ mod tests {
             allow_origins: Vec::new(),
             allow_hosts: Vec::new(),
             allow_unauthenticated_rigctl: false,
+            station: None,
             loop_recordings: false,
         };
 
@@ -4753,6 +4799,7 @@ mod tests {
             allow_origins: Vec::new(),
             allow_hosts: Vec::new(),
             allow_unauthenticated_rigctl: false,
+            station: None,
             loop_recordings: false,
         };
         let exit = run_serve_with_shutdown(cfg, &ServeShutdownHandle::new());
@@ -4791,6 +4838,7 @@ mod tests {
             allow_origins: Vec::new(),
             allow_hosts: Vec::new(),
             allow_unauthenticated_rigctl: false,
+            station: None,
             loop_recordings: false,
         };
 
@@ -5060,6 +5108,7 @@ mod tests {
             allow_origins: Vec::new(),
             allow_hosts: Vec::new(),
             allow_unauthenticated_rigctl: false,
+            station: None,
             loop_recordings: false,
         };
 

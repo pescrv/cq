@@ -258,6 +258,8 @@ export interface BridgeRemoteState {
   running: boolean;
   simulated?: boolean;
   live?: BridgeLiveState;
+  /** The server's configured location; `null` when it has none. Older servers omit it. */
+  station?: { latDeg: number; lonDeg: number } | null;
   centerFreq: number;
   sampleRate: number;
   viewBandwidth: number;

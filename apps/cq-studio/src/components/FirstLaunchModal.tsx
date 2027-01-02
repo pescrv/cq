@@ -1,16 +1,12 @@
 import { useState } from "react";
 import { tr } from "../lib/i18n";
-import type { Qth } from "../lib/qth";
 import LanguageSelect from "./LanguageSelect";
 import LevelSwitcher from "./LevelSwitcher";
-import QthSettings from "./QthSettings";
 import SettingsModal from "./SettingsModal";
 
 interface FirstLaunchModalProps {
   open: boolean;
   defaultUrl: string;
-  qth: Qth | null;
-  onQthChange: (qth: Qth | null) => void;
   /** Connecting only reads the radio's state. */
   onConnect: (url: string) => void;
   onClose: () => void;
@@ -18,7 +14,7 @@ interface FirstLaunchModalProps {
   desktop: boolean;
 }
 
-/** Server, language and QTH, asked once. */
+/** Server and language, asked once. */
 export default function FirstLaunchModal(props: FirstLaunchModalProps) {
   const [url, setUrl] = useState(props.defaultUrl);
   return (
@@ -41,7 +37,6 @@ export default function FirstLaunchModal(props: FirstLaunchModalProps) {
       )}
       <LevelSwitcher />
       <LanguageSelect />
-      <QthSettings qth={props.qth} onChange={props.onQthChange} />
       {props.desktop ? (
         <button type="button" className="btn btn-primary" onClick={props.onClose}>
           {tr("first.continue")}

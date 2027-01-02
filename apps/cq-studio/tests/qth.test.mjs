@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  QTH_STORAGE_KEY,
+  LEGACY_QTH_STORAGE_KEY,
   distanceBearing,
-  gridToLatLon,
+  dropLegacyQth,
   latLonToGrid,
-  loadQth,
-  saveQth,
+  stationOf,
 } from "../src/lib/qth.ts";
 
 describe("Maidenhead", () => {
@@ -15,20 +14,6 @@ describe("Maidenhead", () => {
     assert.equal(latLonToGrid(48.14666, 11.60833), "JN58td"); // Munich
     assert.equal(latLonToGrid(-34.91, -56.21166), "GF15vc"); // Montevideo
     assert.equal(latLonToGrid(0, 0), "JJ00aa");
-    assert.deepEqual(gridToLatLon("JJ00"), { lat: 0.5, lon: 1 });
-  });
-
-  it("round trips through the centre of the square", () => {
-    for (const grid of ["AA00aa", "RR99xx", "FN31pr", "JJ00aa"]) {
-      const at = gridToLatLon(grid);
-      assert.equal(latLonToGrid(at.lat, at.lon), grid);
-    }
-  });
-
-  it("rejects what is not a locator", () => {
-    for (const bad of ["", "JN5", "JN58t", "ZZ00", "JN5xtd", "JN58zz", "JN58td99"]) {
-      assert.equal(gridToLatLon(bad), null, bad);
-    }
   });
 });
 
@@ -45,29 +30,24 @@ describe("distanceBearing", () => {
   });
 });
 
-describe("stored QTH", () => {
-  const storage = () => {
-    const data = new Map();
-    return {
-      getItem: (k) => data.get(k) ?? null,
-      setItem: (k, v) => data.set(k, v),
-      removeItem: (k) => data.delete(k),
-    };
-  };
-
-  it("has no default, saves and clears", () => {
-    const s = storage();
-    assert.equal(loadQth(s), null);
-    saveQth(s, { lat: 1.5, lon: 2.5 });
-    assert.deepEqual(loadQth(s), { lat: 1.5, lon: 2.5 });
-    saveQth(s, null);
-    assert.equal(s.getItem(QTH_STORAGE_KEY), null);
+describe("the server's station", () => {
+  it("tells offline, an older server, unset and set apart", () => {
+    assert.deepEqual(stationOf(null), { status: "offline", qth: null });
+    assert.deepEqual(stationOf({}), { status: "oldServer", qth: null });
+    assert.deepEqual(stationOf({ station: null }), { status: "unset", qth: null });
+    assert.deepEqual(stationOf({ station: { latDeg: 1.5, lonDeg: -2.5 } }), {
+      status: "set",
+      qth: { lat: 1.5, lon: -2.5 },
+    });
+    for (const bad of [{}, { latDeg: 91, lonDeg: 0 }, { latDeg: "1", lonDeg: 2 }]) {
+      assert.equal(stationOf({ station: bad }).qth, null);
+    }
   });
 
-  it("treats bad data as unset", () => {
-    for (const bad of ["{", "null", "[]", '{"lat":"1","lon":2}', '{"lat":91,"lon":0}', '{"lat":0}']) {
-      assert.equal(loadQth({ getItem: () => bad }), null, bad);
-    }
-    assert.equal(loadQth({ getItem: () => { throw new Error("blocked"); } }), null);
+  it("removes the QTH an earlier version stored, and only that", () => {
+    const removed = [];
+    dropLegacyQth({ removeItem: (k) => removed.push(k) });
+    assert.deepEqual(removed, [LEGACY_QTH_STORAGE_KEY]);
+    dropLegacyQth({ removeItem: () => { throw new Error("blocked"); } });
   });
 });

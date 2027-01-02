@@ -19,7 +19,7 @@ Thin **Tauri v2 + React 19 + TypeScript** desktop client for [`cq-sentinel serve
 
 ## Activities
 
-The radio does one thing at a time: the selected tab is derived from the decoders enabled in `serve`. Maps use OpenStreetMap tiles ([usage policy](https://operations.osmfoundation.org/policies/tiles/)). The QTH set in Settings is kept in the browser's `localStorage`; the map tiles around it are requested from OpenStreetMap. The Satellite tab sends it, rounded to 0.001°, to `serve` (`satellite.passes`), which computes with it and neither stores nor logs it. `serve` fetches the orbital elements of Meteor-M N2-3 and N2-4 from CelesTrak with `curl` and caches them under its data directory (`tle/`).
+The radio does one thing at a time: the selected tab is derived from the decoders enabled in `serve`. Maps use OpenStreetMap tiles ([usage policy](https://operations.osmfoundation.org/policies/tiles/)). The QTH is [configured on `serve`](../../README.md#station-location-qth), which reports it as `station` in `engine.getState` (`null` when not configured); Studio shows it read only and keeps no copy, and the map tiles around it are requested from OpenStreetMap. `satellite.passes` computes for that station; coordinates sent by older clients are accepted and ignored. With a `serve` too old to report `station`, Studio shows no QTH and asks for an update. `serve` fetches the orbital elements of Meteor-M N2-3 and N2-4 from CelesTrak with `curl` and caches them under its data directory (`tle/`).
 
 ## Companion Specifications
 
@@ -28,8 +28,13 @@ The radio does one thing at a time: the selected tab is derived from the decoder
 
 ## Desktop app
 
-The app bundles `cq-sentinel` (as `cq-studio-sentinel`) and needs no configuration:
+The app bundles `cq-sentinel` (as `cq-studio-sentinel`) and needs no configuration, except for the station location:
 
+- To set the QTH, write `sentinel.toml` in the app's config directory (paths and keys in [Station location](../../README.md#station-location-qth)). On macOS:
+  ```bash
+  mkdir -p ~/Library/Application\ Support/dev.cqradio.studio
+  printf 'latitude = 40.0\nlongitude = -3.0\n' > ~/Library/Application\ Support/dev.cqradio.studio/sentinel.toml
+  ```
 - It attaches to a running `cq-sentinel serve` (found through `session.json`), or starts its own without `--device`, so that a plugged-in RTL-SDR is used.
 - Without a dongle it says so and offers to try again or to connect to an `rtl_tcp` server. It never falls back to the simulator.
 - Closing the app stops the engine it started. One it attached to keeps running.

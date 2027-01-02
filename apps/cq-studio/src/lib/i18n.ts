@@ -116,10 +116,12 @@ export const EN = {
   "shortcut.unmute": "Unmute",
   "shortcut.escape": "Dismiss / Blur",
 
-  "qth.locator": "Locator",
-  "qth.lat": "Lat",
-  "qth.lon": "Lon",
-  "qth.clear": "Clear",
+  "qth.fromServer": "Set on the receiver's server.",
+  "qth.offline": "Connect to a server to see its QTH.",
+  "qth.oldServer": "This server does not report a location. Update cq-sentinel on the receiver.",
+  "qth.unset": "The server has no location configured.",
+  "qth.howServe": "Start it on the receiver with your coordinates (these are an example):",
+  "qth.howApp": "Desktop app: create this file as plain text with these two lines, then quit and reopen the app.",
 
   "theme.section": "Studio theme",
   "theme.label": "Theme",
@@ -266,7 +268,7 @@ export const EN = {
   "view.messages": "{n} messages",
   "view.oneMessage": "{n} message",
 
-  "sat.setQth": "Set QTH for pass times",
+  "sat.setQth": "No QTH: how to set it",
   "sat.update": "Update cq-sentinel for pass times",
   "sat.noTimes": "No pass times",
   "sat.computing": "Computing passes…",
@@ -490,10 +492,12 @@ export const ES: Record<Key, string> = {
   "shortcut.unmute": "Activar sonido",
   "shortcut.escape": "Descartar / Desenfocar",
 
-  "qth.locator": "Locator",
-  "qth.lat": "Lat",
-  "qth.lon": "Lon",
-  "qth.clear": "Borrar",
+  "qth.fromServer": "Configurado en el servidor del receptor.",
+  "qth.offline": "Conecta con un servidor para ver su QTH.",
+  "qth.oldServer": "Este servidor no informa de su ubicación. Actualiza cq-sentinel en el receptor.",
+  "qth.unset": "El servidor no tiene ubicación configurada.",
+  "qth.howServe": "Arráncalo en el receptor con tus coordenadas (estas son de ejemplo):",
+  "qth.howApp": "App de escritorio: crea este archivo de texto con estas dos líneas, cierra la app y vuelve a abrirla.",
 
   "theme.section": "Tema de Studio",
   "theme.label": "Tema",
@@ -640,7 +644,7 @@ export const ES: Record<Key, string> = {
   "view.messages": "{n} mensajes",
   "view.oneMessage": "{n} mensaje",
 
-  "sat.setQth": "Poner QTH para ver los pases",
+  "sat.setQth": "Sin QTH: cómo configurarlo",
   "sat.update": "Actualiza cq-sentinel para ver los pases",
   "sat.noTimes": "Sin horarios de pases",
   "sat.computing": "Calculando pases…",

@@ -69,7 +69,7 @@ import { extractEventRow, mergeHistory } from "./lib/history";
 import { parseRetryDelayMs } from "./lib/connectionHealth";
 import { tidyError } from "./lib/describe";
 import { NO_LOSS, isLosing, trackLoss } from "./lib/drops";
-import { loadQth, saveQth, type Qth } from "./lib/qth";
+import { dropLegacyQth, stationOf } from "./lib/qth";
 import { loadSession, saveSession } from "./lib/session";
 import { loadToken, saveToken } from "./lib/token";
 import { addFrame, type History } from "./lib/tracks";
@@ -154,7 +154,15 @@ export default function App() {
     count: 0,
     bytes: 0,
   });
-  const [qth, setQth] = useState<Qth | null>(() => loadQth(window.localStorage));
+  const station = stationOf(engineState);
+  // Keyed on the values: maps and polls restart only when the place changes, not on each state.
+  const { lat: stationLat, lon: stationLon } = station.qth ?? {};
+  const qth = useMemo(
+    () => (stationLat === undefined || stationLon === undefined ? null : { lat: stationLat, lon: stationLon }),
+    [stationLat, stationLon],
+  );
+  // After `isFirstLaunch` above, which counts it as a sign of an earlier visit.
+  useEffect(() => dropLegacyQth(window.localStorage), []);
   const [nowMs, setNowMs] = useState(() => Date.now());
   /** The activity being switched to; `undefined` when the server is the authority. */
   const [pending, setPending] = useState<string | null | undefined>(undefined);
@@ -501,11 +509,6 @@ export default function App() {
     // Stopping ends the activity: leave the radio as it was, not on the decoder's channel.
     if (module !== null) await selectActivity(null);
     runRpc((c) => c.stopSource());
-  };
-
-  const handleQth = (next: Qth | null) => {
-    setQth(next);
-    saveQth(window.localStorage, next);
   };
 
   const full = level === "full";
@@ -1560,9 +1563,9 @@ export default function App() {
           losing={losing.any}
           onStop={() => (view === module ? void selectActivity(null) : setBrowsing(null))}
           onClear={() => setHistory(({ [view]: _, ...rest }) => rest)}
-          fetchPasses={(at) => {
+          fetchPasses={() => {
             const client = clientRef.current;
-            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+            return client ? client.satellitePasses() : Promise.reject(new Error("not connected"));
           }}
           onReceive={() => {
             const reason = decoders.find((d) => d.module === view)?.unavailable;
@@ -1610,9 +1613,9 @@ export default function App() {
             runRpc((c) => c.setDecoderEnabled(instance, true, freqHz, options))
           }
           onClearHistory={(mod) => setHistory(({ [mod]: _, ...rest }) => rest)}
-          fetchPasses={(at) => {
+          fetchPasses={() => {
             const client = clientRef.current;
-            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+            return client ? client.satellitePasses() : Promise.reject(new Error("not connected"));
           }}
           onSetQth={() => setSettingsOpen(true)}
           imagery={<Hosted node={imageryHost} />}
@@ -1626,9 +1629,9 @@ export default function App() {
           nowMs={nowMs}
           running={isSourceRunning}
           busy={pending !== undefined}
-          fetchPasses={(at) => {
+          fetchPasses={() => {
             const client = clientRef.current;
-            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+            return client ? client.satellitePasses() : Promise.reject(new Error("not connected"));
           }}
           onTuneMeteor={() => {
             setFullDecoderModule("meteor-lrpt");
@@ -1732,9 +1735,9 @@ export default function App() {
           onSetLora={(instance, modulation, freqHz) =>
             runRpc((c) => c.setDecoderEnabled(instance, true, freqHz, modulation))
           }
-          fetchPasses={(at) => {
+          fetchPasses={() => {
             const client = clientRef.current;
-            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+            return client ? client.satellitePasses() : Promise.reject(new Error("not connected"));
           }}
           onOpenSettings={() => setSettingsOpen(true)}
         />
@@ -1745,8 +1748,6 @@ export default function App() {
           open
           desktop={desktop}
           defaultUrl={wsUrl}
-          qth={qth}
-          onQthChange={handleQth}
           onConnect={(url) => {
             setWsUrl(url);
             connect(url, "");
@@ -1804,7 +1805,7 @@ export default function App() {
           </label>
         </section>
 
-        <QthSettings qth={qth} onChange={handleQth} />
+        <QthSettings station={station} />
 
         <LanguageSelect />
 

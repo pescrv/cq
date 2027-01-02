@@ -5,7 +5,12 @@
 //! autodetects an RTL-SDR and fails when there is none: the simulator is only ever used
 //! when `CQ_STUDIO_DEVICE=sim` asks for it. The engine the app started is stopped when
 //! the app exits; one it attached to is left running.
+//!
+//! The station location comes from `sentinel.toml` in the app's config directory, if the
+//! file exists: `dev.cqradio.studio/` under `~/Library/Application Support` (macOS),
+//! `~/.config` (Linux) or `%APPDATA%` (Windows).
 
+use std::ffi::OsString;
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -24,6 +29,7 @@ const RIGCTL_PORT: u16 = 4532;
 /// with the standalone `cq-sentinel` package in `/usr/bin`.
 const SIDECAR: &str = "cq-studio-sentinel";
 const DEVICE_ENV_VAR: &str = "CQ_STUDIO_DEVICE";
+const CONFIG_FILE: &str = "sentinel.toml";
 /// Opening a network source can take a while; an unreachable one must not hang the app.
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -135,6 +141,16 @@ fn serve_args(device: Option<&str>, ws_port: u16, rigctl: bool) -> Vec<String> {
     args.into_iter().map(String::from).collect()
 }
 
+/// `--config` for the `sentinel.toml` in `dir`, if the user has written one.
+fn config_args(dir: &Path) -> Vec<OsString> {
+    let file = dir.join(CONFIG_FILE);
+    if file.is_file() {
+        vec!["--config".into(), file.into_os_string()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// A line of `serve --json` on stdout: ready, or why it did not start.
 fn parse_line(line: &[u8]) -> Option<Result<SessionInfo, EngineError>> {
     let value: serde_json::Value = serde_json::from_slice(line).ok()?;
@@ -235,6 +251,11 @@ async fn start_engine(
             if port_free(WS_PORT) { WS_PORT } else { 0 },
             port_free(RIGCTL_PORT),
         ))
+        .args(
+            app.path()
+                .app_config_dir()
+                .map_or_else(|_| Vec::new(), |dir| config_args(&dir)),
+        )
         .spawn()
         .map_err(|err| EngineError::new(format!("cannot start {SIDECAR}: {err}")))?;
     let pid = child.pid();
@@ -336,6 +357,22 @@ mod tests {
         assert!(validate_device("rtl_tcp://127.0.0.1:1234").is_ok());
         assert!(validate_device("--allow-loopback-tx").is_err());
         assert!(validate_device("").is_err());
+    }
+
+    #[test]
+    fn the_config_file_is_passed_only_when_it_exists() {
+        let dir = std::env::temp_dir().join(format!("cq-studio-config-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(config_args(&dir).is_empty());
+        fs::write(dir.join(CONFIG_FILE), "locator = \"JJ00\"\n").unwrap();
+        assert_eq!(
+            config_args(&dir),
+            [
+                OsString::from("--config"),
+                dir.join(CONFIG_FILE).into_os_string()
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1275,19 +1275,13 @@ td.message {
   overflow-wrap: anywhere;
 }
 
-.qth-form {
-  flex-wrap: wrap;
+.qth-readout p {
+  margin: 0;
 }
 
-.qth-form label {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.qth-form .url-input {
-  flex: none;
-  width: 120px;
+.qth-readout code {
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 @media (max-width: 900px) {
