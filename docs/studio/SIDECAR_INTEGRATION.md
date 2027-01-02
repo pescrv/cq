@@ -16,7 +16,7 @@
 | **`cq-sentinel mcp`** (stdio JSON-RPC 2.0, 14 tools, `JobId`, ~4 KB cap, RX-only default) | **Implemented (Wave 3+, hardened Wave 8–9)** | Verified in `integration.rs` and `mcp.rs` unit tests (`initialize`, `tools/list`, RX-only guard blocking `rf_tx_loopback arm`, async `rf_satellite` + `rf_job_cancel`, JSON-RPC `-32600` & async cancel-race fixes in W8-2 `672a960`). |
 | **`session.json` discovery descriptor** (`SessionInfo`, camelCase) | **Implemented (Wave 3)** | Written by `cq-sentinel serve` at `$XDG_RUNTIME_DIR/cq-sentinel/session.json` (fallback temp dir) and auto-loaded by `cq-sentinel mcp`. |
 | **`cq-protocol`** (`SFFT`/`SAUD`/`SMTR`/`SCON`/`SIMG`, `ThinStreamPacket`, `BridgeRpcCall`, `rigctl`) | **Implemented (Wave 1+, docs aligned Wave 6)** | Unit tests passing in `cq-protocol` (26 tests). `cq-sentinel` has 36 tests (17 unit + 5 `bridge_vectors` + 1 `doctor_cli` + 13 `integration`). Workspace suite (Wave 10): **208/208 passing**. |
-| **Physical SDR HIL (`B-03`)** (RTL-SDR Blog V4 60-min soak, PlutoSDR `iiod`, SpyServer, real M2-3/M2-4 LRPT passes) | **Pending (`B-03`)** | Tracked in [`docs/USER_BLOCKERS.md`](../USER_BLOCKERS.md). `serve` currently binds `SimDevice` (`sim:0`); live hardware backends remain behind loopback mocks / `hw-rtlsdr-c` scaffolding until `B-03` executes. |
+| **Physical SDR Hardware & Verification** (RTL-SDR Blog V4, `rtl_tcp://`, PlutoSDR, SpyServer) | **RTL-SDR verified on real RF; other backends scaffolding** | Per [README Verification Status](../../README.md#verification-status), `cq-sentinel serve` supports real hardware (`rtlsdr://` auto-detected when plugged in, plus `rtl_tcp://`; `--device sim` selects the simulator). Verified on RTL-SDR Blog V4: 4.5 h soak @ `2.048 MSPS` (0 drops), physical USB hot-unplug/replug recovery (`Dev 022 → 023`, same `serve` PID), live ADS-B (406 msgs in `serve`, 120 frames/5 s HIL), Meteor-M2 LRPT 72k (3,860 RS-valid CADUs), NFM/CTCSS/SigMF on `438.650 MHz`, and `serve` + `mcp` e2e. **Not yet verified on real hardware:** `pluto://`, `spyserver://`, HackRF, Airspy, SoapySDR (scaffolding only), and the `arm64` release binary on a Raspberry Pi. |
 
 ---
 
@@ -35,7 +35,7 @@ flowchart LR
     MCP["cq-sentinel mcp (stdio)"] -->|"session.json"| S
     UI["CQ Studio (Tauri v2 + React 19)"] -->|"WS :5259 (JSON-RPC + binary frames)"| S
     RIG["Hamlib / rigctl clients"] -->|"TCP :4532"| S
-    S --> HW["DeviceArbiter + SdrBackend (SimDevice today; physical Blog V4 / Pluto / SpyServer pending B-03)"]
+    S --> HW["DeviceArbiter + SdrBackend (rtlsdr://, rtl_tcp://, sim; Pluto / SpyServer / HackRF / Airspy not yet HW-verified)"]
 ```
 
 ---
@@ -80,7 +80,7 @@ On launch, the Tauri Rust host performs **attach-or-spawn**:
    Optional flags supported by `cq-sentinel serve` (`crates/cq-sentinel/src/main.rs`): `--no-rigctl`, `--thin-stream`, `--session <path>`. Passing `--json` emits one `SessionInfo` JSON line on stdout as soon as both sockets are bound (supports `--port 0` / `--rigctl-port 0` ephemeral ports).
    Access: the webview's own origin is accepted. A token is only needed if `CQ_SERVE_TOKEN` is set in the sidecar's environment; see [Access control](../guides/remote-pi-thin-stream.md#access-control).
 3. **Wait for readiness:** Poll `bridge.ping` (exponential backoff: `50 ms`, `100 ms`, `200 ms`, `400 ms`, timeout `5 s`) until `{ "id": 1, "ok": true, "result": { "pong": true, "clients": 1, "uptimeMs": ..., "port": 5259 } }` is returned.
-4. **Hydrate UI state:** Call `engine.getState` once on WebSocket connect to receive the full `BridgeRemoteState` snapshot (`running`, `centerFreq`, `sampleRate`, `viewBandwidth`, `viewOffset`, `fftMin`, `fftMax`, `selectedVfo`, `sources`, `selectedSource`, `audioStreaming`, `audioVfo`, `vfos`, `radio`, `decoders`, `replay`, `sigmf`, `rigctl`, `recorder`, `tx`; `hardwareSchema` is optional and currently omitted in `SimDevice` serve mode).
+4. **Hydrate UI state:** Call `engine.getState` once on WebSocket connect to receive the full `BridgeRemoteState` snapshot (`running`, `centerFreq`, `sampleRate`, `viewBandwidth`, `viewOffset`, `fftMin`, `fftMax`, `selectedVfo`, `sources`, `selectedSource`, `audioStreaming`, `audioVfo`, `vfos`, `radio`, `decoders`, `replay`, `sigmf`, `rigctl`, `recorder`, `tx`; `hardwareSchema` is optional and omitted when running `--device sim`).
 
 ### 2.4 Graceful Shutdown (`SIGTERM`)
 
@@ -160,7 +160,7 @@ Requests use `{ "id": <u64>, "method": "<name>", "params"?: { ... } }` (camelCas
 
 ```json
 {
-  "version": "0.0.1",
+  "version": "0.1.0-alpha.1",
   "pid": 4182,
   "wsUrl": "ws://127.0.0.1:5259",
   "wsPort": 5259,
