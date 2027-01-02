@@ -35,7 +35,7 @@ Repo & releases: https://github.com/pescrv/cq
 > - Hero Trailer (47 s, 14 MB): `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4`
 > - Thematic Clips (0.8–3.4 MB): `/mnt/data/cq/launch/clips/cq-{1..5}-{en,es}.mp4`
 
-### Day 1 Hero Tweet (Ready TODAY Fri Jan 1 at 17:00–20:00 CET, or Tue Jan 5 at 14:30 CET)
+### Day 1 Hero Tweet (Ready Fri Jan 1 at 17:00–20:00 CET, or Tue Jan 5 at 14:40 CET — 10 min after Show HN at 14:30 CET)
 
 **Video to attach:** `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4` (47 s, 14 MB)
 
@@ -65,10 +65,10 @@ Everything is tagged by real-RF vs capture vs synthetic verification tier in the
 
 1. **Drip #1 (Sun Jan 3) — Aircraft / ADS-B (`cq-2-aviones-en.mp4`, 21 s, 2.0 MB):**
    `Aircraft broadcast their position on 1090 MHz. A short antenna and an RTL-SDR put them on a map, with altitude, speed and heading. CQ, open source. (Real recording from Dublin.) https://cqradio.app`
-2. **Drip #2 (Tue Jan 5 — Show HN day!) — Meteor-M2 Weather Satellites (`cq-3-meteor-en.mp4`, 25.5 s, 3.3 MB):**
+2. **Drip #2 (Fri Jan 8, 17:00 CET — moved off Tue Jan 5 14:30 to avoid colliding with the X launch thread) — Meteor-M2 Weather Satellites (`cq-3-meteor-en.mp4`, 25.5 s, 3.3 MB):**
    `This picture of Earth came down from a Meteor-M weather satellite and was decoded by CQ. How it works today: record the pass, decode afterwards. A live picture is still to come. https://cqradio.app`
 3. **Drip #3 (Sat Jan 9) — Mobile / Remote Browser (`cq-4-movil-en.mp4`, 20.3 s, 1.3 MB):**
-   `Radio by the antenna, screen on your phone. cq-sentinel receives, CQ Studio opens in the browser. For remote use, go through a VPN. Alpha, not yet tested on a Raspberry Pi. https://cqradio.app`
+   `Radio by the antenna, screen on your phone. cq-sentinel receives, CQ Studio opens in the browser. For remote use, go through a VPN. Alpha; tested on a Pi 3B (32-bit local build + rtl_tcp to NAS). ARM64 release build untested on Pi. https://cqradio.app`
 4. **Drip #4 (Tue Jan 12) — Local Repeaters (`cq-1-repetidores-en.mp4`, 24.4 s, 2.9 MB):**
    `What's on your local repeaters? With an RTL-SDR USB stick and CQ: type the frequency, turn audio on, save the channel. Receive only, open source, alpha. (Simulated signal in the clip.) https://cqradio.app`
 5. **Drip #5 (Thu Jan 14) — Satellite Pass Predictor (`cq-5-pases-en.mp4`, 16.5 s, 0.8 MB):**
@@ -76,7 +76,7 @@ Everything is tagged by real-RF vs capture vs synthetic verification tier in the
 
 ---
 
-### Optional Alternative — Full 6-Tweet Technical Thread (If pairing with Show HN)
+### Optional Alternative — Full 6-Tweet Technical Thread (Tue Jan 5 at 14:40 CET, 10 min after Show HN at 14:30 CET)
 
 > **Video for Tweet 1:** `/home/ubuntu/cq/website/assets/video/cq-trailer.mp4`
 > **Video for Tweet 4:** `/mnt/data/cq/launch/clips/cq-4-movil-en.mp4`

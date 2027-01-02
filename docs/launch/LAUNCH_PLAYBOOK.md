@@ -1,7 +1,7 @@
 # CQ Public Launch Strategy & Marketing Playbook (`v0.1.0-alpha.1`)
 
 > **Status:** Ready to execute (CI green ✅ · Media Kit complete ✅) · **Repo:** `https://github.com/pescrv/cq` (public) · **Web:** `https://cqradio.app` (EN) & `https://cqradio.app/es/` (ES) · **Release:** [`v0.1.0-alpha.1`](https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1)
-> **Updated:** 2027-01-01 (integrated full video media kit + New Year's Day → Jan 2027 launch calendar)
+> **Updated:** 2027-01-02 (updated Raspberry Pi 3B verification facts; moved Meteor X clip off Tue Jan 5 14:30 CET to avoid colliding with Show HN + X launch thread)
 
 ---
 
@@ -78,8 +78,8 @@ Today is **Friday, January 1, 2027 (New Year's Day)**:
 - **Avoid Mon Jan 4 for primary launch:** First workday back = inbox overload.
 - **Spain caveat (Jan 5–6):** Tue Jan 5 (Cabalgata) and **Wed Jan 6 (Día de Reyes, national holiday)** are dead days for Spanish audiences (URE, EA Telegram, Spanish LinkedIn).
 - **Two Strong Main Launch Windows:**
-  - **Option A — Fast Post-New-Year Launch (Great if you drop X teaser Jan 1–3): Main Wave starts Tue Jan 5, 2027** (Show HN + X clip + `r/rust` Wed Jan 6 + `r/RTLSDR` & `RTL-SDR.com` & URE **Thu Jan 7** right after Reyes + `r/amateurradio` Sat Jan 9 + `r/selfhosted` Sun Jan 10).
-  - **Option B — Peak Non-Holiday Traffic: Main Wave starts Tue Jan 12, 2027** (zero holidays in US/EU/Spain; drip X clips Jan 1–11 to warm up, then fire Show HN Jan 12 → `r/rust` Jan 13 → `r/RTLSDR` + `RTL-SDR.com` + URE Jan 14 → `r/amateurradio` Jan 16 → `r/selfhosted` Jan 17).
+  - **Option A — Fast Post-New-Year Launch (Great if you drop X teaser Jan 1–3): Main Wave starts Tue Jan 5, 2027** (Show HN at **14:30 CET** + X launch thread at **14:40 CET** + `r/rust` Wed Jan 6 + `r/RTLSDR` & `RTL-SDR.com` & URE **Thu Jan 7** right after Reyes + X drip #2 `cq-3-meteor-en.mp4` **Fri Jan 8** + `r/amateurradio` Sat Jan 9 + `r/selfhosted` Sun Jan 10).
+  - **Option B — Peak Non-Holiday Traffic: Main Wave starts Tue Jan 12, 2027** (zero holidays in US/EU/Spain; drip X clips Jan 1–11 to warm up, then fire Show HN Jan 12 at **14:30 CET** + X launch thread at **14:40 CET** → `r/rust` Jan 13 → `r/RTLSDR` + `RTL-SDR.com` + URE Jan 14 → X drip #2 `cq-3-meteor-en.mp4` Jan 15 → `r/amateurradio` Jan 16 → `r/selfhosted` Jan 17).
 
 ### Staggered Wave Schedule (with Video Drip Cadence)
 
@@ -87,9 +87,10 @@ Today is **Friday, January 1, 2027 (New Year's Day)**:
 | :--- | :--- | :--- | :--- | :--- |
 | **Warm-up (Optional)** | **Fri Jan 1** *(17:00–20:00 CET)* | **18:00 CET** (12:00 EST) | **X (Hero single tweet + `cq-trailer.mp4`)** + upload `cq-trailer` & `cq-howto-en/es` to **YouTube** | Couch-scrolling visibility on X; live YouTube URLs ready |
 | **Warm-up 2** | **Sun Jan 3** | **17:00 CET** (11:00 EST) | **X drip #1 (`cq-2-aviones-en.mp4` — real Dublin ADS-B)** | Build pre-HN momentum with real RF proof |
-| **Wave 1: Systems** | **Tue Jan 5** *(or Tue Jan 12)* | **14:30 CET** (08:30 EST) | **Show HN** (`github.com/pescrv/cq`, trailer in README) + **X drip #2 (`cq-3-meteor-en.mp4`)** | Core technical credibility, GitHub stars, Rust/DSP devs |
+| **Wave 1: Systems** | **Tue Jan 5** *(or Tue Jan 12)* | **14:30 CET** (08:30 EST) / **14:40 CET** (08:40 EST) | **Show HN** at **14:30 CET** (`github.com/pescrv/cq`, trailer in README) + **X launch thread** at **14:40 CET** (`cq-trailer.mp4`). *(Meteor clip moved to Fri Jan 8 so it doesn't collide with the launch thread.)* | Core technical credibility, GitHub stars, Rust/DSP devs |
 | **Wave 1b: Rust** | **Wed Jan 6** *(or Wed Jan 13)* | **15:00 CET** (09:00 EST) | **`r/rust`** + **This Week in Rust** PR | Rust systems devs; DSP/USB reviewers |
 | **Wave 2: SDR + Press** | **Thu Jan 7** *(or Thu Jan 14)* | **15:30 CET** (Reddit) / **19:30 CET** (Email NZ + EA) | **`r/RTLSDR`** (native `cq-trailer.mp4` or `cq-2-aviones-en.mp4`), **`RTL-SDR.com` email** (links to `cq-trailer` + `cq-howto-en`), **Foro URE + Telegram EA** (`cq-trailer` + `cq-howto-es` + `meteor-n2-4-formandose.gif`) | Highest-intent SDR users + editorial coverage + EA testers |
+| **Wave 2b: X Drip** | **Fri Jan 8** *(or Fri Jan 15)* | **17:00 CET** (11:00 EST) | **X drip #2 (`cq-3-meteor-en.mp4`)** *(moved from Tue Jan 5 14:30 CET)* | Weather satellite showcase without crowding launch day |
 | **Wave 3: Weekend Shack** | **Sat Jan 9** *(or Sat Jan 16)* | **15:30 CET** (09:30 EST) | **`r/amateurradio`** (`cq-1-repetidores-en.mp4` / shack photo + `cq-howto-en`), **`r/SDR`** (`cq-3-meteor-en.mp4`), **X drip #3 (`cq-4-movil-en.mp4`)** | Weekend ham radio operators tinkering at the desk |
 | **Wave 3b: Homelab** | **Sun Jan 10** *(or Sun Jan 17)* | **16:00 CET** (10:00 EST) | **`r/selfhosted`** / **`r/homelab`** (`cq-4-movil-en.mp4` — radio by antenna, UI on phone!) | Headless remote receiver adopters |
 | **Wave 4: Long Tail & Pro** | **Tue Jan 12 – Tue Jan 19** | **09:00 CET** | **LinkedIn** (`cq-trailer.mp4`), **X drips #4–5 (`cq-1-repetidores-en.mp4`, `cq-5-pases-en.mp4`)**, **SignPath Foundation** app, **YouTube SDR creators** (link `cq-trailer` + `cq-howto-en`) | Sustained discovery + Windows code signing |
@@ -110,6 +111,7 @@ Today is **Friday, January 1, 2027 (New Year's Day)**:
 - *"Why another SDR app when SDR++ / SatDump / OpenWebRX exist?"* → Those are great and explicitly credited! CQ is specifically for headless CLI + multi-VFO daemon + clean-room Rust decoders + RX-only MCP in one ~3 MB binary with zero Python/OpenGL/ffmpeg glue.
 - *"Is this vibe-coded AI slop?"* → Point directly to `crates/cq-dsp/tests/zero_alloc.rs`, the 4.5 h 0-drop soak, real physical USB unplug/replug test (`Dev 022 → 023`), WSJT-X `ft8sim` 46/50 @ -20 dB, and our explicit "what is NOT verified yet" table + `AI_POLICY.md`.
 - *"Why does a radio tool need MCP / AI?"* → It doesn't! MCP is completely optional (`cq-sentinel mcp` isn't even started unless you run it). It's just a typed RX-only RPC layer in the lineage of `rigctld`/Hamlib so you can ask a headless Pi sentinel *"what was heard on 2m today?"* or *"show the last Meteor image"* without writing ad-hoc glue scripts.
+- *"Has it actually been tested on a Raspberry Pi?"* → Yes, on a **Pi 3B**, with two distinct setups and honest caveats: (1) as an `rtl_tcp` IQ source feeding `cq-sentinel` on a NAS overnight (Dec 30–31, 2026: 13,804 ADS-B messages from 118 aircraft, ACARS from `AA0068` Miami→Madrid, 2 DMR frames — HF <24 MHz failed, the wrapper script restarted due to a quoting bug, and the Pi logged undervoltage warnings); and (2) running a local **32-bit `armv7l` (`armhf`)** build of `cq-sentinel` (`0.0.1`) directly on the Pi 3B for an FM repeater sweep since Dec 31 (captured `EA4CZR-R` and `ED4YAJ` on Jan 1). The **ARM64 release binary (`v0.1.0-alpha.1`) has not been tested on a Raspberry Pi yet**.
 - *"Unsigned macOS/Windows binaries!"* → Transparently explain it's `v0.1.0-alpha.1` by an indie ham: Windows SignPath Foundation OSS application goes in now that the repo is public; macOS notarization awaits Apple Developer Program funding/sponsorship (`xattr -d com.apple.quarantine` or `cargo build --release` works today).
 
 ---

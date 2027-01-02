@@ -146,6 +146,7 @@ CQ is in **public alpha (`v0.1.0-alpha.1`)**. Every capability is labeled by how
 | **4.5 h soak** | Continuous `2.048 MSPS` on RTL-SDR Blog V4 via `rtl_tcp`, **0** dropped blocks, no audio gap >200 ms |
 | **NFM / CTCSS / SigMF** | Real RF on `438.650 MHz`: **0.000% WAV clipping** (soft limiter), `ctcssHz: null` on voice/noise, `core:hw` & `core:datetime` populated |
 | **`serve` + `mcp` e2e** | Verified end-to-end on real RTL-SDR (`rf_status_and_hardware`, `rf_decode adsb`) |
+| **Raspberry Pi 3B field runs** | Two roles (Dec 30, 2026 – Jan 1, 2027): (1) Pi 3B as `rtl_tcp` IQ source → `cq-sentinel` on a NAS (13,804 ADS-B msgs / 118 aircraft, ACARS `AA0068` Miami→Madrid, 2 DMR frames; HF <24 MHz failed, wrapper script restarted, undervoltage warnings); (2) local 32-bit `armv7l` (`armhf`) `cq-sentinel 0.0.1` build running an FM repeater sweep on the Pi itself (captured `EA4CZR-R` and `ED4YAJ` on Jan 1). **The `arm64` release binary is not yet tested on a Raspberry Pi.** |
 
 ### Verified on Real Captures / Independent Oracles
 
