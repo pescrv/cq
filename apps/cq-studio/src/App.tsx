@@ -18,6 +18,7 @@ import BookmarksPanel from "./components/BookmarksPanel";
 import DiagnosticsBar from "./components/DiagnosticsBar";
 import FieldShell, { type FieldTab } from "./components/field/FieldShell";
 import Hosted, { useHostNode } from "./components/Hosted";
+import DesktopConnectionControl from "./components/DesktopConnectionControl";
 import DesktopSourceModal from "./components/DesktopSourceModal";
 import { useFieldDefaults } from "./hooks/useFieldDefaults";
 import FirstLaunchModal from "./components/FirstLaunchModal";
@@ -36,6 +37,7 @@ import LevelSwitcher from "./components/LevelSwitcher";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
 import QthSettings from "./components/QthSettings";
 import SettingsModal from "./components/SettingsModal";
+import UpdateCheck from "./components/UpdateCheck";
 import SMeter from "./components/SMeter";
 import SpectrumWaterfall from "./components/SpectrumWaterfall";
 import ThemeControl from "./components/ThemeControl";
@@ -69,7 +71,7 @@ import { extractEventRow, mergeHistory } from "./lib/history";
 import { parseRetryDelayMs } from "./lib/connectionHealth";
 import { tidyError } from "./lib/describe";
 import { NO_LOSS, isLosing, trackLoss } from "./lib/drops";
-import { loadQth, saveQth, type Qth } from "./lib/qth";
+import { dropLegacyQth, stationOf } from "./lib/qth";
 import { loadSession, saveSession } from "./lib/session";
 import { loadToken, saveToken } from "./lib/token";
 import { addFrame, type History } from "./lib/tracks";
@@ -90,12 +92,26 @@ import {
 import { isReplayEngineState, isSimulatedEngineState } from "./lib/simulation";
 import {
   getWsEndpointPresets,
+  LOCAL_DEFAULT_WS_URL,
   matchWsEndpointPreset,
   resolveDefaultWsUrl,
   validateWsUrl,
 } from "./lib/wsUrl";
 import { closeFirstLaunch, isFirstLaunch } from "./lib/firstLaunch";
-import { type EngineError, engineError, isDesktop, startEngine } from "./lib/desktop";
+import {
+  type DesktopTargetMode,
+  type EngineError,
+  engineError,
+  isDesktop,
+  loadDesktopMode,
+  loadRemoteUrl,
+  prepareRemoteConnection,
+  runDesktopStartup,
+  saveDesktopMode,
+  saveRemoteUrl,
+  startEngine,
+  stopEngine,
+} from "./lib/desktop";
 import { getLang, subscribeLang, tr } from "./lib/i18n";
 import { getUiLevel, subscribeUiLevel } from "./lib/uiLevel";
 
@@ -121,6 +137,10 @@ export default function App() {
   const [firstLaunch, setFirstLaunch] = useState(() => isFirstLaunch(window.localStorage));
   const clientRef = useRef<CqBridgeClient | null>(null);
   const desktop = isDesktop();
+  const [desktopMode, setDesktopMode] = useState<DesktopTargetMode>(() =>
+    desktop ? loadDesktopMode(window.localStorage) : "local",
+  );
+  const bootGenRef = useRef(0);
   const [engineStarting, setEngineStarting] = useState(false);
   const [engineProblem, setEngineProblem] = useState<EngineError | null>(null);
   /** Server of the current connection. */
@@ -131,7 +151,12 @@ export default function App() {
   const audio = useAudioPlayer();
 
   const wsPresets = useMemo(() => getWsEndpointPresets(), []);
-  const [wsUrl, setWsUrl] = useState(() => resolveDefaultWsUrl());
+  const [wsUrl, setWsUrl] = useState(() => {
+    if (desktop && loadDesktopMode(window.localStorage) === "remote") {
+      return loadSession(window.localStorage) ?? loadRemoteUrl(window.localStorage) ?? "";
+    }
+    return resolveDefaultWsUrl();
+  });
   const selectedPreset = matchWsEndpointPreset(wsUrl, wsPresets);
   const [token, setToken] = useState("");
   const [connState, setConnState] = useState<ConnectionState>("disconnected");
@@ -154,7 +179,15 @@ export default function App() {
     count: 0,
     bytes: 0,
   });
-  const [qth, setQth] = useState<Qth | null>(() => loadQth(window.localStorage));
+  const station = stationOf(engineState);
+  // Keyed on the values: maps and polls restart only when the place changes, not on each state.
+  const { lat: stationLat, lon: stationLon } = station.qth ?? {};
+  const qth = useMemo(
+    () => (stationLat === undefined || stationLon === undefined ? null : { lat: stationLat, lon: stationLon }),
+    [stationLat, stationLon],
+  );
+  // After `isFirstLaunch` above, which counts it as a sign of an earlier visit.
+  useEffect(() => dropLegacyQth(window.localStorage), []);
   const [nowMs, setNowMs] = useState(() => Date.now());
   /** The activity being switched to; `undefined` when the server is the authority. */
   const [pending, setPending] = useState<string | null | undefined>(undefined);
@@ -273,7 +306,7 @@ export default function App() {
     }
   };
 
-  const connect = (url: string, typedToken: string) => {
+  const connect = (url: string, typedToken: string, remoteDesktop = false) => {
     setSettingsOpen(false);
     setBrowsing(null);
     lastModuleRef.current = null;
@@ -282,18 +315,43 @@ export default function App() {
     resumeAudioRef.current = false;
     interruptedRef.current = false;
 
-    // Another server replaces the remembered one only once it has answered.
-    if (loadSession(window.localStorage) !== url.trim()) saveSession(window.localStorage, null);
-    const validatedUrl = validateWsUrl(url);
-    if (!validatedUrl) {
-      setConnState("error");
-      setConnDetail("invalid URL");
-      setLastError(tr("app.invalidUrl", { url }));
-      return;
+    let validatedUrl: string;
+    let accessToken: string;
+    if (remoteDesktop) {
+      const prepared = prepareRemoteConnection(url, typedToken, () => window.sessionStorage);
+      if (!prepared.ok) {
+        setConnState("error");
+        setConnDetail(prepared.reason === "invalid_token" ? "invalid token" : "invalid URL");
+        setLastError(
+          prepared.reason === "invalid_token"
+            ? tr("desktop.invalidToken")
+            : tr("app.invalidUrl", { url }),
+        );
+        return;
+      }
+      validatedUrl = prepared.url;
+      accessToken = prepared.token;
+      setWsUrl(validatedUrl);
+      saveDesktopMode(window.localStorage, "remote");
+      saveRemoteUrl(window.localStorage, validatedUrl);
+      setDesktopMode("remote");
+    } else {
+      // Another server replaces the remembered one only once it has answered.
+      if (loadSession(window.localStorage) !== url.trim()) saveSession(window.localStorage, null);
+      const valid = validateWsUrl(url);
+      if (!valid) {
+        setConnState("error");
+        setConnDetail("invalid URL");
+        setLastError(tr("app.invalidUrl", { url }));
+        return;
+      }
+      validatedUrl = valid;
+      // A token typed now wins over the one remembered for this server in this tab.
+      accessToken = typedToken.trim() || loadToken(() => window.sessionStorage, validatedUrl);
     }
 
-    // A token typed now wins over the one remembered for this server in this tab.
-    const accessToken = typedToken.trim() || loadToken(() => window.sessionStorage, validatedUrl);
+    // Another server replaces the remembered one only once it has answered.
+    if (loadSession(window.localStorage) !== validatedUrl) saveSession(window.localStorage, null);
 
     radioRef.current = loadRadio(window.localStorage, validatedUrl);
     setRadio(radioRef.current);
@@ -401,31 +459,101 @@ export default function App() {
     client.connect();
   };
 
-  const handleConnect = () => connect(wsUrl, token);
+  const handleConnect = () => connect(wsUrl, token, desktop && desktopMode === "remote");
+
+  const connectRemote = (url: string, typedToken: string) => {
+    bootGenRef.current += 1;
+    setEngineProblem(null);
+    setEngineStarting(false);
+    if (desktop) {
+      void stopEngine().catch(() => {});
+    }
+    connect(url, typedToken, true);
+  };
 
   /** Desktop app: have the host start (or find) `cq-sentinel`, then connect to it. */
   const bootEngine = async (device: string | null, restart: boolean) => {
+    const gen = ++bootGenRef.current;
+    saveDesktopMode(window.localStorage, "local");
+    setDesktopMode("local");
+    setSettingsOpen(false);
     setEngineProblem(null);
     setEngineStarting(true);
-    if (restart) {
+    if (restart || clientRef.current) {
       clientRef.current?.disconnect();
       clientRef.current = null;
     }
     try {
       const url = await startEngine(device, restart);
+      if (bootGenRef.current !== gen) {
+        void stopEngine().catch(() => {});
+        return;
+      }
       setWsUrl(url);
-      connect(url, "");
+      connect(url, "", false);
     } catch (err) {
+      if (bootGenRef.current !== gen) return;
       setEngineProblem(engineError(err));
     } finally {
+      if (bootGenRef.current === gen) {
+        setEngineStarting(false);
+      }
+    }
+  };
+
+  /** Switch between the bundled local sidecar and a remote `cq-sentinel` server. */
+  const switchDesktopMode = (nextMode: DesktopTargetMode, options?: { autoStartLocal?: boolean }) => {
+    if (nextMode === desktopMode && !options?.autoStartLocal) return;
+    const wasActive =
+      (connState !== "disconnected" && connState !== "error") || engineStarting;
+    bootGenRef.current += 1;
+    saveDesktopMode(window.localStorage, nextMode);
+    setDesktopMode(nextMode);
+    setEngineProblem(null);
+    setLastError(null);
+
+    if (nextMode === "remote") {
       setEngineStarting(false);
+      if (clientRef.current) {
+        saveSession(window.localStorage, null);
+        clientRef.current.disconnect();
+        clientRef.current = null;
+        audio.setEnabled(false);
+      }
+      void stopEngine().catch(() => {});
+      const savedRemote = loadRemoteUrl(window.localStorage);
+      setWsUrl((current) => {
+        const trimmed = current.trim();
+        if (!trimmed || trimmed === LOCAL_DEFAULT_WS_URL || /^ws:\/\/127\.0\.0\.1:\d+/.test(trimmed)) {
+          return savedRemote ?? "";
+        }
+        return current;
+      });
+      return;
+    }
+
+    if (clientRef.current) {
+      saveSession(window.localStorage, null);
+      clientRef.current.disconnect();
+      clientRef.current = null;
+      audio.setEnabled(false);
+    }
+    setToken("");
+    setWsUrl(LOCAL_DEFAULT_WS_URL);
+    if (options?.autoStartLocal || wasActive) {
+      void bootEngine(null, false);
     }
   };
 
   // A reload takes up the connection it had. Connecting only reads the radio's state.
   useEffect(() => {
     if (desktop) {
-      void bootEngine(null, false);
+      runDesktopStartup({
+        storage: window.localStorage,
+        startLocal: () => void bootEngine(null, false),
+        setUrl: setWsUrl,
+        connectRemote: (url) => connect(url, "", true),
+      });
       return;
     }
     const url = loadSession(window.localStorage);
@@ -501,11 +629,6 @@ export default function App() {
     // Stopping ends the activity: leave the radio as it was, not on the decoder's channel.
     if (module !== null) await selectActivity(null);
     runRpc((c) => c.stopSource());
-  };
-
-  const handleQth = (next: Qth | null) => {
-    setQth(next);
-    saveQth(window.localStorage, next);
   };
 
   const full = level === "full";
@@ -1101,46 +1224,57 @@ export default function App() {
       ? tr("app.retrying", { s: Math.ceil(retryRemainingMs / 1000) })
       : tr("app.connecting");
 
-  const connectionForm = (label: string) =>
-    // The desktop app starts its own engine: there is no address or token to ask for.
-    desktop && offline ? (
-      <button type="button" className="btn btn-primary" disabled={engineStarting} onClick={() => void bootEngine(null, true)}>
-        {tr(engineStarting ? "desktop.starting" : "desktop.detect")}
-      </button>
-    ) : (
-    <form
-      className="conn-form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        handleConnect();
-      }}
-    >
-      <input
-        className="url-input"
-        type="text"
-        value={wsUrl}
-        onChange={(e) => setWsUrl(e.target.value)}
-        aria-label={label}
-        spellCheck={false}
-        disabled={!offline}
+  const connectionForm = (label: string, options?: { compact?: boolean; inSettings?: boolean }) =>
+    desktop ? (
+      <DesktopConnectionControl
+        mode={desktopMode}
+        onModeChange={(next) => switchDesktopMode(next)}
+        wsUrl={wsUrl}
+        onWsUrlChange={setWsUrl}
+        token={token}
+        onTokenChange={setToken}
+        offline={offline}
+        engineStarting={engineStarting}
+        urlLabel={label}
+        compact={options?.compact}
+        inSettings={options?.inSettings}
+        onStartLocal={() => void bootEngine(null, true)}
+        onConnectRemote={() => connectRemote(wsUrl, token)}
       />
-      {offline && (
+    ) : (
+      <form
+        className="conn-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleConnect();
+        }}
+      >
         <input
-          className="url-input token-input"
-          type="password"
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
-          placeholder="Token"
-          aria-label={tr("app.accessToken")}
-          autoComplete="off"
+          className="url-input"
+          type="text"
+          value={wsUrl}
+          onChange={(e) => setWsUrl(e.target.value)}
+          aria-label={label}
+          spellCheck={false}
+          disabled={!offline}
         />
-      )}
-      {offline && (
-        <button type="submit" className="btn btn-primary">
-          {tr("app.connect")}
-        </button>
-      )}
-    </form>
+        {offline && (
+          <input
+            className="url-input token-input"
+            type="password"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder="Token"
+            aria-label={tr("app.accessToken")}
+            autoComplete="off"
+          />
+        )}
+        {offline && (
+          <button type="submit" className="btn btn-primary">
+            {tr("app.connect")}
+          </button>
+        )}
+      </form>
     );
 
   const errorStrip = lastError && (
@@ -1156,6 +1290,16 @@ export default function App() {
           </button>
         </div>
         );
+
+  const offlineCard = (
+    <div className="offline-box">
+      <div className="offline-box-head">
+        <strong className="mono">{tr("app.notConnected")}</strong>
+        <span className="pill-offline">{tr("simple.offline")}</span>
+      </div>
+      {connectionForm(tr("app.wsUrl"))}
+    </div>
+  );
 
   const spectrum = (
     full ? (
@@ -1186,6 +1330,8 @@ export default function App() {
         // Field shows what the receiver is on, also while a decoder has it.
         sfft={(inRadio || field) && isSourceRunning ? lastSfft : null}
         stopped={isConnected && !isSourceRunning}
+        onStart={!field && isConnected && !isSourceRunning && !recovering ? handleStartSource : undefined}
+        offlineContent={!field && offline ? offlineCard : undefined}
         connectionState={connState}
         frameCount={frameCount}
         simulated={isSimulated}
@@ -1212,7 +1358,7 @@ export default function App() {
 
   return (
     <div
-      className={`shell${isSimulated ? " shell-simulated" : ""}${field ? " field" : ""}`}
+      className={`shell${isSimulated ? " shell-simulated" : ""}${field ? " field" : ""}${!field && !full && offline ? " shell-offline" : ""}`}
       data-ui-level={level}
     >
       {createPortal(spectrum, spectrumHost)}
@@ -1324,7 +1470,7 @@ export default function App() {
         )}
 
         <div className="conn-controls">
-          {offline && full && connectionForm(tr("app.wsUrl"))}
+          {offline && full && connectionForm(tr("app.wsUrl"), { compact: true })}
           {waiting && (
             <>
               <span className="conn-wait mono" role="status">
@@ -1423,7 +1569,7 @@ export default function App() {
       {!field && errorStrip}
 
       {!field && (
-      <main className="grid" hidden={(full ? fullTab !== "radio" : view !== null) || offline}>
+      <main className="grid" hidden={full ? fullTab !== "radio" || offline : view !== null}>
         <Hosted node={spectrumHost} />
 
         {full ? (
@@ -1527,21 +1673,7 @@ export default function App() {
         />
       )}
 
-      {!field && offline && (
-        full ? (
-          <div className="offline muted">{tr("app.notConnected")}</div>
-        ) : (
-          <div className="offline-stage">
-            <div className="offline-box">
-              <div className="offline-box-head">
-                <strong className="mono">{tr("app.notConnected")}</strong>
-                <span className="pill-offline">{tr("simple.offline")}</span>
-              </div>
-              {connectionForm(tr("app.wsUrl"))}
-            </div>
-          </div>
-        )
-      )}
+      {full && offline && <div className="offline muted">{tr("app.notConnected")}</div>}
 
       {!field && !full && view !== null && (
         <ActivityView
@@ -1560,9 +1692,9 @@ export default function App() {
           losing={losing.any}
           onStop={() => (view === module ? void selectActivity(null) : setBrowsing(null))}
           onClear={() => setHistory(({ [view]: _, ...rest }) => rest)}
-          fetchPasses={(at) => {
+          fetchPasses={() => {
             const client = clientRef.current;
-            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+            return client ? client.satellitePasses() : Promise.reject(new Error("not connected"));
           }}
           onReceive={() => {
             const reason = decoders.find((d) => d.module === view)?.unavailable;
@@ -1610,9 +1742,9 @@ export default function App() {
             runRpc((c) => c.setDecoderEnabled(instance, true, freqHz, options))
           }
           onClearHistory={(mod) => setHistory(({ [mod]: _, ...rest }) => rest)}
-          fetchPasses={(at) => {
+          fetchPasses={() => {
             const client = clientRef.current;
-            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+            return client ? client.satellitePasses() : Promise.reject(new Error("not connected"));
           }}
           onSetQth={() => setSettingsOpen(true)}
           imagery={<Hosted node={imageryHost} />}
@@ -1626,9 +1758,9 @@ export default function App() {
           nowMs={nowMs}
           running={isSourceRunning}
           busy={pending !== undefined}
-          fetchPasses={(at) => {
+          fetchPasses={() => {
             const client = clientRef.current;
-            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+            return client ? client.satellitePasses() : Promise.reject(new Error("not connected"));
           }}
           onTuneMeteor={() => {
             setFullDecoderModule("meteor-lrpt");
@@ -1732,9 +1864,9 @@ export default function App() {
           onSetLora={(instance, modulation, freqHz) =>
             runRpc((c) => c.setDecoderEnabled(instance, true, freqHz, modulation))
           }
-          fetchPasses={(at) => {
+          fetchPasses={() => {
             const client = clientRef.current;
-            return client ? client.satellitePasses(at) : Promise.reject(new Error("not connected"));
+            return client ? client.satellitePasses() : Promise.reject(new Error("not connected"));
           }}
           onOpenSettings={() => setSettingsOpen(true)}
         />
@@ -1744,12 +1876,16 @@ export default function App() {
         <FirstLaunchModal
           open
           desktop={desktop}
-          defaultUrl={wsUrl}
-          qth={qth}
-          onQthChange={handleQth}
-          onConnect={(url) => {
-            setWsUrl(url);
-            connect(url, "");
+          desktopMode={desktopMode}
+          onDesktopModeChange={(next) => switchDesktopMode(next)}
+          defaultUrl={desktop ? (loadRemoteUrl(window.localStorage) ?? "") : wsUrl}
+          onConnect={(url, typedToken = "") => {
+            if (desktop) {
+              connectRemote(url, typedToken);
+            } else {
+              setWsUrl(url);
+              connect(url, typedToken);
+            }
           }}
           onClose={() => {
             closeFirstLaunch(window.localStorage);
@@ -1762,6 +1898,7 @@ export default function App() {
         <DesktopSourceModal
           problem={engineProblem}
           onStart={(device) => void bootEngine(device, true)}
+          onUseRemote={() => switchDesktopMode("remote")}
           onClose={() => setEngineProblem(null)}
         />
       )}
@@ -1769,7 +1906,7 @@ export default function App() {
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)}>
         <section className="settings-section" aria-label={tr("settings.server")}>
           <h3>{tr("settings.server")}</h3>
-          {offline && (
+          {!desktop && offline && (
             <select
               className="select-mono"
               value={selectedPreset}
@@ -1786,7 +1923,7 @@ export default function App() {
               ))}
             </select>
           )}
-          {connectionForm(tr("settings.serverAddress"))}
+          {connectionForm(tr("settings.serverAddress"), { inSettings: true })}
           {!offline && (
             <div className="settings-row">
               <button type="button" className="btn btn-xs" onClick={handleDisconnect}>
@@ -1804,13 +1941,15 @@ export default function App() {
           </label>
         </section>
 
-        <QthSettings qth={qth} onChange={handleQth} />
+        <QthSettings station={station} />
 
         <LanguageSelect />
 
         <ThemeControl />
 
         <DiagnosticsBar snapshot={diagnosticsSnapshot} />
+
+        <UpdateCheck />
 
         <section className="settings-section" aria-label={tr("settings.shortcuts")} hidden={field}>
           <h3>{tr("settings.shortcuts")}</h3>

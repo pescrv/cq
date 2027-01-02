@@ -42,6 +42,10 @@ pub struct FileConfig {
     pub region: Option<ItuRegion>,
     pub event_log: Option<PathBuf>,
     pub status_interval_secs: Option<f64>,
+    /// The station location, read by `serve --config`; `watch` does not use it.
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub locator: Option<String>,
 }
 
 impl FileConfig {

@@ -1,24 +1,30 @@
 /**
- * The station's location (QTH). It is stored in this browser only; the Satellite view sends
- * it, rounded, to `serve` to compute passes, which neither stores nor logs it. There is no
- * default: unset means unset. Conversions ported from SDRStudio.
+ * The station's location (QTH). It is configured on `serve`, which reports it in
+ * `engine.getState`, so that every client uses the receiver's. There is no default: unset
+ * means unset. Conversions ported from SDRStudio.
  */
 export interface Qth {
   lat: number;
   lon: number;
 }
 
-export const QTH_STORAGE_KEY = "cq-studio.qth.v1";
+/** Where earlier versions kept a QTH typed in this browser. Removed, never read. */
+export const LEGACY_QTH_STORAGE_KEY = "cq-studio.qth.v1";
 
 const RAD = Math.PI / 180;
 
-export function isValidQth(lat: unknown, lon: unknown): boolean {
-  return (
-    typeof lat === "number" &&
-    typeof lon === "number" &&
-    Math.abs(lat) <= 90 &&
-    Math.abs(lon) <= 180
-  );
+/** `station` of `engine.getState`: `null` when not configured, absent from older servers. */
+export type Station =
+  | { status: "offline" | "oldServer" | "unset"; qth: null }
+  | { status: "set"; qth: Qth };
+
+export function stationOf(state: { station?: { latDeg: number; lonDeg: number } | null } | null): Station {
+  if (!state) return { status: "offline", qth: null };
+  if (state.station === undefined) return { status: "oldServer", qth: null };
+  const { latDeg: lat, lonDeg: lon } = state.station ?? {};
+  return typeof lat === "number" && typeof lon === "number" && Math.abs(lat) <= 90 && Math.abs(lon) <= 180
+    ? { status: "set", qth: { lat, lon } }
+    : { status: "unset", qth: null };
 }
 
 /** Six character Maidenhead locator. */
@@ -31,18 +37,6 @@ export function latLonToGrid(latDeg: number, lonDeg: number): string {
     String(Math.floor(lat % 10)) +
     String.fromCharCode(97 + Math.floor(((lon % 2) / 2) * 24), 97 + Math.floor((lat % 1) * 24))
   );
-}
-
-/** Centre of a four or six character locator, or `null` if it is not one. */
-export function gridToLatLon(grid: string): Qth | null {
-  const m = /^([A-R])([A-R])(\d)(\d)(?:([A-X])([A-X]))?$/.exec(grid.trim().toUpperCase());
-  if (!m) return null;
-  const at = (c: string) => c.charCodeAt(0) - 65;
-  const lon = -180 + at(m[1]) * 20 + Number(m[3]) * 2;
-  const lat = -90 + at(m[2]) * 10 + Number(m[4]);
-  return m[5]
-    ? { lon: lon + (at(m[5]) + 0.5) / 12, lat: lat + (at(m[6]) + 0.5) / 24 }
-    : { lon: lon + 1, lat: lat + 0.5 };
 }
 
 /** Great circle distance and initial bearing from `from` to `to`. */
@@ -60,20 +54,10 @@ export function distanceBearing(from: Qth, to: Qth): { km: number; deg: number }
   };
 }
 
-export function loadQth(storage: Pick<Storage, "getItem">): Qth | null {
+export function dropLegacyQth(storage: Pick<Storage, "removeItem">): void {
   try {
-    const v = JSON.parse(storage.getItem(QTH_STORAGE_KEY) ?? "null") as Partial<Qth> | null;
-    return v && isValidQth(v.lat, v.lon) ? { lat: v.lat as number, lon: v.lon as number } : null;
+    storage.removeItem(LEGACY_QTH_STORAGE_KEY);
   } catch {
-    return null;
-  }
-}
-
-export function saveQth(storage: Pick<Storage, "setItem" | "removeItem">, qth: Qth | null): void {
-  try {
-    if (qth) storage.setItem(QTH_STORAGE_KEY, JSON.stringify(qth));
-    else storage.removeItem(QTH_STORAGE_KEY);
-  } catch {
-    /* storage full or blocked */
+    /* storage blocked */
   }
 }

@@ -99,6 +99,7 @@ export default function BookmarksPanel({
 
   return (
     <section className="panel panel-bookmarks" aria-label={tr("bookmarks.section")}>
+      <div className="bookmarks-head">{tr("bookmarks.section")}</div>
       {formOpen && (
         <form className="bookmark-form" onSubmit={handleSubmit} aria-label={tr("bookmarks.add")}>
           <input
@@ -193,7 +194,7 @@ export default function BookmarksPanel({
 
         <button
           type="button"
-          className="bookmark-chip"
+          className="bookmark-chip bookmark-chip-add"
           aria-expanded={formOpen}
           aria-label={tr(formOpen ? "bookmarks.close" : "bookmarks.saveThis")}
           onClick={() => onFormOpenChange(!formOpen)}

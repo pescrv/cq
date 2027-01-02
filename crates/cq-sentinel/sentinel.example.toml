@@ -21,3 +21,11 @@ event_log = "/var/log/cq/watch.jsonl"
 
 # Seconds of received signal between status records.
 status_interval_secs = 60
+
+# Station location, read by `cq-sentinel serve --config` and sent to its clients (`watch`
+# does not use it). Give latitude and longitude in degrees, or a Maidenhead locator, not both.
+# There is no default.
+# latitude = 40.0
+# longitude = -3.0
+# locator = "IN80"
+

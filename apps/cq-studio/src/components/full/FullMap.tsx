@@ -309,7 +309,7 @@ export default function FullMap(props: FullMapProps) {
               </>
             ) : (
               <button type="button" className="btn btn-xs btn-primary" onClick={props.onSetQth}>
-                Set QTH
+                No QTH
               </button>
             )}
           </div>
@@ -400,7 +400,7 @@ export default function FullMap(props: FullMapProps) {
                   ))}
                 </tbody>
               </table>
-              {!qth && <div className="full-dec-empty">Set QTH for passes</div>}
+              {!qth && <div className="full-dec-empty">No QTH: no passes</div>}
               {qth && passes.length === 0 && (
                 <div className="full-dec-empty">No upcoming passes</div>
               )}

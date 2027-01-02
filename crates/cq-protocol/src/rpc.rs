@@ -182,7 +182,7 @@ pub enum BridgeRpcCall {
     HistoryPicture,
 
     // APRS iGate
-    /// Pass times over a location the client supplies. Receive-only.
+    /// Pass times over the server's station. Receive-only.
     #[serde(rename = "satellite.passes")]
     SatellitePasses(SatellitePassesParams),
 
@@ -250,14 +250,17 @@ pub struct WindowWatchParams {
     pub sample_rate_hz: Option<u32>,
 }
 
-/// The observer for `satellite.passes`. Never stored or logged.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Parameters of `satellite.passes`. Older clients send their own location here; it is
+/// still accepted and ignored, as `serve` computes for its configured station.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SatellitePassesParams {
-    pub lat_deg: f64,
-    pub lon_deg: f64,
-    #[serde(default)]
-    pub alt_m: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lon_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_m: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

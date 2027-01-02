@@ -19,7 +19,7 @@ Thin **Tauri v2 + React 19 + TypeScript** desktop client for [`cq-sentinel serve
 
 ## Activities
 
-The radio does one thing at a time: the selected tab is derived from the decoders enabled in `serve`. Maps use OpenStreetMap tiles ([usage policy](https://operations.osmfoundation.org/policies/tiles/)). The QTH set in Settings is kept in the browser's `localStorage`; the map tiles around it are requested from OpenStreetMap. The Satellite tab sends it, rounded to 0.001°, to `serve` (`satellite.passes`), which computes with it and neither stores nor logs it. `serve` fetches the orbital elements of Meteor-M N2-3 and N2-4 from CelesTrak with `curl` and caches them under its data directory (`tle/`).
+The radio does one thing at a time: the selected tab is derived from the decoders enabled in `serve`. Maps use OpenStreetMap tiles ([usage policy](https://operations.osmfoundation.org/policies/tiles/)). The QTH is [configured on `serve`](../../README.md#station-location-qth), which reports it as `station` in `engine.getState` (`null` when not configured); Studio shows it read only and keeps no copy, and the map tiles around it are requested from OpenStreetMap. `satellite.passes` computes for that station; coordinates sent by older clients are accepted and ignored. With a `serve` too old to report `station`, Studio shows no QTH and asks for an update. `serve` fetches the orbital elements of Meteor-M N2-3 and N2-4 from CelesTrak with `curl` and caches them under its data directory (`tle/`).
 
 ## Companion Specifications
 
@@ -28,12 +28,20 @@ The radio does one thing at a time: the selected tab is derived from the decoder
 
 ## Desktop app
 
-The app bundles `cq-sentinel` (as `cq-studio-sentinel`) and needs no configuration:
+The app bundles `cq-sentinel` (as `cq-studio-sentinel`) and needs no configuration, except for the station location:
 
+- To set the QTH, write `sentinel.toml` in the app's config directory (paths and keys in [Station location](../../README.md#station-location-qth)). On macOS:
+  ```bash
+  mkdir -p ~/Library/Application\ Support/dev.cqradio.studio
+  printf 'latitude = 40.0\nlongitude = -3.0\n' > ~/Library/Application\ Support/dev.cqradio.studio/sentinel.toml
+  ```
 - It attaches to a running `cq-sentinel serve` (found through `session.json`), or starts its own without `--device`, so that a plugged-in RTL-SDR is used.
-- Without a dongle it offers to try again, to connect to an `rtl_tcp` server, or to run the simulator, marked **`SIMULATED`**. The simulator is never picked for you.
+- You can also switch between **Local engine** and **Remote Sentinel** (e.g. a Raspberry Pi running `cq-sentinel serve` over LAN or Tailscale, with URL and optional `CQ_SERVE_TOKEN`) from first launch, the offline screen, the no-radio dialog, or Settings. Your choice is remembered across restarts: when **Remote Sentinel** is selected, CQ Studio connects to the remote server without starting the local sidecar; switching from local to remote stops any sidecar started by the app.
+- Without a dongle it says so and offers to try again, to connect to an `rtl_tcp` server, or to connect to a remote `cq-sentinel`. It never falls back to the simulator.
 - Closing the app stops the engine it started. One it attached to keeps running.
-- `CQ_STUDIO_DEVICE=<uri>` opens that device instead.
+- `CQ_STUDIO_DEVICE=<uri>` opens that device instead. `CQ_STUDIO_DEVICE=sim` runs the simulator, marked **`SIMULATED`**, to test the app without a radio.
+- **Settings → About CQ Studio** shows the installed version and *Check for updates*. Only then does the host list the public GitHub releases (generic `User-Agent`, no other data) and, if a newer SemVer has a `cq-studio-<version>-<target>.<ext>` installer for this computer, link to its notes and download in the system browser. A stable version is not offered prereleases. Nothing is downloaded or installed by the app. Logic and URL checks: [`src-tauri/src/update.rs`](src-tauri/src/update.rs).
+- **CSP note (`src-tauri/tauri.conf.json`):** `connect-src` allows `'self' ipc: http://ipc.localhost ws: wss:` (broadened minimally from `ws://127.0.0.1:*` to `ws: wss:` so the desktop webview can open WebSocket connections to remote `cq-sentinel` servers over Tailscale/LAN or TLS proxies). `default-src 'self'`, `img-src`, `style-src`, and `core:default` capabilities remain unchanged; `http:`/`https:` remain disallowed in `connect-src`, and remote `cq-sentinel serve` still enforces `CQ_SERVE_TOKEN` outside loopback.
 
 The installers are **not signed**. macOS: after copying the app, run `xattr -dr com.apple.quarantine "/Applications/CQ Studio.app"`. Windows: SmartScreen asks (*More info → Run anyway*), and an RTL-SDR needs the WinUSB driver ([Zadig](https://zadig.akeo.ie/)). Linux: the `.deb` installs the udev rules and blacklists the DVB driver (replug the dongle); with the AppImage, install [`packaging/linux`](../../packaging/linux)'s rules yourself.
 

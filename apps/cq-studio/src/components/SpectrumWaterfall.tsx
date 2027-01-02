@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MouseEvent, PointerEvent } from "react";
+import type { MouseEvent, PointerEvent, ReactNode } from "react";
 import type { ConnectionState, SFFT } from "../bridge/types";
 import {
   SPECTRUM_AXIS_HEIGHT,
@@ -53,6 +53,10 @@ export interface SpectrumWaterfallProps {
   simulated?: boolean;
   replay?: boolean;
   stopped?: boolean;
+  /** Primary action shown inside the empty spectrum when the radio is stopped. */
+  onStart?: () => void;
+  /** Connection card shown centred inside the empty spectrum while offline. */
+  offlineContent?: ReactNode;
   vfoOffsetHz?: number;
   vfoBandwidthHz?: number;
   onAutoRange?: (range: DbRange) => void;
@@ -96,6 +100,8 @@ export default function SpectrumWaterfall({
   simulated = false,
   replay = false,
   stopped = false,
+  onStart,
+  offlineContent,
   vfoOffsetHz = 0,
   vfoBandwidthHz = 0,
   onAutoRange,
@@ -752,7 +758,20 @@ export default function SpectrumWaterfall({
 
         {(!isConnected || !displaySfft) && (
           <div className="spectrum-empty">
-            <p className="offline-title">{tr(stopped ? "spectrum.stopped" : isConnected ? "spectrum.none" : "spectrum.disconnected")}</p>
+            {!isConnected && offlineContent ? (
+              offlineContent
+            ) : (
+              <>
+                <p className="offline-title">
+                  {tr(stopped ? "spectrum.stopped" : isConnected ? "spectrum.none" : "spectrum.disconnected")}
+                </p>
+                {stopped && onStart && (
+                  <button type="button" className="btn btn-primary spectrum-start" onClick={onStart}>
+                    {tr("app.startRadio")}
+                  </button>
+                )}
+              </>
+            )}
           </div>
         )}
       </div>

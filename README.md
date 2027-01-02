@@ -179,6 +179,28 @@ cq-sentinel watch --config /etc/cq/sentinel.toml
 
 Check `cq-sentinel decode --list` for the exact verification label of every decoder (`real-rf`, `capture`, `synthetic`, `retired-sat`).
 
+## Station location (QTH)
+
+The location is configured on `serve`; CQ Studio shows it and uses it for the map, distances, bearings, range rings and satellite passes. There is no default. The coordinates below are examples.
+
+```bash
+cq-sentinel serve --lat 40.0 --lon -3.0
+cq-sentinel serve --locator IN80                  # 4 or 6 character Maidenhead locator
+cq-sentinel serve --config /etc/cq/sentinel.toml
+```
+
+In the config file (the TOML or JSON one of `watch --config`) set `latitude` and `longitude`, or `locator`:
+
+```toml
+latitude = 40.0
+longitude = -3.0
+```
+
+- `serve` reads only the location from the file; `watch` ignores it. Unknown keys are rejected.
+- The command line wins over the file. Latitude and longitude go together, and not with a locator.
+- The desktop app passes its own `sentinel.toml` to the engine it starts, if the file exists: `~/Library/Application Support/dev.cqradio.studio/sentinel.toml` (macOS), `~/.config/dev.cqradio.studio/sentinel.toml` (Linux, or under `$XDG_CONFIG_HOME`), `%APPDATA%\dev.cqradio.studio\sentinel.toml` (Windows). Quit and reopen the app after editing it. An app that attaches to an already running `serve` uses that server's location.
+- Every client that can connect to `serve` receives the location. Use a 4 character locator or fewer decimals to share less.
+
 ---
 
 ## Architecture

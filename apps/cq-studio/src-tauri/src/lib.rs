@@ -3,9 +3,17 @@
 //! [`start_engine`] attaches to a running `cq-sentinel serve` or starts the bundled one,
 //! loopback-only and RX-only. Without a device it passes no `--device`, so that `serve`
 //! autodetects an RTL-SDR and fails when there is none: the simulator is only ever used
-//! when the user picks it. The engine the app started is stopped when the app exits;
-//! one it attached to is left running.
+//! when `CQ_STUDIO_DEVICE=sim` asks for it. [`stop_engine`] stops the engine this app
+//! started (used when switching to a remote `cq-sentinel` server). The engine the app
+//! started is also stopped when the app exits; one it attached to is left running.
+//!
+//! The station location comes from `sentinel.toml` in the app's config directory, if the
+//! file exists: `dev.cqradio.studio/` under `~/Library/Application Support` (macOS),
+//! `~/.config` (Linux) or `%APPDATA%` (Windows).
 
+mod update;
+
+use std::ffi::OsString;
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -24,6 +32,7 @@ const RIGCTL_PORT: u16 = 4532;
 /// with the standalone `cq-sentinel` package in `/usr/bin`.
 const SIDECAR: &str = "cq-studio-sentinel";
 const DEVICE_ENV_VAR: &str = "CQ_STUDIO_DEVICE";
+const CONFIG_FILE: &str = "sentinel.toml";
 /// Opening a network source can take a while; an unreachable one must not hang the app.
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -135,6 +144,16 @@ fn serve_args(device: Option<&str>, ws_port: u16, rigctl: bool) -> Vec<String> {
     args.into_iter().map(String::from).collect()
 }
 
+/// `--config` for the `sentinel.toml` in `dir`, if the user has written one.
+fn config_args(dir: &Path) -> Vec<OsString> {
+    let file = dir.join(CONFIG_FILE);
+    if file.is_file() {
+        vec!["--config".into(), file.into_os_string()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// A line of `serve --json` on stdout: ready, or why it did not start.
 fn parse_line(line: &[u8]) -> Option<Result<SessionInfo, EngineError>> {
     let value: serde_json::Value = serde_json::from_slice(line).ok()?;
@@ -235,6 +254,11 @@ async fn start_engine(
             if port_free(WS_PORT) { WS_PORT } else { 0 },
             port_free(RIGCTL_PORT),
         ))
+        .args(
+            app.path()
+                .app_config_dir()
+                .map_or_else(|_| Vec::new(), |dir| config_args(&dir)),
+        )
         .spawn()
         .map_err(|err| EngineError::new(format!("cannot start {SIDECAR}: {err}")))?;
     let pid = child.pid();
@@ -292,12 +316,26 @@ async fn start_engine(
     }
 }
 
+/// Stop the local engine started by this app (no-op if none is running or if attached
+/// to an externally started `cq-sentinel serve`). Used when switching to a remote server.
+#[tauri::command]
+async fn stop_engine(engine: State<'_, Engine>) -> Result<(), String> {
+    let _guard = engine.starting.lock().await;
+    stop(&engine.child);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![start_engine])
+        .invoke_handler(tauri::generate_handler![
+            start_engine,
+            stop_engine,
+            update::check_update,
+            update::open_release_url
+        ])
         .build(tauri::generate_context!())
         .expect("error while building CQ Studio")
         .run(|app, event| {
@@ -339,6 +377,22 @@ mod tests {
     }
 
     #[test]
+    fn the_config_file_is_passed_only_when_it_exists() {
+        let dir = std::env::temp_dir().join(format!("cq-studio-config-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(config_args(&dir).is_empty());
+        fs::write(dir.join(CONFIG_FILE), "locator = \"JJ00\"\n").unwrap();
+        assert_eq!(
+            config_args(&dir),
+            [
+                OsString::from("--config"),
+                dir.join(CONFIG_FILE).into_os_string()
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn ready_and_error_lines_are_told_apart() {
         let ready = br#"{"wsUrl":"ws://127.0.0.1:5259","wsPort":5259,"simulated":true}"#;
         assert_eq!(parse_line(ready).unwrap().unwrap().ws_port, 5259);
@@ -348,5 +402,12 @@ mod tests {
         let busy = br#"{"command":"serve","error":"failed to bind"}"#;
         assert!(!parse_line(busy).unwrap().unwrap_err().no_device);
         assert!(parse_line(b"noise").is_none());
+    }
+
+    #[test]
+    fn stop_is_a_noop_when_no_child_is_running() {
+        let slot: Mutex<Option<Running>> = Mutex::new(None);
+        stop(&slot);
+        assert!(slot.lock().unwrap().is_none());
     }
 }

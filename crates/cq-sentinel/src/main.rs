@@ -19,6 +19,7 @@ mod sentinel_cli;
 mod serve;
 mod serve_decoders;
 mod signals;
+mod station;
 mod watch;
 mod weak;
 mod ws;
@@ -460,6 +461,19 @@ enum Commands {
         /// Disable `rigctl` TCP server.
         #[arg(long)]
         no_rigctl: bool,
+        /// Station latitude in degrees, sent to every client. No default; needs `--lon`.
+        #[arg(long, allow_negative_numbers = true, requires = "lon")]
+        lat: Option<f64>,
+        /// Station longitude in degrees; needs `--lat`.
+        #[arg(long, allow_negative_numbers = true, requires = "lat")]
+        lon: Option<f64>,
+        /// Station as a 4 or 6 character Maidenhead locator, instead of `--lat` and `--lon`.
+        #[arg(long, conflicts_with_all = ["lat", "lon"])]
+        locator: Option<String>,
+        /// TOML or JSON config file, as for `watch`. Only its station location (`latitude` and
+        /// `longitude`, or `locator`) is used; the options above override it.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Wrap binary frames in `ThinStreamPacket` envelopes.
         #[arg(long)]
         thin_stream: bool,
@@ -735,6 +749,10 @@ fn main() -> ExitCode {
             rigctl_port,
             no_rigctl,
             thin_stream,
+            lat,
+            lon,
+            locator,
+            config,
             device,
             freq,
             sample_rate,
@@ -747,6 +765,17 @@ fn main() -> ExitCode {
                     eprintln!("cq-sentinel serve: {err}");
                     return ExitCode::FAILURE;
                 }
+            },
+            station: match station::resolve(
+                &station::Location {
+                    lat_deg: lat,
+                    lon_deg: lon,
+                    locator,
+                },
+                config.as_deref(),
+            ) {
+                Ok(station) => station,
+                Err(err) => return serve::emit_serve_err(&err, json),
             },
             allow_origins: allow_origin,
             allow_hosts: allow_host,
