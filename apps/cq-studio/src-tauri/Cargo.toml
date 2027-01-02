@@ -2,7 +2,7 @@
 
 [package]
 name = "cq-studio"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "CQ Studio desktop shell (Tauri v2 host for cq-sentinel serve)"
