@@ -37,6 +37,7 @@ import LevelSwitcher from "./components/LevelSwitcher";
 import ProgressiveImagePanel from "./components/ProgressiveImagePanel";
 import QthSettings from "./components/QthSettings";
 import SettingsModal from "./components/SettingsModal";
+import UpdateCheck from "./components/UpdateCheck";
 import SMeter from "./components/SMeter";
 import SpectrumWaterfall from "./components/SpectrumWaterfall";
 import ThemeControl from "./components/ThemeControl";
@@ -1947,6 +1948,8 @@ export default function App() {
         <ThemeControl />
 
         <DiagnosticsBar snapshot={diagnosticsSnapshot} />
+
+        <UpdateCheck />
 
         <section className="settings-section" aria-label={tr("settings.shortcuts")} hidden={field}>
           <h3>{tr("settings.shortcuts")}</h3>

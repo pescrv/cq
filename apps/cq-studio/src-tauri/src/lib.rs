@@ -11,6 +11,8 @@
 //! file exists: `dev.cqradio.studio/` under `~/Library/Application Support` (macOS),
 //! `~/.config` (Linux) or `%APPDATA%` (Windows).
 
+mod update;
+
 use std::ffi::OsString;
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -328,7 +330,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![start_engine, stop_engine])
+        .invoke_handler(tauri::generate_handler![
+            start_engine,
+            stop_engine,
+            update::check_update,
+            update::open_release_url
+        ])
         .build(tauri::generate_context!())
         .expect("error while building CQ Studio")
         .run(|app, event| {
