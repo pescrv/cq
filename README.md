@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1"><strong>Download v0.1.0-alpha.1</strong></a> ·
+  <a href="https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.2"><strong>Download v0.1.0-alpha.2</strong></a> ·
   <a href="#get-started">Get Started</a> ·
   <a href="#verification-status">Verification Status</a> ·
   <a href="https://cqradio.app">Website</a> ·
@@ -58,16 +58,16 @@ Traditional SDR setups glue together `rtl_sdr`, `ffmpeg`, `satdump`, Python scri
 
 ### 1. Install `cq-sentinel`
 
-**Option A — Prebuilt release (`v0.1.0-alpha.1`):**
+**Option A — Prebuilt release (`v0.1.0-alpha.2`):**
 
-Download the archive or package for your platform from [GitHub Releases](https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.1) and verify with `SHA256SUMS`:
+Download the archive or package for your platform from [GitHub Releases](https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.2) and verify with `SHA256SUMS`. The Linux builds are statically linked, so they do not depend on the distribution's glibc version:
 
 ```bash
-# Debian / Ubuntu / Raspberry Pi OS (amd64 or arm64)
-sudo dpkg -i cq-sentinel_0.1.0-alpha.1_amd64.deb
+# Debian / Ubuntu / Raspberry Pi OS (amd64, arm64, or armhf)
+sudo dpkg -i cq-sentinel_0.1.0-alpha.2_amd64.deb   # or _arm64.deb, or _armhf.deb (32-bit Raspberry Pi OS)
 
 # Fedora / RHEL / Bazzite
-sudo rpm -Uvh cq-sentinel-0.1.0-alpha.1.x86_64.rpm
+sudo rpm -Uvh cq-sentinel-0.1.0-alpha.2.amd64.rpm
 ```
 
 **Option B — Build from source (Rust stable):**
@@ -79,7 +79,7 @@ cargo build --release -p cq-sentinel
 ./target/release/cq-sentinel doctor
 ```
 
-> **macOS note:** Prebuilt macOS archives are unsigned for `v0.1.0-alpha.1` (run `xattr -d com.apple.quarantine ./cq-sentinel` if Gatekeeper blocks first launch).
+> **macOS note:** Prebuilt macOS archives are unsigned for `v0.1.0-alpha.2` (run `xattr -d com.apple.quarantine ./cq-sentinel` if Gatekeeper blocks first launch).
 
 ### 2. Run your first receiver (real dongle or simulator)
 
@@ -134,7 +134,7 @@ Details: [MCP safety & tools](docs/guides/mcp-safety.md) · [Remote Pi Thin-Stre
 
 ## Verification Status
 
-CQ is in **public alpha (`v0.1.0-alpha.1`)**. Every capability is labeled by how it has actually been tested — full details in [RF verification](docs/RF_VERIFICATION.md) and [hardware matrix](docs/guides/hardware-matrix.md).
+CQ is in **public alpha (`v0.1.0-alpha.2`)**. Every capability is labeled by how it has actually been tested — full details in [RF verification](docs/RF_VERIFICATION.md) and [hardware matrix](docs/guides/hardware-matrix.md).
 
 ### Verified on Real RF / Hardware
 
