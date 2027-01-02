@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CQ Studio",
-  "version": "0.0.1",
+  "version": "../package.json",
   "identifier": "dev.cqradio.studio",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -22,16 +22,44 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org"
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/cq-sentinel"],
+    "externalBin": [
+      "binaries/cq-studio-sentinel"
+    ],
     "linux": {
-      "deb": { "depends": ["curl"] },
-      "rpm": { "depends": ["curl"] }
+      "deb": {
+        "depends": [
+          "curl"
+        ],
+        "files": {
+          "/lib/udev/rules.d/60-cq-studio-sdr.rules": "../../../packaging/linux/60-cq-sdr.rules",
+          "/etc/modprobe.d/cq-studio-blacklist-rtl.conf": "../../../packaging/linux/cq-blacklist-rtl.conf"
+        },
+        "postInstallScript": "../../../packaging/linux/postinst.sh"
+      },
+      "rpm": {
+        "depends": [
+          "curl"
+        ]
+      }
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "category": "Utility",
+    "shortDescription": "SDR receiver",
+    "macOS": {
+      "signingIdentity": "-"
     }
   }
 }
