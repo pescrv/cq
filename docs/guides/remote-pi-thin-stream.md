@@ -2,7 +2,7 @@
 
 This guide documents the two supported **CQ V2** deployment topologies and the exact `cq-sentinel` commands used to run them.
 
-> **Current state (`89fced2`):** remote viewing gives a waterfall and meters only. `serve` sends **silent audio**, runs **no decoders**, and sends a placeholder image tile. With `rtl_tcp` the waterfall falls behind real time, and several clients steal samples from each other. **Without `--device`, `serve` uses the simulator.** See the [audit](../qa/WAVE_1_31_AUDIT.md).
+> **Updated for `v0.1.0-alpha.1` (replacing the old `89fced2` note):** `serve` now streams live audio, runs decoders (ADS-B, ACARS, DMR, NFM, etc. — see the root [verification table](../../README.md#verification-status)), and supports native `rtlsdr://` USB in addition to `rtl_tcp://`. **Without `--device`**, `serve` auto-detects a plugged-in RTL-SDR (`CQ_AUTODETECT=0` disables this); if none is found, `serve` **exits with an error** and never silently falls back to the simulator. Pass `--device sim` explicitly for synthetic IQ. Some older caveats below are preserved as historical context pending a full rewrite; see [Hardware Matrix](hardware-matrix.md) and [RF Verification](../RF_VERIFICATION.md) for current status.
 
 ---
 
@@ -19,7 +19,7 @@ Run **CQ Studio** (Tauri v2) on a single workstation with the SDR connected dire
 
 How it works:
 
-- **Auto-spawn (desktop bundle pending):** CQ Studio spawns its `cq-sentinel` sidecar on `127.0.0.1:5259` when no session is active. It passes no `--device`, so that sidecar uses the simulator. For real RF, start `serve --device ...` yourself first.
+- **Auto-spawn (desktop bundle pending):** When a desktop bundle ships, CQ Studio will spawn its `cq-sentinel` sidecar on `127.0.0.1:5259` when no session is active. Without `--device`, `serve` auto-detects a plugged-in RTL-SDR (`CQ_AUTODETECT=0` disables this) and exits with an error if none is found. For synthetic test data, pass `--device sim` explicitly.
 - **`session.json` discovery:** The daemon writes `$XDG_RUNTIME_DIR/cq-sentinel/session.json` with the active WebSocket endpoint, `rigctl` port, and `thin_stream` flag. CQ Studio reads this file to attach to the running daemon. `cq-sentinel mcp` reads it too and runs its RF tools through that daemon ([details](mcp-safety.md)).
 - **Survives window close:** Closing the CQ Studio window leaves the `cq-sentinel` daemon alive. Recording, watch rules and satellite passes are not implemented in `serve` yet. Reopening CQ Studio reattaches via `session.json`.
 
@@ -70,7 +70,7 @@ Useful flags:
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `--device <URI>` | simulator | `rtl_tcp://host:port`, `pluto://`, `spyserver://`, `sigmf://path` |
+| `--device <URI>` | auto-detect RTL-SDR (error if none) | `rtlsdr://[index]`, `rtl_tcp://host:port`, `sigmf://path`, `sim` (synthetic). Scaffolding only: `pluto://`, `spyserver://`. |
 | `--freq` / `--sample-rate` | — | Initial tuning |
 | `--host` | `127.0.0.1` | WebSocket Bridge bind address |
 | `--port` | `5259` | WebSocket Bridge port |
@@ -147,7 +147,7 @@ Without a token the proxy is the only gate: it must authenticate users and check
 
 - **Meteor-M2 LRPT is Experimental:** Live LRPT decoding still requires validation across **≥ 5 real satellite passes** against SatDump under `B-03` before being marked stable.
 - **No audio codec:** there is no Opus encoding or decoding yet.
-- **Native USB:** `rtlsdr://` is in the default build and not yet tested on a dongle; `rtl_tcp` is the tested route.
+- **Native USB:** `rtlsdr://` is in the default build and has been tested on an RTL-SDR Blog V4 (including physical USB unplug/replug recovery on Linux); `rtl_tcp://` is also tested (4.5 h soak and Pi 3B → NAS overnight run).
 - **TX safety:** `cq-sentinel serve` enforces RX-only safety mode and rejects RF TX requests.
 
 ---
