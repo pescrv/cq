@@ -150,6 +150,11 @@ export default function FullSpectrum({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const buffersRef = useRef<Buffers | null>(null);
   const smootherRef = useRef(new SpectrumSmoother());
+  const smoothedCacheRef = useRef<{
+    frame: SFFT | null;
+    preset: SpectrumSmoothingPresetId;
+    bins: Float32Array | null;
+  }>({ frame: null, preset: DEFAULT_SPECTRUM_SMOOTHING, bins: null });
   const pendingRowsRef = useRef<SFFT[]>([]);
   const rafIdRef = useRef<number | null>(null);
   const dirtyRef = useRef(true);
@@ -272,6 +277,7 @@ export default function FullSpectrum({
     if (connected) return;
     buffersRef.current = null;
     smootherRef.current.reset();
+    smoothedCacheRef.current = { frame: null, preset: DEFAULT_SPECTRUM_SMOOTHING, bins: null };
     pendingRowsRef.current.length = 0;
     clearRows();
     clearPendingLo();
@@ -434,10 +440,22 @@ export default function FullSpectrum({
       }
     }
 
-    // Smooth the top trace with EMA; waterfall and peak hold stay raw.
-    const bins = frozen
-      ? rawBins
-      : smootherRef.current.update(activeSfft, prefs.smoothing ?? DEFAULT_SPECTRUM_SMOOTHING);
+    // Smooth the top trace with EMA only when a new frame arrives (or the preset changes);
+    // UI-only redraws reuse the cached buffer and waterfall/peak hold stay raw.
+    const activePreset = prefs.smoothing ?? DEFAULT_SPECTRUM_SMOOTHING;
+    let bins: Float32Array;
+    if (frozen) {
+      bins = rawBins;
+    } else {
+      const cache = smoothedCacheRef.current;
+      if (cache.frame !== activeSfft || cache.preset !== activePreset || !cache.bins) {
+        const nextBins = smootherRef.current.update(activeSfft, activePreset);
+        cache.frame = activeSfft;
+        cache.preset = activePreset;
+        cache.bins = nextBins;
+      }
+      bins = cache.bins;
+    }
 
     const firstBin = Math.max(0, Math.floor((loHz - firstHz) / binHz));
     const lastBin = Math.min(rawBins.length - 1, Math.ceil((hiHz - firstHz) / binHz));

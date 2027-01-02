@@ -102,6 +102,7 @@ struct SpectrumStreamParams {
     fft_max_bits: AtomicU32,
     fft_rate_hz: AtomicU32,
     thin_limit_bps: AtomicU32,
+    thin_dropped_frames: AtomicU64,
 }
 
 impl SpectrumStreamParams {
@@ -111,6 +112,7 @@ impl SpectrumStreamParams {
             fft_max_bits: AtomicU32::new(max_db.to_bits()),
             fft_rate_hz: AtomicU32::new(rate_hz.clamp(1, 120)),
             thin_limit_bps: AtomicU32::new(limit_bps),
+            thin_dropped_frames: AtomicU64::new(0),
         }
     }
 
@@ -141,6 +143,16 @@ impl SpectrumStreamParams {
 
     fn set_limit_bps(&self, limit_bps: u32) {
         self.thin_limit_bps.store(limit_bps, Ordering::Relaxed);
+    }
+
+    fn record_drops(&self, count: u64) {
+        if count > 0 {
+            self.thin_dropped_frames.fetch_add(count, Ordering::Relaxed);
+        }
+    }
+
+    fn take_drops(&self) -> u64 {
+        self.thin_dropped_frames.swap(0, Ordering::Relaxed)
     }
 }
 
@@ -655,6 +667,13 @@ impl ServeState {
         }
         if status.last_error.is_none() {
             self.last_source_error = None;
+        }
+        let dropped = self.stream_params.take_drops();
+        if dropped > 0 {
+            self.thin_stream_budget.dropped_frames = self
+                .thin_stream_budget
+                .dropped_frames
+                .saturating_add(dropped);
         }
         self.decoders.follow_source(&self.live);
         self.history().set_listening(self.decoders.listening());
@@ -3021,9 +3040,15 @@ impl ClientLink {
         if let Some(Ok(mut thin)) = self.thin.as_ref().map(Mutex::lock) {
             thin.sync_limit(self.stream_params.limit_bps());
         }
+        let before = self.dropped_by_budget();
         let range = self.stream_params.range();
         let snr_db = self.live.channel_status().map_or(0.0, |c| c.snr_db);
-        self.send_spectrum_frame(&frame, range, snr_db, false)
+        let ok = self.send_spectrum_frame(&frame, range, snr_db, false);
+        let dropped = self.dropped_by_budget().saturating_sub(before);
+        if dropped > 0 {
+            self.stream_params.record_drops(dropped);
+        }
+        ok
     }
 }
 
@@ -3224,18 +3249,18 @@ fn serve_ws_requests(
                         sfft_encoding,
                     } = follow_up
                     {
-                        if let Some(enabled) = spectrum_push {
-                            link.spectrum_push.store(enabled, Ordering::SeqCst);
+                        // Stop push before sending the reply; start push only after the reply.
+                        if spectrum_push == Some(false) {
+                            link.spectrum_push.store(false, Ordering::SeqCst);
                         }
                         if let Some(enc) = sfft_encoding {
                             link.sfft_u8
                                 .store(enc == SfftEncoding::U8, Ordering::Relaxed);
                         }
+                        let effective_push = spectrum_push
+                            .unwrap_or_else(|| link.spectrum_push.load(Ordering::SeqCst));
                         if let Some(Value::Object(map)) = resp.result.as_mut() {
-                            map.insert(
-                                "spectrumPush".to_string(),
-                                Value::Bool(link.spectrum_push.load(Ordering::SeqCst)),
-                            );
+                            map.insert("spectrumPush".to_string(), Value::Bool(effective_push));
                             map.insert(
                                 "sfftEncoding".to_string(),
                                 Value::String(
@@ -3265,6 +3290,7 @@ fn serve_ws_requests(
                                 spectrum_push: Some(true),
                                 ..
                             } => {
+                                link.spectrum_push.store(true, Ordering::SeqCst);
                                 pusher.unpark();
                                 true
                             }

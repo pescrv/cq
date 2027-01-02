@@ -134,7 +134,7 @@ export function decodeSfft(bytes: Uint8Array): SFFT {
     }
     const scale = (maxDb - minDb) / 255;
     for (let i = 0; i < binCount; i += 1) {
-      bins[i] = minDb + bytes[bytes.byteOffset + 32 + i] * scale;
+      bins[i] = minDb + view.getUint8(32 + i) * scale;
     }
     return { magic: "SFFT", binCount, centerFreqHz, sampleRateHz, minDb, maxDb, bins, encoding: "u8" };
   }

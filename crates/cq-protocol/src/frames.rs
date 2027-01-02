@@ -309,7 +309,6 @@ impl SaudFrame {
     }
 
     /// Validate that sample rate and dimensions are non-zero and match `pcm.len()`.
-    /// Validate that metadata and all FFT bins are finite and physically sane.
     pub fn validate(&self) -> Result<(), ProtocolError> {
         if self.channels == 0 || self.frames == 0 {
             return Err(ProtocolError::EmptyPayload("SAUD"));
@@ -549,7 +548,6 @@ impl SconFrame {
     }
 
     /// Validate that `snr_db` and all constellation I/Q points are finite.
-    /// Validate that metadata and all FFT bins are finite and physically sane.
     pub fn validate(&self) -> Result<(), ProtocolError> {
         if self.points.is_empty() {
             return Err(ProtocolError::EmptyPayload("SCON"));
@@ -692,7 +690,6 @@ impl SimgFrame {
     }
 
     /// Validate that tile dimensions are non-zero, do not overflow, and match `pixels.len()`.
-    /// Validate that metadata and all FFT bins are finite and physically sane.
     pub fn validate(&self) -> Result<(), ProtocolError> {
         if self.width == 0 || self.row_count == 0 || self.channels == 0 {
             return Err(ProtocolError::EmptyPayload("SIMG"));
@@ -790,7 +787,6 @@ impl WireFrame {
     }
 
     /// Validate the contained frame against strict finiteness and dimension rules.
-    /// Validate that metadata and all FFT bins are finite and physically sane.
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
             Self::Fft(f) => f.validate(),

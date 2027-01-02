@@ -124,6 +124,11 @@ export default function SpectrumWaterfall({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wfBufRef = useRef<WfBuffers | null>(null);
   const smootherRef = useRef(new SpectrumSmoother());
+  const smoothedCacheRef = useRef<{
+    frame: SFFT | null;
+    preset: SpectrumSmoothingPresetId;
+    bins: Float32Array | null;
+  }>({ frame: null, preset: DEFAULT_SPECTRUM_SMOOTHING, bins: null });
   const pendingRowsRef = useRef<SFFT[]>([]);
   const rafIdRef = useRef<number | null>(null);
   const dirtyRef = useRef(true);
@@ -281,6 +286,7 @@ export default function SpectrumWaterfall({
     if (!isConnected) {
       wfBufRef.current = null;
       smootherRef.current.reset();
+      smoothedCacheRef.current = { frame: null, preset: DEFAULT_SPECTRUM_SMOOTHING, bins: null };
       pendingRowsRef.current.length = 0;
       clearRows();
       clearPendingLo();
@@ -438,10 +444,22 @@ export default function SpectrumWaterfall({
       }
     }
 
-    // Apply EMA smoothing to the top spectrum trace only; waterfall keeps raw bins.
-    const bins = isFrozen
-      ? rawBins
-      : smootherRef.current.update(activeSfft, prefs.smoothing ?? DEFAULT_SPECTRUM_SMOOTHING);
+    // Apply EMA smoothing to the top spectrum trace only when a new frame arrives
+    // (or the smoothing preset changes); UI-only redraws reuse the cached buffer.
+    const activePreset = prefs.smoothing ?? DEFAULT_SPECTRUM_SMOOTHING;
+    let bins: Float32Array;
+    if (isFrozen) {
+      bins = rawBins;
+    } else {
+      const cache = smoothedCacheRef.current;
+      if (cache.frame !== activeSfft || cache.preset !== activePreset || !cache.bins) {
+        const nextBins = smootherRef.current.update(activeSfft, activePreset);
+        cache.frame = activeSfft;
+        cache.preset = activePreset;
+        cache.bins = nextBins;
+      }
+      bins = cache.bins;
+    }
 
     // Update refs for pointer/wheel handlers when driven directly by store.
     viewRef.current = activeView;

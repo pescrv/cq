@@ -144,6 +144,7 @@ describe("canonical binary frame vectors", () => {
     const wrapped = wrapThinStream("SFFT", 42, sfftU8);
     const unwrapped = decodeBridgeBinaryFrame(wrapped);
     assert.deepEqual(unwrapped, decoded);
+    assert.deepEqual(decodeBridgeBinaryFrame(withLeadingPadding(sfftU8)), decoded);
 
     // Reject truncated u8 payload.
     assert.throws(() => decodeSfft(sfftU8.subarray(0, sfftU8.byteLength - 1)), /truncated/);
