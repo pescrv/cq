@@ -2,7 +2,7 @@
 
 **Measured** on an Oracle aarch64 server (Neoverse-N1, 2 cores), 2026-12-27; ADS-B again on
 2026-12-29, after it was made cheaper (see "ADS-B, before and after").
-**Every Raspberry Pi figure below is an estimate.** The benchmark script itself was not run on a Pi. (Separately, CQ has been field-run on a Raspberry Pi 3B — as an `rtl_tcp` IQ source feeding a NAS, and running a local 32-bit `armhf` build of `cq-sentinel` for FM repeater sweeps — but those runs were not controlled CPU benchmarks.)
+**Every Raspberry Pi figure below is an estimate.** The benchmark script itself was not run on a Pi. (Separately, CQ has been field-run on a Raspberry Pi 3B — as an `rtl_tcp` IQ source feeding a NAS, and running a local 32-bit `armhf` build of `cq-sentinel` for FM repeater sweeps — but those runs were not controlled CPU benchmarks. One measured point, 2027-01-02: the released `v0.1.0-alpha.2` `armhf` binary took 16 s to decode a 4 s, 2.4 MS/s ADS-B recording on a Pi 3B that was also running its usual receiver services, at reduced priority.)
 
 ## Summary (estimates for the Pi)
 
