@@ -4,39 +4,27 @@ CQ ships in vertical slices with explicit quantitative gates. No phase is marked
 
 ## Milestones
 
-### Current status (2026-12-27)
+### Current status (2027-01-02)
 
-Full table: [README](README.md#current-status); on-air results: [RF verification](docs/RF_VERIFICATION.md). The [audit](docs/qa/WAVE_1_31_AUDIT.md) describes the earlier commit `89fced2`. GitHub Actions is disabled (private-repo billing limit), so checks run locally.
+Public alpha. The latest release is [`v0.1.0-alpha.2`](https://github.com/pescrv/cq/releases/tag/v0.1.0-alpha.2): static Linux binaries (x86_64, aarch64, and 32-bit ARM with an `armhf` `.deb`), macOS (unsigned) and Windows (unsigned) archives, `.deb`/`.rpm` packages and `SHA256SUMS`. CI runs on GitHub Actions. Details per capability: [README](README.md#verification-status).
 
 | Phase | State | What is there / what is missing |
 | :--- | :--- | :--- |
-| Phase 0 foundations | **Works** | Workspace, licences, simulator, `doctor` |
-| `v0.1` core RX | **Partial** | `spectrum`, `scan`, `record`, `tune` and `watch` work on received samples. A 4.5 h `serve` run on the dongle through `rtl_tcp` dropped no blocks. Native USB is written but not tried on a dongle |
-| `v0.2` watch, decoders, MCP | **Partial** | ADS-B works on air; APRS, AIS, FT8 and others on generated signals. `mcp` is a client of `serve`, also over authenticated HTTP. History, sweep and fixed window are tested on the simulator or a fake `rtl_tcp`. No HTTPS publication, no real Claude app, no closed beta |
-| `v0.3` CQ Studio | **Partial** | Web UI with waterfall, audio, decoders, pictures and satellite passes. Desktop bundle pending |
-| `v0.4` satellites, packaging | **Partial** | Meteor pictures from recordings of one satellite, none from a live pass; APT not tried on a real pass; no releases |
+| Phase 0 foundations | **Works** | Workspace, licences, simulator, `doctor`, CI |
+| `v0.1` core RX | **Partial** | Works on received samples, over `rtl_tcp` and native `rtlsdr://`, including a USB unplug/replug on a Blog V4 and a 4.5 h `serve` run with no dropped blocks. The 60-minute gate below has no published result on native USB |
+| `v0.2` watch, decoders, MCP | **Partial** | `serve` with `mcp` (stdio and authenticated HTTP) checked on a dongle. ADS-B works on air; other decoders have less evidence (off-air recordings or generated signals for most). No HTTPS publication of MCP, no test with a Claude app, no closed beta |
+| `v0.3` CQ Studio | **Partial** | Web UI (Full, Simple, Field) with map, satellite passes, English and Spanish. Running it needs Node and a clone of the repository. The Tauri desktop app is in development and is in no release |
+| `v0.4` satellites, packaging | **Partial** | Meteor pictures from off-air recordings, none from a live pass. Release archives and packages exist; no APT repository or package-manager listings, no code signing |
 
-### Feature Freeze & Public Launch Gate (2026-12-30)
+Raspberry Pi: the `armhf` release binary runs on a Pi 3B, but ADS-B decoding there is slower than real time (4 s of IQ took 16 s, with other services running). The `arm64` binary has not been tried on a Pi.
 
-Before adding more decoders, new hardware drivers, or Studio UX features, CQ is in a **feature freeze** to ship a focused, rock-solid public `v0.1` / `v0.2` preview.
+### Deferred
 
-**In scope (launch blockers):**
-1. ✅ Fix the 3 remaining real-world code defects: `aprs` inheriting `Radio` VFO offset in `serve`, NFM WAV clipping on noise, and CTCSS false-triggering/latching. *(Verified on Bazzite `rtlsdr://0`: `clipped=0`, `ctcssHz: null`, SigMF `core:hw` & `core:datetime` populated.)*
-2. ✅ Core RX & 24/7 stability on Tier 1 hardware (RTL-SDR via `rtl_tcp` and native `rtlsdr://`), including one real unplug/reconnect recovery test on Blog V4 *(verified 2026-12-30 on Bazzite `rtlsdr://0`: USB `Dev 022` → `Dev 023`, same PID stayed `active`, `0` dropped blocks, 45 real ADS-B frames in 3 s after replug)*.
-3. Independently verified / real-RF hero decoders only: **ADS-B**, **FT8**, **APRS**, **LoRa** (SF7/125 & SF11/250), and **Meteor-M LRPT** (72k).
-4. ✅ `serve` + `mcp` (stdio and authenticated `--http`) + `sentinel` verified end-to-end on a real dongle *(verified 2026-12-30 on Bazzite `rtlsdr://0`: `rf_status_and_hardware` + `rf_decode adsb` returned 12 real frames in 3 s, 0 dropped blocks; real Claude app client pending HTTPS publication)*.
-5. Reproducible `benchmarks/` commands/fixtures (`validate_harness.py` 4/4 PASS), honest 3-tier `README.md` status matrix, and 1-command Linux install (`.deb`/`.rpm` or release binary with `SHA256SUMS`).
-6. ✅ **CQ Studio Pro/Simple mode + mobile/tablet Settings**: desktop and smaller-screen (mobile/tablet) layouts expose **Settings** (including Theme/Light mode & Diagnostics) and responsive Pro workspaces (`FullDecoders`, `FullMap`, `FullHistory`).
-7. **Clean git history & publish `pescrv/cq`** (final step, after items 1–6 pass): strip AI `Co-Authored-By:` trailers (and decide whether to normalize `T3 Code` author) + remove private homelab docs once via `git filter-repo` before flipping `pescrv/cq` to public and re-enabling `ci.yml`. Keep `pescrv/cq` for now (org transfer can happen later with permanent redirects).
-
-**Frozen until after public launch (track as GitHub Issues / post-launch roadmap):**
-- New decoders (radiosondes, VDL2, RDS, DAB, TETRA, digital voice, cellular, `rtl_433`, etc.).
-- New hardware drivers (`libhackrf`, `libairspy`, `libairspyhf`, PlutoSDR, SpyServer, SoapySDR).
-- Additional CQ Studio UX backlog beyond already-shipped components (WebUSB mode, native Tauri desktop bundle).
-- Non-essential CLI/format polish (`scan --band`, `sat predict`, `bench`, OGG/Opus, built-in TLS for `mcp --http`).
-- Pi 3B+ decoder tuning beyond baseline measurement (document supported Pi tier honestly).
-
-**Public launch exit gate:** Open the repository publicly once items 1–6 pass and item 7 (history cleanup) completes cleanly.
+Not assigned to a release:
+- New decoders (radiosondes, VDL2, RDS, DAB, TETRA, digital voice other than DMR data, cellular, `rtl_433`).
+- HackRF and Airspy from `cq-sentinel`; physical tests of PlutoSDR, SpyServer and SoapySDR.
+- Direct browser WebUSB mode.
+- `scan --band`, OGG/Opus output, built-in TLS for `mcp --http`.
 
 ### Phase 0 — Foundations, Golden Oracle & CI (`v0.0.1`, Complete)
 - 6-crate Rust workspace (`cq-protocol`, `cq-dsp`, `cq-hw`, `cq-decoders`, `cq-engine`, `cq-sentinel`).
@@ -72,12 +60,7 @@ Before adding more decoders, new hardware drivers, or Studio UX features, CQ is 
 - Wire Tauri v2 + React 19 **CQ Studio** to `cq-sentinel serve` as its single sidecar.
 - Eliminate `sdrpp --studio-headless` (OpenGL/GLFW/ImGui + 30 plugins) and Node.js `mcp_sdrstudio`.
 - Complete hardware drivers: `libhackrf`, `libairspy`, `libairspyhf`, pure Rust PlutoSDR TCP `iiod` + AD9361 FIR, `spyserver`, runtime `dlopen` `libSoapySDR`.
-- **CQ Studio UX backlog (planned)**:
-  - Interactive geographic map (ADS-B / AIS / APRS tracks beyond the polar radar view).
-  - Internationalization (`i18n`, `en` / `es`).
-  - First-launch setup modal (`FirstLaunchModal`, device selection / quick connection).
-  - Direct browser **WebUSB** RTL-SDR mode (optional client-side RX without local `cq-sentinel`).
-  - *(Lower priority)* Gamepad tuning/HUD support and simplified touchscreen layout.
+- **CQ Studio UX**: the map (ADS-B / AIS / APRS tracks), `en` / `es`, the first-launch dialog, gamepad and touch layouts are in the web UI. WebUSB is deferred.
 - **Gate**: Full 100% parity on `rf_decoder_verify` golden suite (**0.0 dB regression**).
 
 ### `v0.4` — Native Weather Satellites & Packaging Polish (Phase 4–5)
@@ -88,34 +71,29 @@ Before adding more decoders, new hardware drivers, or Studio UX features, CQ is 
 - Native NOAA APT -> PNG (zero Python/PIL).
 - Native Meteor-M2 LRPT (OQPSK 72k/80k → Viterbi K=7 → RS(255,223) → CCSDS CADU → MSU-MR JPEG/MCU → geometric correction → PNG + live `SIMG` streaming).
 - **Gate**: ≥95% CADU count parity vs SatDump across ≥5 real Meteor-M2 3/4 passes.
-- Releases: unsigned/ad-hoc macOS builds for now (no Apple Developer ID), SignPath Foundation (Windows), `nfpm` `.deb`/`.rpm` + APT repo on `cqradio.app`, Homebrew tap, Scoop, Winget, Tier 2 HIL nightly CI runner.
+- Releases: GitHub Releases with archives, `.deb`/`.rpm` and `SHA256SUMS` (done). Pending: APT repository on `cqradio.app`, Homebrew tap, Scoop, Winget, code signing (SignPath Foundation for Windows; macOS stays unsigned for now) and the Tier 2 HIL nightly runner.
 
 ### Backlog — recordings, display and weak signals (added 2026-12-28)
 
-Not assigned to a release. All four are done on recordings and synthetic signals, none tried on the radio: capture times; dBFS axis and bin width; replay of public recordings ([results](docs/qa/REAL_RECORDINGS.md)); `cq-sentinel weak` (command line only).
+Not assigned to a release. All four are done: capture times (also checked on a dongle); dBFS axis and bin width; replay of public recordings ([results](docs/qa/REAL_RECORDINGS.md)); `cq-sentinel weak` (command line only, not tried on the radio).
 
-1. **Capture time in SigMF recordings** (defect): write `core:datetime` in every capture segment. `SigMfSink` passes none today, while `decode` reads it as the start time, so decoding CQ's own recordings gives relative times and the Meteor map overlay (`--tle`) has no pass time. Set `core:hw` on every recording path too. Found by reading the code, not yet reproduced.
+1. **Capture time in SigMF recordings**: `record` writes `core:datetime` and `core:hw`.
 2. **Waterfall and spectrum scale** (Studio): label the level axis in dBFS and show the FFT bin width in Hz.
 3. **Demo from real recordings**: public off-air recordings to replay in Studio and to check decoders, since `sim` sends nothing they can read. Each needs a licence that allows reuse, with author and licence credited; a recording CQ cannot decode (e.g. a Voyager 1 carrier) is shown as spectrum only.
 4. **Weak signals** (exploratory): long spectrum averaging with drift compensation, to tell a very weak signal from nothing received.
 
 ### Backlog — decoder performance on Raspberry Pi 3B+ (added 2026-12-29)
 
-Not assigned to a release. Not started. Make the `cq-sentinel` decoders run live on a Raspberry Pi 3B+ (Cortex-A53, 1 GB).
+Not assigned to a release. Make the `cq-sentinel` decoders run live on a Raspberry Pi 3B+ (Cortex-A53, 1 GB).
 
-1. **Measure on the Pi**: run `scripts/measure_cpu.py` on a 3B+. All Pi figures in [CPU cost](docs/guides/cpu-cost.md) are estimates, and none covers the 3B+.
-2. **ADS-B first** (the most expensive one, not expected to keep up even on a Pi 4): profile it. From reading `adsb.rs`, not profiled: it resamples to 8 MSPS and runs `f64` preamble sums at every position. Candidates: reject earlier, `f32` or integers, work at 2–2.4 MSPS.
-3. **Then the rest by measured cost**: Meteor LRPT, FT4, LoRa, FT8.
+1. **Measure on the Pi** (open): run `scripts/measure_cpu.py` on a 3B+. The only measurement so far is the ADS-B one on a 3B above; the other Pi figures in [CPU cost](docs/guides/cpu-cost.md) are estimates.
+2. **ADS-B** (partly done): its CPU cost fell to about a third on an aarch64 server, with no fewer frames decoded. Still slower than real time on a Pi 3B.
+3. **Other decoders** (partly done): Meteor LRPT, FT4, LoRa and FT8 made cheaper, measured on the server only.
 - **Done when**: each decoder keeps up live on a 3B+ with `droppedBlocks` at 0, or is documented as not supported there; no fewer messages decoded from the same recordings than before.
 
 ### Backlog — on-air receiver & decoder defects (added 2026-12-29)
 
-Not assigned to a release. Not started. Reproduced live on Bazzite (`RTL-SDR Blog V4`, `rtlsdr://0`, `cq-sentinel serve` / `tune`) during the 2026-12-29 R70 / APRS session.
-
-1. **`aprs` decoder inherits `Radio` VFO offset in `serve`** (defect): when `centerFreq` was tuned to `144.800 MHz` while the `Radio` VFO still had `offset: -512000 Hz`, enabling `aprs` set its channel to `144.288 MHz` (512 kHz off) instead of `144.800 MHz`. Fixed-channel decoders should bind to their configured/default frequency (or explicitly clear/ignore unrelated VFO offsets).
-2. **NFM WAV clipping on noise (`tune --mode nfm`)** (defect): off-carrier noise saturates the output WAV (`5.0%` clipped at `gain=28.0`, `rms=0.4513`; `2.5–3.1%` at `gain=49.6` vs `0.32%` during an active R70 QSO). Needs headroom scaling and/or optional squelch gating.
-3. **CTCSS detector instability on voice/noise (`tune --mode nfm`)** (defect): reported `186.2`, `250.3`, `118.8`, `131.8`, `177.3`, and `206.5 Hz` across consecutive captures on `438.650 MHz`. Needs tighter tone persistence and SNR gating against adjacent sub-audible bins.
-- **Done when**: enabling `aprs` (and other fixed-frequency decoders) in `serve` always tunes the decoder to its nominal frequency regardless of prior `Radio` VFO offset (covered by a unit/integration test); NFM off-carrier noise WAVs do not hard-clip; CTCSS stays quiet on voice/noise without a stable sub-audible tone.
+Fixed, and checked on a Blog V4 over native `rtlsdr://`: `aprs` no longer inherits the `Radio` VFO offset in `serve`, NFM WAV output no longer hard-clips on off-carrier noise, and CTCSS stays quiet on voice and noise.
 
 ## Explicit Non-Goals
 
